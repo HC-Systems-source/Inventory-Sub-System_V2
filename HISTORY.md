@@ -4,7 +4,7 @@ A running log of what changed and why. Newest first.
 
 ## 2026-09-28
 - **Housekeeping:** ignore Python bytecode (`__pycache__/`) and local editor settings (`.vscode/`); added this history file.
-- **Linked to GitHub:** merged the GitHub "Initial commit" into local `main`, keeping the project README. Remote: https://github.com/Yhelie08/Inventory-Sus-system
+- **Linked to GitHub:** merged the GitHub "Initial commit" into local `main`, keeping the project README. Remote: https://github.com/Yhelie08/Inventory-Sub-system
 - **Initial build:** Zoho Catalyst implementation of `Inventory_Subsystem_Architecture_V1.pdf`
   - `client/` — staff screens (Web Client Hosting)
   - `functions/inventory_api/` — Node.js Advanced I/O API, guardrail engine (IA-1…IA-7, TO-1…TO-8, SKU lock), approvals, Zoho writes with read-back verification
