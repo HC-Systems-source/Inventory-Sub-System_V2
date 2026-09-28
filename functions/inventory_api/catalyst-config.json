@@ -1,0 +1,16 @@
+{
+  "deployment": {
+    "name": "inventory_api",
+    "stack": "node20",
+    "type": "advancedio",
+    "env_variables": {
+      "ZOHO_ACCOUNTS_URL": "https://accounts.zoho.com",
+      "ZOHO_INVENTORY_BASE": "https://www.zohoapis.com/inventory/v1",
+      "ZOHO_LOCATION_MODE": "locations",
+      "APP_TIMEZONE": "Asia/Manila"
+    }
+  },
+  "execution": {
+    "main": "index.js"
+  }
+}

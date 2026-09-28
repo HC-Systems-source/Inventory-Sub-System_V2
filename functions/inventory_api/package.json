@@ -1,0 +1,11 @@
+{
+  "name": "inventory_api",
+  "version": "1.0.0",
+  "description": "Inventory Subsystem API — guardrail engine, IA/TO/PO/SR modules, Zoho Inventory writes",
+  "main": "index.js",
+  "private": true,
+  "dependencies": {
+    "express": "^4.19.2",
+    "zcatalyst-sdk-node": "^2.1.1"
+  }
+}

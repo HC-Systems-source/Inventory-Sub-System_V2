@@ -1,0 +1,8 @@
+module,code,label,requires_reference,requires_so_number,pair_mode,active
+IA,COUNT_CORRECTION,Stock count correction,true,false,false,true
+IA,DAMAGED,Damaged / write-off,true,false,false,true
+IA,FOUND_STOCK,Found stock,true,false,false,true
+IA,REPAINT_VARIANT,Repaint / Variant Conversion,true,false,true,true
+TO,REBALANCE,Stock rebalance between warehouses,false,false,false,true
+TO,SO_FULFILLMENT,SO Fulfillment,false,true,false,true
+TO,DISPLAY,Move to / from display,false,false,false,true

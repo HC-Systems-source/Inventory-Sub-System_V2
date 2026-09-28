@@ -1,0 +1,123 @@
+'use strict';
+// Staff-facing API (logged-in Catalyst users only).
+const express = require('express');
+const { wrap, forbidden, badRequest } = require('../lib/errors');
+const { q, bool } = require('../lib/db');
+const { OPEN_FINDING } = require('../guardrails/common');
+const ia = require('../services/ia_service');
+const to = require('../services/to_service');
+const findings = require('../services/findings_service');
+const { floatingTransfers } = require('../services/jobs_service');
+
+const r = express.Router();
+
+r.get('/me', wrap(async (req, res) => {
+  const u = req.ctx.user;
+  res.json({ user: u, location_mode: req.ctx.zoho.f.listKey });
+}));
+
+// Dropdown data for the forms.
+r.get('/meta', wrap(async (req, res) => {
+  const db = req.ctx.db;
+  const [warehouses, reasons] = await Promise.all([db.queryAll('warehouses'), db.queryAll('reason_codes')]);
+  const s = await req.ctx.settings();
+  res.json({
+    warehouses: warehouses.map((w) => ({ id: w.zoho_warehouse_id, name: w.name, active: bool(w.active), bin_tracked: bool(w.bin_tracked) })),
+    reasons: reasons.filter((x) => bool(x.active)).map((x) => ({
+      module: x.module, code: x.code, label: x.label, requires_reference: bool(x.requires_reference), requires_so_number: bool(x.requires_so_number), pair_mode: bool(x.pair_mode),
+    })),
+    settings: { to_create_mode: s.to_create_mode, flag_mode: s.flag_mode, ia3_qty_threshold: s.ia3_qty_threshold },
+  });
+}));
+
+r.get('/dashboard', wrap(async (req, res) => {
+  const ctx = req.ctx;
+  const me = q(ctx.user.id);
+  const [myIa, myTo, openF, notes] = await Promise.all([
+    ctx.db.query(`SELECT status FROM ia_requests WHERE submitter_id = ${me}`),
+    ctx.db.query(`SELECT status FROM to_requests WHERE submitter_id = ${me}`),
+    ctx.db.queryAll('findings', `status IN ('${OPEN_FINDING.join("','")}')`),
+    ctx.db.query(`SELECT ROWID FROM notifications WHERE user_id = ${me} AND is_read = false`),
+  ]);
+  let approvals = { ia: 0, to: 0 };
+  if (ctx.has('APPROVER')) {
+    const [a, b] = await Promise.all([
+      ctx.db.query(`SELECT ROWID FROM ia_requests WHERE status = 'PENDING_APPROVAL' AND submitter_id != ${me}`),
+      ctx.db.query(`SELECT ROWID FROM to_requests WHERE status = 'PENDING_APPROVAL' AND submitter_id != ${me}`),
+    ]);
+    approvals = { ia: a.length, to: b.length };
+  }
+  const count = (rows, statuses) => rows.filter((x) => statuses.includes(x.status)).length;
+  const byModule = (m) => openF.filter((f) => f.module === m).length;
+  res.json({
+    my: {
+      ia_pending: count(myIa, ['PENDING_APPROVAL', 'APPROVED']), ia_blocked: count(myIa, ['BLOCKED', 'DRAFT']), ia_failed: count(myIa, ['PUSH_FAILED', 'VERIFY_FAILED']),
+      to_pending: count(myTo, ['PENDING_APPROVAL', 'APPROVED', 'PUSHED']), to_blocked: count(myTo, ['BLOCKED', 'DRAFT']), to_failed: count(myTo, ['PUSH_FAILED', 'VERIFY_FAILED']),
+    },
+    approvals,
+    findings: { IA: byModule('IA'), TO: byModule('TO'), PO: byModule('PO'), SR: byModule('SR'), locked: openF.filter((f) => bool(f.blocks_sku)).length },
+    unread: notes.length,
+  });
+}));
+
+// ---- Zoho lookups for the forms ----
+r.get('/zoho/items', wrap(async (req, res) => {
+  const text = String(req.query.search || '').trim();
+  if (text.length < 2) return res.json({ items: [] });
+  res.json({ items: await req.ctx.zoho.searchItems(text) });
+}));
+
+r.get('/zoho/stock', wrap(async (req, res) => {
+  const { item_id: itemId, warehouse_id: whId } = req.query;
+  if (!itemId || !whId) throw badRequest('item_id and warehouse_id are required.');
+  res.json(await req.ctx.zoho.stockOnHand(itemId, whId));
+}));
+
+// ---- Inventory Adjustment + Transfer Order (same shape) ----
+function requestRoutes(prefix, svc) {
+  r.get(`/${prefix}/requests`, wrap(async (req, res) => res.json({ rows: await svc.list(req.ctx, req.query.scope) })));
+  r.get(`/${prefix}/requests/:id`, wrap(async (req, res) => res.json(await svc.detail(req.ctx, req.params.id))));
+  r.post(`/${prefix}/requests`, wrap(async (req, res) => res.json(await svc.save(req.ctx, null, req.body || {}))));
+  r.put(`/${prefix}/requests/:id`, wrap(async (req, res) => res.json(await svc.save(req.ctx, req.params.id, req.body || {}))));
+  r.post(`/${prefix}/requests/:id/submit`, wrap(async (req, res) => res.json(await svc.submit(req.ctx, req.params.id))));
+  r.post(`/${prefix}/requests/:id/approve`, wrap(async (req, res) => res.json(await svc.approve(req.ctx, req.params.id))));
+  r.post(`/${prefix}/requests/:id/reject`, wrap(async (req, res) => res.json(await svc.reject(req.ctx, req.params.id, (req.body || {}).reason))));
+  r.post(`/${prefix}/requests/:id/cancel`, wrap(async (req, res) => res.json(await svc.cancel(req.ctx, req.params.id))));
+  r.post(`/${prefix}/requests/:id/retry`, wrap(async (req, res) => res.json(await svc.retry(req.ctx, req.params.id))));
+}
+requestRoutes('ia', ia);
+requestRoutes('to', to);
+
+r.post('/to/preview', wrap(async (req, res) => res.json(await to.preview(req.ctx, req.body || {}))));
+r.post('/to/requests/:id/receive', wrap(async (req, res) => res.json(await to.receive(req.ctx, req.params.id))));
+r.get('/to/open', wrap(async (req, res) => res.json({ rows: await floatingTransfers(req.ctx), all: await to.list(req.ctx, 'open') })));
+
+// ---- Findings (IA / TO / PO / SR inboxes) ----
+r.get('/findings', wrap(async (req, res) => res.json({ rows: await findings.list(req.ctx, { module: req.query.module, status: req.query.status }) })));
+r.get('/findings/locks', wrap(async (req, res) => res.json({ rows: await findings.locks(req.ctx) })));
+r.get('/findings/:id', wrap(async (req, res) => res.json(await findings.detail(req.ctx, req.params.id))));
+r.post('/findings/:id/pickup', wrap(async (req, res) => res.json(await findings.pickUp(req.ctx, req.params.id))));
+r.post('/findings/:id/note', wrap(async (req, res) => res.json(await findings.note(req.ctx, req.params.id, (req.body || {}).notes))));
+r.post('/findings/:id/followup', wrap(async (req, res) => res.json(await findings.note(req.ctx, req.params.id, (req.body || {}).notes, 'FOLLOW_UP'))));
+r.post('/findings/:id/resolve', wrap(async (req, res) => res.json(await findings.resolve(req.ctx, req.params.id, (req.body || {}).notes))));
+r.post('/findings/:id/draft-bill', wrap(async (req, res) => res.json(await findings.createDraftBill(req.ctx, req.params.id))));
+r.post('/findings/:id/draft-credit-note', wrap(async (req, res) => res.json(await findings.createDraftCreditNote(req.ctx, req.params.id))));
+
+// ---- Notifications ----
+r.get('/notifications', wrap(async (req, res) => {
+  const rows = await req.ctx.db.query(`SELECT * FROM notifications WHERE user_id = ${q(req.ctx.user.id)} ORDER BY ROWID DESC`);
+  res.json({ rows });
+}));
+r.post('/notifications/:id/read', wrap(async (req, res) => {
+  const n = await req.ctx.db.get('notifications', req.params.id);
+  if (!n || String(n.user_id) !== String(req.ctx.user.id)) throw forbidden();
+  await req.ctx.db.update('notifications', n.ROWID, { is_read: true });
+  res.json({ ok: true });
+}));
+r.post('/notifications/read-all', wrap(async (req, res) => {
+  const rows = await req.ctx.db.queryAll('notifications', `user_id = ${q(req.ctx.user.id)} AND is_read = false`);
+  await req.ctx.db.updateMany('notifications', rows.map((n) => ({ ROWID: n.ROWID, is_read: true })));
+  res.json({ ok: true, count: rows.length });
+}));
+
+module.exports = r;

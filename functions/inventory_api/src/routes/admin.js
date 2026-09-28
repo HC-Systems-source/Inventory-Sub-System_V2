@@ -1,0 +1,166 @@
+'use strict';
+// Admin: users & roles, warehouses, reason codes, settings, health checks.
+const express = require('express');
+const { wrap, forbidden, badRequest, notFound } = require('../lib/errors');
+const { q, bool } = require('../lib/db');
+const { ROLES, parseRoles } = require('../lib/context');
+const { DEFAULTS, loadSettings } = require('../lib/settings');
+const { SCHEMA } = require('../schema');
+const config = require('../lib/config');
+
+const r = express.Router();
+r.use((req, res, next) => (req.ctx.has('ADMIN') ? next() : next(forbidden('Admin only.'))));
+
+// ---- Users & roles ----
+r.get('/users', wrap(async (req, res) => {
+  const rows = await req.ctx.db.queryAll('users_roles');
+  let catalystUsers = [];
+  try {
+    catalystUsers = (await req.ctx.capp.userManagement().getAllUsers()) || [];
+  } catch (e) {
+    console.error('getAllUsers failed:', e.message);
+  }
+  const known = new Set(rows.map((x) => String(x.email).toLowerCase()));
+  const notYetAssigned = catalystUsers
+    .filter((u) => !known.has(String(u.email_id).toLowerCase()))
+    .map((u) => ({ user_id: String(u.user_id), email: u.email_id, name: [u.first_name, u.last_name].filter(Boolean).join(' ') }));
+  res.json({ rows, catalyst_users_without_roles: notYetAssigned, roles: ROLES });
+}));
+
+// Create or update by email. The person must also be added under Catalyst
+// Authentication > Users so they can log in.
+r.post('/users', wrap(async (req, res) => {
+  const b = req.body || {};
+  const email = String(b.email || '').trim().toLowerCase();
+  if (!email) throw badRequest('Email is required.');
+  const roles = parseRoles(Array.isArray(b.roles) ? b.roles.join(',') : b.roles).join(',');
+  const existing = (await req.ctx.db.query(`SELECT * FROM users_roles WHERE email = ${q(email)}`))[0];
+  const fields = { email, roles, active: b.active === undefined ? true : bool(b.active) };
+  if (b.name) fields.name = String(b.name).slice(0, 255);
+  else if (!existing) fields.name = email;
+  if (b.user_id) fields.user_id = String(b.user_id);
+  if (existing && String(existing.user_id) === String(req.ctx.user.id) && !roles.includes('ADMIN')) {
+    throw badRequest('You cannot remove your own Admin role.');
+  }
+  const row = existing ? await req.ctx.db.update('users_roles', existing.ROWID, fields) : await req.ctx.db.insert('users_roles', fields);
+  res.json({ row });
+}));
+
+// ---- Warehouses ----
+r.get('/warehouses', wrap(async (req, res) => res.json({ rows: await req.ctx.db.queryAll('warehouses') })));
+
+// Pulls warehouses/locations from Zoho; keeps the Admin's bin_tracked choice.
+r.post('/warehouses/sync', wrap(async (req, res) => {
+  const zohoList = await req.ctx.zoho.listWarehouses();
+  const rows = await req.ctx.db.queryAll('warehouses');
+  const byId = new Map(rows.map((w) => [String(w.zoho_warehouse_id), w]));
+  let created = 0;
+  let updated = 0;
+  for (const w of zohoList) {
+    const cur = byId.get(w.zoho_warehouse_id);
+    if (cur) {
+      await req.ctx.db.update('warehouses', cur.ROWID, { name: w.name, active: w.active });
+      updated++;
+    } else {
+      await req.ctx.db.insert('warehouses', { zoho_warehouse_id: w.zoho_warehouse_id, name: w.name, active: w.active, bin_tracked: false });
+      created++;
+    }
+  }
+  const zohoIds = new Set(zohoList.map((w) => w.zoho_warehouse_id));
+  let deactivated = 0;
+  for (const w of rows) {
+    if (!zohoIds.has(String(w.zoho_warehouse_id)) && bool(w.active)) {
+      await req.ctx.db.update('warehouses', w.ROWID, { active: false });
+      deactivated++;
+    }
+  }
+  res.json({ created, updated, deactivated, zoho_count: zohoList.length });
+}));
+
+r.put('/warehouses/:id', wrap(async (req, res) => {
+  const w = await req.ctx.db.get('warehouses', req.params.id);
+  if (!w) throw notFound();
+  const row = await req.ctx.db.update('warehouses', w.ROWID, { bin_tracked: bool((req.body || {}).bin_tracked) });
+  res.json({ row });
+}));
+
+// ---- Reason codes ----
+r.get('/reasons', wrap(async (req, res) => res.json({ rows: await req.ctx.db.queryAll('reason_codes') })));
+
+r.post('/reasons', wrap(async (req, res) => {
+  const b = req.body || {};
+  const module = String(b.module || '').toUpperCase();
+  const code = String(b.code || '').trim().toUpperCase().replace(/[^A-Z0-9_]/g, '_');
+  if (!['IA', 'TO'].includes(module) || !code || !String(b.label || '').trim()) throw badRequest('Module (IA/TO), code and label are required.');
+  const fields = {
+    module, code, label: String(b.label).trim().slice(0, 255),
+    requires_reference: bool(b.requires_reference), requires_so_number: bool(b.requires_so_number), pair_mode: bool(b.pair_mode),
+    active: b.active === undefined ? true : bool(b.active),
+  };
+  const existing = (await req.ctx.db.query(`SELECT * FROM reason_codes WHERE module = ${q(module)} AND code = ${q(code)}`))[0];
+  const row = existing ? await req.ctx.db.update('reason_codes', existing.ROWID, fields) : await req.ctx.db.insert('reason_codes', fields);
+  res.json({ row });
+}));
+
+// ---- Settings ----
+r.get('/settings', wrap(async (req, res) => {
+  const { values } = await loadSettings(req.ctx.db);
+  res.json({ values, help: Object.fromEntries(Object.entries(DEFAULTS).map(([k, d]) => [k, d.help])), defaults: Object.fromEntries(Object.entries(DEFAULTS).map(([k, d]) => [k, d.value])) });
+}));
+
+r.put('/settings', wrap(async (req, res) => {
+  const incoming = (req.body || {}).values || {};
+  const { rowIds } = await loadSettings(req.ctx.db);
+  let saved = 0;
+  for (const [k, v] of Object.entries(incoming)) {
+    if (!DEFAULTS[k]) continue;
+    const value = String(v === null || v === undefined ? '' : v).trim().slice(0, 255);
+    if (rowIds[k]) await req.ctx.db.update('settings', rowIds[k], { setting_value: value });
+    else await req.ctx.db.insert('settings', { setting_key: k, setting_value: value });
+    saved++;
+  }
+  res.json({ saved });
+}));
+
+// ---- Health checks ----
+// Tries every column of every table so a typo in the console shows up here.
+r.get('/schema-check', wrap(async (req, res) => {
+  const results = [];
+  for (const [table, def] of Object.entries(SCHEMA)) {
+    const cols = Object.keys(def.columns);
+    try {
+      await req.ctx.db.query(`SELECT ${cols.join(', ')} FROM ${table} WHERE ROWID = 0`);
+      results.push({ table, ok: true });
+    } catch (e) {
+      // Narrow down which column is wrong.
+      const bad = [];
+      for (const c of cols) {
+        try { await req.ctx.db.query(`SELECT ${c} FROM ${table} WHERE ROWID = 0`); } catch (e2) { bad.push(c); }
+      }
+      results.push({ table, ok: false, error: e.message, missing_or_wrong_columns: bad });
+    }
+  }
+  res.json({ ok: results.every((x) => x.ok), results });
+}));
+
+r.get('/zoho-test', wrap(async (req, res) => {
+  const out = { org_id_set: !!config.zohoOrgId(), location_mode: config.locationMode(), steps: [] };
+  try {
+    const w = await req.ctx.zoho.listWarehouses();
+    out.steps.push({ step: 'List warehouses/locations', ok: true, count: w.length, sample: w.slice(0, 5).map((x) => ({ id: x.zoho_warehouse_id, name: x.name, active: x.active })) });
+    const items = await req.ctx.zoho.searchItems(String(req.query.search || 'a'));
+    out.steps.push({ step: 'Search items', ok: true, count: items.length, sample: items.slice(0, 3) });
+    if (items[0] && w[0]) {
+      const s = await req.ctx.zoho.stockOnHand(items[0].item_id, w[0].zoho_warehouse_id);
+      out.steps.push({ step: 'Stock on Hand per warehouse', ok: true, result: s, note: s.found ? 'Field names OK' : 'Warehouse not found in item stock array — check ZOHO_LOCATION_MODE' });
+    }
+  } catch (e) {
+    out.steps.push({ step: 'Error', ok: false, message: e.message, body: e.body });
+  }
+  res.json(out);
+}));
+
+r.get('/runs', wrap(async (req, res) => res.json({ rows: await req.ctx.db.query('SELECT * FROM balance_audit_runs ORDER BY ROWID DESC') })));
+r.get('/push-log', wrap(async (req, res) => res.json({ rows: await req.ctx.db.query('SELECT * FROM zoho_push_log ORDER BY ROWID DESC') })));
+
+module.exports = r;

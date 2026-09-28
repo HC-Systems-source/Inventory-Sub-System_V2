@@ -1,0 +1,120 @@
+'use strict';
+// Module 2 — Transfer Order (architecture Section 8).
+const { makeService } = require('./requests');
+const { rules, sourceBalances } = require('../guardrails/to_rules');
+const time = require('../lib/time');
+const { notify } = require('../lib/notify');
+const { forbidden, conflict, badRequest } = require('../lib/errors');
+
+const str = (v, max = 255) => String(v === undefined || v === null ? '' : v).trim().slice(0, max);
+
+const inTransitMode = async (ctx) => String((await ctx.settings()).to_create_mode || 'in_transit').toLowerCase() !== 'transferred';
+
+function compareTransfer(t, request, lines, f, expectStatuses) {
+  const mismatches = [];
+  const status = String(t.status || '').toLowerCase();
+  if (status && !expectStatuses.includes(status)) mismatches.push(`Zoho status is "${t.status}", expected ${expectStatuses.join(' or ')}.`);
+  if (t[f.toFrom] && String(t[f.toFrom]) !== String(request.source_wh)) mismatches.push('Source warehouse differs.');
+  if (t[f.toTo] && String(t[f.toTo]) !== String(request.dest_wh)) mismatches.push('Destination warehouse differs.');
+  const want = new Map();
+  for (const l of lines) want.set(String(l.item_id), (want.get(String(l.item_id)) || 0) + Number(l.qty));
+  const got = new Map();
+  for (const li of t.line_items || []) got.set(String(li.item_id), (got.get(String(li.item_id)) || 0) + Number(li.quantity_transfer));
+  for (const [item, qty] of want) {
+    if (!got.has(item)) mismatches.push(`Item ${item} missing in Zoho.`);
+    else if (Math.abs(got.get(item) - qty) > 1e-9) mismatches.push(`Item ${item}: Zoho qty ${got.get(item)}, requested ${qty}.`);
+  }
+  for (const item of got.keys()) if (!want.has(item)) mismatches.push(`Zoho has an extra item ${item}.`);
+  return { ok: mismatches.length === 0, evidence: { zoho_to_id: t.transfer_order_id, zoho_status: t.status, mismatches } };
+}
+
+const service = makeService({
+  type: 'TO',
+  prefix: 'TO',
+  table: 'to_requests',
+  linesTable: 'to_lines',
+  rules,
+  openStatuses: ['PENDING_APPROVAL', 'APPROVED', 'PUSHED', 'PUSH_FAILED', 'VERIFY_FAILED'],
+  normalizeHeader: (b) => ({
+    source_wh: str(b.source_wh),
+    dest_wh: str(b.dest_wh),
+    reason_code: str(b.reason_code),
+    so_number: str(b.so_number),
+    reference_no: str(b.reference_no),
+    notes: str(b.notes, 5000),
+    // TO-7: set only when the requester confirmed on the confirmation screen.
+    confirmed_at: b.confirmed ? time.now() : null,
+    balances_shown: b.confirmed ? JSON.stringify(b.balances_shown || []).slice(0, 30000) : '',
+  }),
+  normalizeLine: (l) => ({
+    item_id: str(l.item_id),
+    sku: str(l.sku),
+    item_name: str(l.item_name),
+    qty: l.qty === '' || l.qty === undefined ? '' : Number(l.qty),
+    source_bin: str(l.source_bin),
+    dest_bin: str(l.dest_bin),
+  }),
+
+  async pushToZoho(ctx, request, lines, { isRetry, log }) {
+    if (isRetry) {
+      const existing = await ctx.zoho.findTransferByRequestNo(request);
+      if (existing) {
+        await log('ADOPT_EXISTING', { request_no: request.request_no }, existing, 'OK');
+        return { fields: { zoho_to_id: String(existing.transfer_order_id), zoho_status: existing.status || '' } };
+      }
+    }
+    const payload = ctx.zoho.buildTransferPayload(request, lines, await inTransitMode(ctx));
+    const t = await ctx.zoho.createTransfer(payload);
+    await log('CREATE_TRANSFER', payload, t, 'OK');
+    return { fields: { zoho_to_id: String(t.transfer_order_id), zoho_status: t.status || '' } };
+  },
+
+  async verifyInZoho(ctx, request, lines) {
+    const t = await ctx.zoho.getTransfer(request.zoho_to_id);
+    const inTransit = await inTransitMode(ctx);
+    const expect = inTransit ? ['in_transit', 'transferred'] : ['transferred'];
+    const v = compareTransfer(t, request, lines, ctx.zoho.f, expect);
+    const zs = String(t.status || '').toLowerCase();
+    return {
+      ...v,
+      // In-transit transfers stay PUSHED until the destination confirms receipt.
+      status: zs === 'transferred' ? 'TRANSFERRED' : 'PUSHED',
+      fields: { zoho_status: t.status || '', ...(zs === 'transferred' ? { transferred_at: time.now() } : {}) },
+    };
+  },
+});
+
+// TO-7 confirmation screen data: balances at source and destination.
+async function preview(ctx, body) {
+  const lines = (body.lines || []).filter((l) => l.item_id && Number(l.qty) > 0);
+  if (!body.source_wh || !body.dest_wh || !lines.length) throw badRequest('Choose both warehouses and at least one line first.');
+  const src = await sourceBalances(ctx.zoho, body.source_wh, lines);
+  const out = [];
+  for (const b of src) {
+    const d = await ctx.zoho.stockOnHand(b.item_id, body.dest_wh);
+    out.push({ ...b, dest_stock_on_hand: d.stock_on_hand, source_after: b.stock_on_hand - b.requested, dest_after: d.stock_on_hand + b.requested });
+  }
+  return { balances: out, checked_at: time.now(), mode: (await inTransitMode(ctx)) ? 'in_transit' : 'transferred' };
+}
+
+// Destination confirms receipt inside the subsystem (proposed answer to OPEN-5).
+async function receive(ctx, requestId) {
+  if (!ctx.has('REQUESTER') && !ctx.has('RESOLVER') && !ctx.has('ADMIN')) throw forbidden();
+  const { request } = await service.load(ctx, requestId);
+  if (request.status !== 'PUSHED') throw conflict(`Only in-transit (PUSHED) transfers can be received (this one is ${request.status}).`);
+  const res = await ctx.zoho.markTransferred(request.zoho_to_id);
+  await service.logPush(ctx, request, 'MARK_TRANSFERRED', { zoho_to_id: request.zoho_to_id, received_by: ctx.user.name }, res, 0, 'OK');
+  const t = await ctx.zoho.getTransfer(request.zoho_to_id);
+  const ok = String(t.status || '').toLowerCase() === 'transferred';
+  await ctx.db.update('to_requests', request.ROWID, {
+    status: ok ? 'TRANSFERRED' : 'VERIFY_FAILED', zoho_status: t.status || '', transferred_at: time.now(), received_by: ctx.user.name,
+    last_error: ok ? '' : `After receipt Zoho status is ${t.status}`,
+  });
+  await notify(ctx, {
+    userIds: [request.submitter_id], type: 'TO_RECEIVED', reference: request.request_no,
+    message: `${request.request_no} was received at the destination by ${ctx.user.name}.`,
+  });
+  return service.detail(ctx, request.ROWID);
+}
+
+module.exports = { ...service, preview, receive };

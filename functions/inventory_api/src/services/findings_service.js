@@ -1,0 +1,259 @@
+'use strict';
+// Findings from Balance Audit (Section 10) and the PO / SR correction modules
+// (Section 9). Lifecycle: OPEN -> IN_PROGRESS -> DRAFT_CREATED (PO/SR) ->
+// RESOLVED -> RESOLVED_VERIFIED, plus REOPENED.
+const { q, inList, bool } = require('../lib/db');
+const time = require('../lib/time');
+const { boolSetting } = require('../lib/settings');
+const { OPEN_FINDING } = require('../guardrails/common');
+const { notify, ownerEmail } = require('../lib/notify');
+const { badRequest, forbidden, notFound, conflict } = require('../lib/errors');
+
+const MODULES = ['IA', 'TO', 'PO', 'SR'];
+const str = (v, max = 255) => String(v === undefined || v === null ? '' : v).trim().slice(0, max);
+
+function requireResolver(ctx) {
+  if (!ctx.has('RESOLVER') && !ctx.has('ADMIN')) throw forbidden('Only Resolvers can work findings.');
+}
+
+async function list(ctx, { module, status }) {
+  const conds = [];
+  if (module) conds.push(`module = ${q(module)}`);
+  if (status === 'open' || !status) conds.push(`status IN ${inList(OPEN_FINDING)}`);
+  else if (status !== 'all') conds.push(`status = ${q(status)}`);
+  return ctx.db.query(`SELECT * FROM findings${conds.length ? ` WHERE ${conds.join(' AND ')}` : ''} ORDER BY ROWID DESC`);
+}
+
+async function locks(ctx) {
+  return ctx.db.queryAll('findings', `blocks_sku = true AND status IN ${inList(OPEN_FINDING)}`);
+}
+
+async function detail(ctx, findingId) {
+  const finding = await ctx.db.get('findings', findingId);
+  if (!finding) throw notFound('Finding not found.');
+  const actions = await ctx.db.queryAll('finding_actions', `finding_id = ${q(finding.ROWID)}`);
+  const iaCorrective = await ctx.db.query(`SELECT * FROM ia_requests WHERE finding_id = ${q(finding.ROWID)}`);
+  const toCorrective = await ctx.db.query(`SELECT * FROM to_requests WHERE finding_id = ${q(finding.ROWID)}`);
+  return { finding, actions, corrective: { ia: iaCorrective, to: toCorrective } };
+}
+
+async function addAction(ctx, finding, action, notes) {
+  await ctx.db.insert('finding_actions', {
+    finding_id: String(finding.ROWID), user_id: ctx.user ? ctx.user.id : 'system', user_name: ctx.user ? ctx.user.name : 'Balance Audit',
+    action, notes: str(notes, 5000), action_at: time.now(),
+  });
+}
+
+async function loadOpen(ctx, findingId) {
+  const f = await ctx.db.get('findings', findingId);
+  if (!f) throw notFound('Finding not found.');
+  if (!OPEN_FINDING.includes(f.status)) throw conflict(`This finding is ${f.status}.`);
+  return f;
+}
+
+async function pickUp(ctx, findingId) {
+  requireResolver(ctx);
+  const f = await loadOpen(ctx, findingId);
+  await ctx.db.update('findings', f.ROWID, { status: f.status === 'DRAFT_CREATED' ? f.status : 'IN_PROGRESS', assigned_to: ctx.user.name });
+  await addAction(ctx, f, 'PICKED_UP', '');
+  return detail(ctx, f.ROWID);
+}
+
+async function note(ctx, findingId, text, action = 'NOTE') {
+  requireResolver(ctx);
+  if (!str(text)) throw badRequest('Notes are required.');
+  const f = await ctx.db.get('findings', findingId);
+  if (!f) throw notFound('Finding not found.');
+  await addAction(ctx, f, action, text);
+  return detail(ctx, f.ROWID);
+}
+
+// The same person reviews and resolves — no separate approval (Section 3).
+async function resolve(ctx, findingId, notes) {
+  requireResolver(ctx);
+  if (!str(notes)) throw badRequest('Resolution notes are required.');
+  const f = await loadOpen(ctx, findingId);
+  await ctx.db.update('findings', f.ROWID, { status: 'RESOLVED', resolved_at: time.now(), assigned_to: f.assigned_to || ctx.user.name });
+  await addAction(ctx, f, 'RESOLVED', notes);
+  return detail(ctx, f.ROWID);
+}
+
+// ---- PO module: Create Draft Bill (Section 9.1) ----
+async function createDraftBill(ctx, findingId) {
+  requireResolver(ctx);
+  const f = await loadOpen(ctx, findingId);
+  if (f.finding_type !== 'PO_RECEIVED_NO_BILL') throw badRequest('Create Draft Bill is only available for "PO received, no Bill" findings.');
+  if (f.zoho_draft_id) throw conflict(`A draft Bill was already created (${f.zoho_draft_id}).`);
+  const s = await ctx.settings();
+  const po = await ctx.zoho.getPurchaseOrder(f.reference_id);
+  const basis = String(s.draft_bill_qty_basis || 'received').toLowerCase();
+  const lines = (po.line_items || []).map((li) => {
+    const received = Number(li.quantity_received || 0);
+    const billed = Number(li.quantity_billed || 0);
+    const qty = (basis === 'ordered' ? Number(li.quantity || 0) : received) - billed;
+    return { item_id: li.item_id, purchaseorder_item_id: li.line_item_id, quantity: qty, rate: li.rate, account_id: li.account_id, description: li.description };
+  }).filter((l) => l.quantity > 0);
+  if (!lines.length) throw conflict(`Nothing left to bill on ${po.purchaseorder_number} using the "${basis}" quantity.`);
+  const payload = {
+    vendor_id: po.vendor_id,
+    purchaseorder_ids: [po.purchaseorder_id],
+    bill_number: `${po.purchaseorder_number}-DRAFT`,
+    reference_number: po.purchaseorder_number,
+    date: time.today(),
+    line_items: lines,
+    notes: `Draft created by the Inventory Subsystem from finding #${f.ROWID}. Quantity basis: ${basis}.`,
+  };
+  const bill = await ctx.zoho.createBill(payload);
+  await ctx.db.insert('zoho_push_log', {
+    request_type: 'FINDING', request_id: String(f.ROWID), operation: 'CREATE_BILL',
+    payload: JSON.stringify(payload).slice(0, 30000), response: JSON.stringify(bill).slice(0, 30000), attempt: 1, status: 'OK', logged_at: time.now(),
+  });
+  const zStatus = String(bill.status || '').toLowerCase();
+  await ctx.db.update('findings', f.ROWID, { status: 'DRAFT_CREATED', zoho_draft_id: String(bill.bill_id), assigned_to: f.assigned_to || ctx.user.name });
+  await addAction(ctx, f, 'DRAFT_BILL_CREATED', `Bill ${bill.bill_number || bill.bill_id} created in Zoho with status "${bill.status}".${zStatus && zStatus !== 'draft' ? ' WARNING: not a draft — review it in Zoho.' : ''}`);
+  return detail(ctx, f.ROWID);
+}
+
+// ---- SR module: Create Draft Credit Note (Section 9.2) ----
+async function createDraftCreditNote(ctx, findingId) {
+  requireResolver(ctx);
+  const f = await loadOpen(ctx, findingId);
+  if (f.finding_type !== 'SR_NO_CREDIT_NOTE') throw badRequest('Create Draft Credit Note is only available for "Sales Return, no Credit Note" findings.');
+  if (f.zoho_draft_id) throw conflict(`A draft Credit Note was already created (${f.zoho_draft_id}).`);
+  const sr = await ctx.zoho.getSalesReturn(f.reference_id);
+  const lines = (sr.line_items || []).map((li) => ({
+    item_id: li.item_id, quantity: Number(li.quantity || 0), rate: li.rate, salesreturn_item_id: li.line_item_id, description: li.description,
+  })).filter((l) => l.quantity > 0);
+  if (!lines.length) throw conflict('The Sales Return has no returned quantities.');
+  const payload = {
+    customer_id: sr.customer_id,
+    date: time.today(),
+    reference_number: sr.salesreturn_number,
+    line_items: lines, // quantity = returned quantity, so SR-1 is satisfied automatically
+    notes: `Draft created by the Inventory Subsystem from finding #${f.ROWID}.`,
+  };
+  const cn = await ctx.zoho.createCreditNote(payload, sr.salesreturn_id);
+  let status = String(cn.status || '').toLowerCase();
+  if (status && status !== 'draft') {
+    try {
+      await ctx.zoho.markCreditNoteDraft(cn.creditnote_id);
+      status = 'draft';
+    } catch (e) {
+      console.error('Could not mark credit note as draft:', e.message);
+    }
+  }
+  await ctx.db.insert('zoho_push_log', {
+    request_type: 'FINDING', request_id: String(f.ROWID), operation: 'CREATE_CREDIT_NOTE',
+    payload: JSON.stringify(payload).slice(0, 30000), response: JSON.stringify(cn).slice(0, 30000), attempt: 1, status: 'OK', logged_at: time.now(),
+  });
+  await ctx.db.update('findings', f.ROWID, { status: 'DRAFT_CREATED', zoho_draft_id: String(cn.creditnote_id), assigned_to: f.assigned_to || ctx.user.name });
+  await addAction(ctx, f, 'DRAFT_CREDIT_NOTE_CREATED', `Credit Note ${cn.creditnote_number || cn.creditnote_id} created with status "${status || cn.status}".${status !== 'draft' ? ' WARNING: not a draft — review it in Zoho.' : ''}`);
+  return detail(ctx, f.ROWID);
+}
+
+// ---- Ingestion from Balance Audit (Sections 10.4, 10.7) ----
+function normalizeIncoming(x, runId) {
+  const module = str(x.module).toUpperCase();
+  if (!MODULES.includes(module)) throw badRequest(`Finding has invalid module "${x.module}".`);
+  if (!str(x.finding_type)) throw badRequest('Finding is missing finding_type.');
+  const dedup = str(x.dedup_key) || [x.finding_type, x.reference_type, x.reference_id, x.sku, x.warehouse_id].map((v) => str(v)).join('|');
+  const evidence = typeof x.evidence === 'string' ? x.evidence : JSON.stringify(x.evidence || {});
+  return {
+    dedup_key: dedup,
+    finding_type: str(x.finding_type).toUpperCase(),
+    module,
+    sku: str(x.sku),
+    item_id: str(x.item_id),
+    warehouse_id: str(x.warehouse_id),
+    reference_type: str(x.reference_type),
+    reference_id: str(x.reference_id),
+    reference_no: str(x.reference_no),
+    evidence: evidence.slice(0, 30000),
+    suggested_action: str(x.suggested_action),
+    blocks_sku: bool(x.blocks_sku),
+    run_id: str(runId),
+  };
+}
+
+async function startRun(ctx, body) {
+  const runId = str(body.run_id) || `RUN-${Date.now()}`;
+  await ctx.db.insert('balance_audit_runs', {
+    run_id: runId, started_at: str(body.started_at) || time.now(), status: 'RUNNING', findings_new: 0, findings_updated: 0, findings_auto_resolved: 0,
+  });
+  return { run_id: runId };
+}
+
+async function ingest(ctx, body) {
+  const runId = str(body.run_id);
+  if (!runId) throw badRequest('run_id is required.');
+  const incoming = (body.findings || []).map((x) => normalizeIncoming(x, runId));
+  if (incoming.length > 500) throw badRequest('Send at most 500 findings per call.');
+  const existing = incoming.length ? await ctx.db.queryAll('findings', `dedup_key IN ${inList(incoming.map((f) => f.dedup_key))}`) : [];
+  const byKey = new Map();
+  for (const e of existing) {
+    const cur = byKey.get(e.dedup_key);
+    if (!cur || Number(e.ROWID) > Number(cur.ROWID)) byKey.set(e.dedup_key, e);
+  }
+  const now = time.now();
+  const inserts = [];
+  const updates = [];
+  const reopened = [];
+  for (const f of incoming) {
+    const e = byKey.get(f.dedup_key);
+    if (!e) {
+      inserts.push({ ...f, status: 'OPEN', first_seen: now, last_seen: now });
+    } else if (OPEN_FINDING.includes(e.status)) {
+      updates.push({ ROWID: e.ROWID, last_seen: now, run_id: runId, evidence: f.evidence });
+    } else {
+      // A finding marked resolved that shows up again is reopened and flagged (Section 10.7).
+      updates.push({ ROWID: e.ROWID, last_seen: now, run_id: runId, evidence: f.evidence, status: 'REOPENED', resolved_at: null });
+      reopened.push(e);
+    }
+  }
+  const created = await ctx.db.insertMany('findings', inserts);
+  await ctx.db.updateMany('findings', updates);
+  for (const e of reopened) {
+    await ctx.db.insert('finding_actions', { finding_id: String(e.ROWID), user_id: 'system', user_name: 'Balance Audit', action: 'REOPENED', notes: `Detected again by run ${runId}`, action_at: now });
+  }
+
+  // New finding that locks a SKU: email + in-app, immediately. Others: in-app + daily digest.
+  for (const f of [...created, ...reopened]) {
+    const owner = await ownerEmail(ctx, f.module);
+    const locksSku = bool(f.blocks_sku);
+    await notify(ctx, {
+      emails: [owner], type: locksSku ? 'FINDING_LOCKS_SKU' : 'FINDING_NEW', reference: `Finding #${f.ROWID}`, email: locksSku,
+      subject: locksSku ? `[SKU locked] ${f.finding_type} — ${f.sku || f.reference_no || f.reference_id}` : undefined,
+      message: `${f.status === 'OPEN' || !f.status ? 'New' : 'Reopened'} ${f.module} finding: ${f.finding_type} ${f.sku || ''} ${f.reference_no || f.reference_id || ''}. Suggested action: ${f.suggested_action || '—'}.${locksSku ? ' This SKU is now locked for adjustments and transfers.' : ''}`,
+    });
+  }
+  return { received: incoming.length, created: inserts.length, updated: updates.length - reopened.length, reopened: reopened.length };
+}
+
+// Called at the end of a run. `covered_types` = finding types this run checked,
+// so a type that was not scanned never auto-resolves by accident.
+async function finishRun(ctx, body) {
+  const runId = str(body.run_id);
+  const covered = (body.covered_types || []).map((t) => str(t).toUpperCase()).filter(Boolean);
+  const run = (await ctx.db.query(`SELECT * FROM balance_audit_runs WHERE run_id = ${q(runId)}`))[0];
+  if (!run) throw notFound('Run not found.');
+  const s = await ctx.settings();
+  let autoResolved = 0;
+  if (covered.length && ['SUCCESS', 'PARTIAL'].includes(str(body.status || 'SUCCESS').toUpperCase())) {
+    const candidates = await ctx.db.queryAll('findings', `finding_type IN ${inList(covered)} AND status IN ${inList([...OPEN_FINDING, 'RESOLVED'])}`);
+    const stale = candidates.filter((f) => f.run_id !== runId && (f.status === 'RESOLVED' || boolSetting(s, 'auto_resolve_on_recheck')));
+    await ctx.db.updateMany('findings', stale.map((f) => ({ ROWID: f.ROWID, status: 'RESOLVED_VERIFIED', resolved_at: f.resolved_at || time.now() })));
+    for (const f of stale) {
+      await ctx.db.insert('finding_actions', { finding_id: String(f.ROWID), user_id: 'system', user_name: 'Balance Audit', action: 'RESOLVED_VERIFIED', notes: `Not detected by run ${runId}`, action_at: time.now() });
+    }
+    autoResolved = stale.length;
+  }
+  const counts = await ctx.db.query(`SELECT * FROM findings WHERE run_id = ${q(runId)}`);
+  const newCount = counts.filter((f) => String(f.first_seen || '') >= String(run.started_at || '')).length;
+  await ctx.db.update('balance_audit_runs', run.ROWID, {
+    finished_at: time.now(), status: str(body.status || 'SUCCESS').toUpperCase(),
+    findings_new: newCount, findings_updated: counts.length - newCount, findings_auto_resolved: autoResolved, notes: str(body.notes, 5000),
+  });
+  return { run_id: runId, auto_resolved: autoResolved };
+}
+
+module.exports = { list, locks, detail, pickUp, note, resolve, createDraftBill, createDraftCreditNote, startRun, ingest, finishRun, MODULES };

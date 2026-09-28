@@ -1,0 +1,10 @@
+{
+  "functions": {
+    "targets": ["inventory_api", "balance_audit"],
+    "ignore": [],
+    "source": "functions"
+  },
+  "client": {
+    "source": "client"
+  }
+}

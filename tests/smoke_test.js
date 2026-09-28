@@ -1,0 +1,315 @@
+'use strict';
+// End-to-end smoke test WITHOUT Catalyst or Zoho: fakes the Catalyst SDK
+// (in-memory DataStore + a small ZCQL evaluator) and the Zoho Inventory API,
+// then drives the real Express app through the main flows.
+//
+//   cd "Inventory Sub-System/functions/inventory_api" && npm install
+//   node ../../tests/smoke_test.js
+const path = require('path');
+const http = require('http');
+const assert = require('assert');
+
+const FN_DIR = path.join(__dirname, '..', 'functions', 'inventory_api');
+process.env.ZOHO_ORG_ID = 'test-org';
+process.env.SUBSYSTEM_SECRET = 'test-secret-0123456789';
+process.env.BOOTSTRAP_ADMIN_EMAIL = 'admin@test.local';
+process.env.ZOHO_LOCATION_MODE = 'locations';
+
+// ---------------- Fake DataStore + ZCQL ----------------
+const tables = {};
+let nextId = 1000;
+const tbl = (n) => (tables[n] = tables[n] || []);
+
+function tokenize(s) {
+  const re = /\s*('(?:[^']*)'|>=|<=|!=|<>|=|>|<|\(|\)|,|[A-Za-z_][A-Za-z0-9_]*|\d+(?:\.\d+)?)/y;
+  const out = [];
+  let m;
+  while (re.lastIndex < s.length && (m = re.exec(s))) out.push(m[1]);
+  return out;
+}
+function compileWhere(where) {
+  const t = tokenize(where);
+  let i = 0;
+  const val = (tok) => (tok[0] === "'" ? tok.slice(1, -1) : tok === 'true' ? true : tok === 'false' ? false : Number(tok));
+  const cmp = (a, op, b) => {
+    const norm = (x) => (x === undefined || x === null ? '' : x);
+    const A = norm(a); const B = b;
+    if (typeof B === 'boolean') return (A === true || A === 'true') === B && (op === '=');
+    if (typeof B === 'number' && !isNaN(Number(A))) { const x = Number(A); return op === '=' ? x === B : op === '>' ? x > B : op === '<' ? x < B : op === '>=' ? x >= B : op === '<=' ? x <= B : x !== B; }
+    const x = String(A); const y = String(B);
+    return op === '=' ? x === y : op === '!=' || op === '<>' ? x !== y : op === '>=' ? x >= y : op === '<=' ? x <= y : op === '>' ? x > y : x < y;
+  };
+  function primary() {
+    if (t[i] === '(') { i++; const f = or(); i++; return f; }
+    const col = t[i++];
+    if (t[i].toUpperCase() === 'IN') {
+      i += 2; const vals = [];
+      while (t[i] !== ')') { if (t[i] !== ',') vals.push(val(t[i])); i++; }
+      i++;
+      return (r) => vals.some((v) => String(r[col]) === String(v));
+    }
+    const op = t[i++]; const v = val(t[i++]);
+    return (r) => cmp(r[col], op, v);
+  }
+  function and() { let f = primary(); while (t[i] && t[i].toUpperCase() === 'AND') { i++; const g = primary(); const h = f; f = (r) => h(r) && g(r); } return f; }
+  function or() { let f = and(); while (t[i] && t[i].toUpperCase() === 'OR') { i++; const g = and(); const h = f; f = (r) => h(r) || g(r); } return f; }
+  return or();
+}
+function zcql(sql) {
+  const m = sql.match(/^SELECT\s+(.+?)\s+FROM\s+(\w+)(?:\s+WHERE\s+(.+?))?(?:\s+ORDER BY\s+ROWID\s+(ASC|DESC))?$/i);
+  if (!m) throw new Error(`Fake ZCQL cannot parse: ${sql}`);
+  const [, cols, name, where, order] = m;
+  let rows = tbl(name).slice();
+  if (where) { const f = compileWhere(where); rows = rows.filter(f); }
+  rows.sort((a, b) => (order === 'DESC' ? b.ROWID - a.ROWID : a.ROWID - b.ROWID));
+  return rows.slice(0, 300).map((r) => ({ [name]: { ...r, ROWID: String(r.ROWID) } }));
+}
+const fakeTable = (name) => ({
+  insertRow: async (row) => { const r = { ...row, ROWID: nextId++ }; tbl(name).push(r); return { ...r, ROWID: String(r.ROWID) }; },
+  insertRows: async (rows) => Promise.all(rows.map((row) => fakeTable(name).insertRow(row))),
+  updateRow: async (row) => { const r = tbl(name).find((x) => String(x.ROWID) === String(row.ROWID)); if (!r) throw new Error('no row'); Object.assign(r, row, { ROWID: r.ROWID }); return { ...r, ROWID: String(r.ROWID) }; },
+  updateRows: async (rows) => Promise.all(rows.map((row) => fakeTable(name).updateRow(row))),
+  deleteRow: async (id) => { const a = tbl(name); const i = a.findIndex((x) => String(x.ROWID) === String(id)); if (i >= 0) a.splice(i, 1); return true; },
+});
+
+let currentUser = null;
+const catalystUsers = [];
+const sentMails = [];
+const fakeApp = {
+  datastore: () => ({ table: fakeTable }),
+  zcql: () => ({ executeZCQLQuery: async (sql) => zcql(sql) }),
+  userManagement: () => ({
+    getCurrentUser: async () => { if (!currentUser) throw new Error('no user'); return currentUser; },
+    getAllUsers: async () => catalystUsers,
+  }),
+  email: () => ({ sendMail: async (m) => { sentMails.push(m); return {}; } }),
+  connection: () => ({ getConnector: () => ({ getAccessToken: async () => 'fake-token' }) }),
+};
+require.cache[require.resolve(path.join(FN_DIR, 'node_modules', 'zcatalyst-sdk-node'))] = {
+  id: 'zcatalyst', filename: 'zcatalyst', loaded: true, exports: { initialize: () => fakeApp },
+};
+
+// ---------------- Fake Zoho Inventory ----------------
+const zoho = {
+  locations: [{ location_id: 'W1', location_name: 'Main Warehouse', status: 'active' }, { location_id: 'W2', location_name: 'Showroom', status: 'active' }],
+  items: {
+    I1: { item_id: 'I1', name: 'Sofa Grey', sku: 'SOFA-GRY', locations: [{ location_id: 'W1', location_stock_on_hand: 10 }, { location_id: 'W2', location_stock_on_hand: 2 }] },
+    I2: { item_id: 'I2', name: 'Sofa Blue', sku: 'SOFA-BLU', locations: [{ location_id: 'W1', location_stock_on_hand: 0 }] },
+  },
+  adjustments: [],
+  transfers: [],
+  bills: [],
+};
+global.fetch = async (url, opts = {}) => {
+  const u = new URL(url);
+  const p = u.pathname.replace('/inventory/v1', '');
+  const body = opts.body ? JSON.parse(opts.body) : null;
+  const ok = (j) => ({ ok: true, status: 200, text: async () => JSON.stringify({ code: 0, ...j }), json: async () => ({ code: 0, ...j }) });
+  if (p === '/locations') return ok({ locations: zoho.locations });
+  if (p === '/items') return ok({ items: Object.values(zoho.items).filter((i) => i.name.toLowerCase().includes((u.searchParams.get('search_text') || '').toLowerCase())) });
+  if (p.startsWith('/items/')) return ok({ item: zoho.items[p.split('/')[2]] });
+  if (p === '/purchaseorders' && (opts.method || 'GET') === 'GET') return ok({ purchaseorders: [] });
+  if (p === '/inventoryadjustments' && opts.method === 'POST') {
+    const a = { ...body, inventory_adjustment_id: `ADJ${zoho.adjustments.length + 1}`, status: 'adjusted' };
+    zoho.adjustments.push(a);
+    return ok({ inventory_adjustment: a });
+  }
+  if (p === '/inventoryadjustments') return ok({ inventory_adjustments: zoho.adjustments.filter((a) => a.reference_number === u.searchParams.get('reference_number')) });
+  if (p.startsWith('/inventoryadjustments/')) return ok({ inventory_adjustment: zoho.adjustments.find((a) => a.inventory_adjustment_id === p.split('/')[2]) });
+  if (p === '/transferorders' && opts.method === 'POST') {
+    const t = { ...body, transfer_order_id: `TR${zoho.transfers.length + 1}`, status: body.is_intransit_order ? 'in_transit' : 'transferred' };
+    zoho.transfers.push(t);
+    return ok({ transfer_order: t });
+  }
+  if (p.endsWith('/markastransferred')) { zoho.transfers.find((t) => t.transfer_order_id === p.split('/')[2]).status = 'transferred'; return ok({}); }
+  if (p.startsWith('/transferorders/')) return ok({ transfer_order: zoho.transfers.find((t) => t.transfer_order_id === p.split('/')[2]) });
+  if (p.startsWith('/purchaseorders/')) {
+    return ok({ purchaseorder: { purchaseorder_id: 'PO1', purchaseorder_number: 'PO-0001', vendor_id: 'V1', line_items: [{ line_item_id: 'L1', item_id: 'I1', quantity: 5, quantity_received: 3, quantity_billed: 0, rate: 100, account_id: 'A1' }] } });
+  }
+  if (p === '/bills') { const b = { ...body, bill_id: 'B1', status: 'draft' }; zoho.bills.push(b); return ok({ bill: b }); }
+  return { ok: false, status: 404, text: async () => JSON.stringify({ code: 1, message: `fake zoho: no route ${p}` }) };
+};
+
+// ---------------- HTTP helpers ----------------
+const app = require(path.join(FN_DIR, 'index.js'));
+let server;
+let base;
+function call(method, p, body, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const data = body ? JSON.stringify(body) : null;
+    const req = http.request(`${base}${p}`, { method, headers: { 'Content-Type': 'application/json', ...headers } }, (res) => {
+      let s = '';
+      res.on('data', (c) => { s += c; });
+      res.on('end', () => resolve({ status: res.statusCode, body: s ? JSON.parse(s) : {} }));
+    });
+    req.on('error', reject);
+    if (data) req.write(data);
+    req.end();
+  });
+}
+const as = (u) => { currentUser = u; };
+const ADMIN = { user_id: '1', email_id: 'admin@test.local', first_name: 'Ana', last_name: 'Admin' };
+const REQ = { user_id: '2', email_id: 'req@test.local', first_name: 'Rey', last_name: 'Requester' };
+const APP = { user_id: '3', email_id: 'app@test.local', first_name: 'Abby', last_name: 'Approver' };
+const SYS = { 'x-subsystem-secret': process.env.SUBSYSTEM_SECRET };
+
+async function expectOk(res, label) {
+  if (res.status !== 200) { console.error(label, res.status, JSON.stringify(res.body, null, 2)); }
+  assert.strictEqual(res.status, 200, label);
+  return res.body;
+}
+
+(async () => {
+  server = app.listen(0);
+  base = `http://127.0.0.1:${server.address().port}`;
+  let r;
+
+  // Bootstrap admin + setup
+  as(ADMIN);
+  r = await expectOk(await call('GET', '/api/me'), 'me');
+  assert.deepStrictEqual(r.user.roles, ['ADMIN']);
+  r = await expectOk(await call('GET', '/api/admin/schema-check'), 'schema');
+  await expectOk(await call('POST', '/api/admin/users', { email: 'req@test.local', name: 'Rey', roles: ['REQUESTER'] }), 'add req');
+  await expectOk(await call('POST', '/api/admin/users', { email: 'app@test.local', name: 'Abby', roles: ['APPROVER', 'RESOLVER', 'REQUESTER'] }), 'add app');
+  r = await expectOk(await call('POST', '/api/admin/warehouses/sync'), 'sync');
+  assert.strictEqual(r.created, 2);
+  for (const x of [
+    { module: 'IA', code: 'COUNT', label: 'Count correction', requires_reference: true },
+    { module: 'IA', code: 'REPAINT', label: 'Repaint / Variant Conversion', pair_mode: true },
+    { module: 'TO', code: 'REBALANCE', label: 'Stock rebalance' },
+    { module: 'TO', code: 'SO_FULFILLMENT', label: 'SO Fulfillment', requires_so_number: true },
+  ]) await expectOk(await call('POST', '/api/admin/reasons', x), 'reason');
+  await expectOk(await call('PUT', '/api/admin/settings', { values: { ia3_qty_threshold: '20' } }), 'settings');
+
+  // Role gate: user with no role
+  as({ user_id: '9', email_id: 'nobody@test.local', first_name: 'No' });
+  assert.strictEqual((await call('GET', '/api/meta')).status, 403, 'no-role user blocked');
+
+  // IA: missing reference -> BLOCKED (IA-2)
+  as(REQ);
+  r = await expectOk(await call('POST', '/api/ia/requests', { warehouse_id: 'W1', reason_code: 'COUNT', lines: [{ item_id: 'I1', sku: 'SOFA-GRY', qty: 2 }], submit: true }), 'ia blocked');
+  assert.strictEqual(r.request.status, 'BLOCKED');
+  assert.ok(r.check.results.some((x) => x.rule_id === 'IA-2' && x.outcome === 'BLOCK'));
+  const blockedId = r.request.ROWID;
+
+  // Fix and resubmit: +2 within threshold -> auto approved -> pushed -> VERIFIED
+  r = await expectOk(await call('PUT', `/api/ia/requests/${blockedId}`, { warehouse_id: 'W1', reason_code: 'COUNT', reference_no: 'CC-1', lines: [{ item_id: 'I1', sku: 'SOFA-GRY', qty: 2 }], submit: true }), 'ia resubmit');
+  assert.strictEqual(r.request.status, 'VERIFIED', JSON.stringify(r.check && r.check.summary));
+  assert.strictEqual(zoho.adjustments.length, 1);
+  assert.strictEqual(zoho.adjustments[0].reference_number, r.request.request_no);
+
+  // Write-down -> but IA-4 recent (same item/warehouse within 24h) + IA-3 -> PENDING_APPROVAL
+  r = await expectOk(await call('POST', '/api/ia/requests', { warehouse_id: 'W1', reason_code: 'COUNT', reference_no: 'CC-2', lines: [{ item_id: 'I1', sku: 'SOFA-GRY', qty: -1 }], submit: true }), 'ia writedown');
+  assert.strictEqual(r.request.status, 'PENDING_APPROVAL');
+  const pendingId = r.request.ROWID;
+
+  // IA-4 pending: another adjustment same item/warehouse is BLOCKED while one is pending
+  r = await expectOk(await call('POST', '/api/ia/requests', { warehouse_id: 'W1', reason_code: 'COUNT', reference_no: 'CC-3', lines: [{ item_id: 'I1', qty: 1 }], submit: true }), 'ia4 pending');
+  assert.strictEqual(r.request.status, 'BLOCKED');
+  assert.ok(r.check.results.some((x) => x.rule_id === 'IA-4-PENDING' && x.outcome === 'BLOCK'));
+
+  // Submitter cannot approve own request; approver can
+  assert.strictEqual((await call('POST', `/api/ia/requests/${pendingId}/approve`)).status, 403, 'requester cannot approve');
+  as(APP);
+  r = await expectOk(await call('GET', '/api/ia/requests?scope=approval'), 'queue');
+  assert.ok(r.rows.some((x) => String(x.ROWID) === String(pendingId)));
+  r = await expectOk(await call('POST', `/api/ia/requests/${pendingId}/approve`), 'approve');
+  assert.strictEqual(r.request.status, 'VERIFIED');
+  assert.ok(r.audit.some((a) => a.phase === 'PRE_PUSH'), 'pre-push re-check logged');
+
+  // IA-1 disguised transfer: +1 in W2 after −1 in W1 within 3 days
+  as(REQ);
+  r = await expectOk(await call('POST', '/api/ia/requests', { warehouse_id: 'W2', reason_code: 'COUNT', reference_no: 'CC-4', lines: [{ item_id: 'I1', qty: 1 }], submit: true }), 'ia1');
+  assert.strictEqual(r.request.status, 'BLOCKED');
+  assert.ok(r.check.results.some((x) => x.rule_id === 'IA-1' && x.outcome === 'BLOCK'));
+
+  // IA-5 pair: needs exactly two lines
+  r = await expectOk(await call('POST', '/api/ia/requests', { warehouse_id: 'W1', reason_code: 'REPAINT', lines: [{ item_id: 'I1', qty: -1 }], submit: true }), 'ia5');
+  assert.ok(r.check.results.some((x) => x.rule_id === 'IA-5' && x.outcome === 'BLOCK'));
+
+  // TO without confirmation -> BLOCKED (TO-7); not enough stock -> BLOCKED (TO-1)
+  r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', lines: [{ item_id: 'I1', qty: 3 }], submit: true }), 'to7');
+  assert.ok(r.check.results.some((x) => x.rule_id === 'TO-7' && x.outcome === 'BLOCK'));
+  r = await expectOk(await call('POST', '/api/to/preview', { source_wh: 'W1', dest_wh: 'W2', lines: [{ item_id: 'I1', qty: 3 }] }), 'preview');
+  assert.strictEqual(r.balances[0].stock_on_hand, 10);
+  r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', lines: [{ item_id: 'I2', qty: 1 }], confirmed: true, balances_shown: [], submit: true }), 'to1');
+  assert.ok(r.check.results.some((x) => x.rule_id === 'TO-1' && x.outcome === 'BLOCK'));
+  // Same warehouse -> TO-2
+  r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W1', dest_wh: 'W1', reason_code: 'REBALANCE', lines: [{ item_id: 'I1', qty: 1 }], confirmed: true, balances_shown: [], submit: true }), 'to2');
+  assert.ok(r.check.results.some((x) => x.rule_id === 'TO-2' && x.outcome === 'BLOCK'));
+  // SO reason without SO number -> TO-3
+  r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W1', dest_wh: 'W2', reason_code: 'SO_FULFILLMENT', lines: [{ item_id: 'I1', qty: 1 }], confirmed: true, balances_shown: [], submit: true }), 'to3');
+  assert.ok(r.check.results.some((x) => x.rule_id === 'TO-3' && x.outcome === 'BLOCK'));
+
+  // Good TO -> PUSHED (in transit) -> receive -> TRANSFERRED
+  r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', lines: [{ item_id: 'I1', sku: 'SOFA-GRY', qty: 3 }], confirmed: true, balances_shown: [{ item_id: 'I1', stock_on_hand: 10 }], submit: true }), 'to ok');
+  assert.strictEqual(r.request.status, 'PUSHED', JSON.stringify(r.check && r.check.summary));
+  const toId = r.request.ROWID;
+  r = await expectOk(await call('POST', `/api/to/requests/${toId}/receive`), 'receive');
+  assert.strictEqual(r.request.status, 'TRANSFERRED');
+
+  // TO-5 round trip: W2 -> W1 within 30 days needs approval
+  r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W2', dest_wh: 'W1', reason_code: 'REBALANCE', lines: [{ item_id: 'I1', qty: 1 }], confirmed: true, balances_shown: [], submit: true }), 'to5');
+  assert.strictEqual(r.request.status, 'PENDING_APPROVAL');
+
+  // Balance Audit ingestion: a locking finding blocks the SKU
+  let s = await expectOk(await call('POST', '/api/system/ingest/runs/start', { run_id: 'RUN1' }, SYS), 'run start');
+  s = await expectOk(await call('POST', '/api/system/ingest/findings', {
+    run_id: 'RUN1',
+    findings: [
+      { finding_type: 'PHANTOM_ADJUSTMENT', module: 'IA', sku: 'SOFA-GRY', item_id: 'I1', warehouse_id: 'W1', evidence: 'test', blocks_sku: true, dedup_key: 'PHANTOM_ADJUSTMENT|SOFA-GRY|W1' },
+      { finding_type: 'PO_RECEIVED_NO_BILL', module: 'PO', reference_type: 'PO', reference_id: 'PO1', reference_no: 'PO-0001', evidence: 'no bill', blocks_sku: false },
+    ],
+  }, SYS), 'ingest');
+  assert.strictEqual(s.created, 2);
+  s = await expectOk(await call('POST', '/api/system/ingest/findings', { run_id: 'RUN1', findings: [{ finding_type: 'PHANTOM_ADJUSTMENT', module: 'IA', sku: 'SOFA-GRY', item_id: 'I1', warehouse_id: 'W1', blocks_sku: true, dedup_key: 'PHANTOM_ADJUSTMENT|SOFA-GRY|W1' }] }, SYS), 'dedup');
+  assert.strictEqual(s.created, 0, 'dedup: no new finding');
+  assert.strictEqual((await call('POST', '/api/system/ingest/findings', { run_id: 'x', findings: [] }, { 'x-subsystem-secret': 'wrong-secret-wrong-secret' })).status, 401, 'bad secret');
+
+  r = await expectOk(await call('POST', '/api/ia/requests', { warehouse_id: 'W1', reason_code: 'COUNT', reference_no: 'CC-9', lines: [{ item_id: 'I1', qty: 1 }], submit: true }), 'locked');
+  assert.ok(r.check.results.some((x) => x.rule_id === 'SKU-LOCK' && x.outcome === 'BLOCK'), 'SKU lock blocks');
+
+  // Corrective IA from inside the finding passes the lock (resolver only)
+  const phantom = tables.findings.find((f) => f.finding_type === 'PHANTOM_ADJUSTMENT');
+  assert.strictEqual((await call('POST', '/api/ia/requests', { warehouse_id: 'W1', reason_code: 'COUNT', finding_id: phantom.ROWID, lines: [{ item_id: 'I1', qty: 1 }] })).status, 403, 'requester cannot start corrective');
+  as(APP);
+  r = await expectOk(await call('POST', '/api/ia/requests', { warehouse_id: 'W1', reason_code: 'COUNT', reference_no: 'FIX-1', finding_id: phantom.ROWID, lines: [{ item_id: 'I1', qty: 1 }], submit: true }), 'corrective');
+  assert.ok(r.check.results.some((x) => x.rule_id === 'SKU-LOCK' && x.outcome === 'PASS'), JSON.stringify(r.check.summary));
+
+  // PO finding -> draft bill (received qty basis: 3)
+  const poF = tables.findings.find((f) => f.finding_type === 'PO_RECEIVED_NO_BILL');
+  r = await expectOk(await call('POST', `/api/findings/${poF.ROWID}/draft-bill`), 'draft bill');
+  assert.strictEqual(r.finding.status, 'DRAFT_CREATED');
+  assert.strictEqual(zoho.bills[0].line_items[0].quantity, 3);
+  r = await expectOk(await call('POST', `/api/findings/${phantom.ROWID}/resolve`, { notes: 'Counted, fixed' }), 'resolve');
+  assert.strictEqual(r.finding.status, 'RESOLVED');
+
+  // Next run: phantom not detected -> RESOLVED_VERIFIED; PO still detected -> stays
+  await expectOk(await call('POST', '/api/system/ingest/runs/start', { run_id: 'RUN2' }, SYS), 'run2');
+  await expectOk(await call('POST', '/api/system/ingest/findings', { run_id: 'RUN2', findings: [{ finding_type: 'PO_RECEIVED_NO_BILL', module: 'PO', reference_type: 'PO', reference_id: 'PO1' }] }, SYS), 'run2 ingest');
+  r = await expectOk(await call('POST', '/api/system/ingest/runs/finish', { run_id: 'RUN2', covered_types: ['PHANTOM_ADJUSTMENT', 'PO_RECEIVED_NO_BILL'], status: 'SUCCESS' }, SYS), 'run2 finish');
+  assert.strictEqual(tables.findings.find((f) => f.ROWID === phantom.ROWID).status, 'RESOLVED_VERIFIED');
+  assert.strictEqual(tables.findings.find((f) => f.ROWID === poF.ROWID).status, 'DRAFT_CREATED');
+
+  // Re-detected after verified -> REOPENED
+  await expectOk(await call('POST', '/api/system/ingest/findings', { run_id: 'RUN3', findings: [{ finding_type: 'PHANTOM_ADJUSTMENT', module: 'IA', sku: 'SOFA-GRY', item_id: 'I1', warehouse_id: 'W1', blocks_sku: true, dedup_key: 'PHANTOM_ADJUSTMENT|SOFA-GRY|W1' }] }, SYS), 'reopen');
+  assert.strictEqual(tables.findings.find((f) => f.ROWID === phantom.ROWID).status, 'REOPENED');
+
+  // Jobs
+  await expectOk(await call('POST', '/api/system/jobs/to-monitor', {}, SYS), 'to-monitor');
+  await expectOk(await call('POST', '/api/system/jobs/daily-digest', {}, SYS), 'digest');
+
+  // Audit log is written for every check
+  assert.ok(tables.guardrail_audit_log.length > 30);
+  as(REQ);
+  await expectOk(await call('GET', '/api/dashboard'), 'dashboard');
+  await expectOk(await call('GET', '/api/notifications'), 'notifications');
+
+  server.close();
+  console.log('\nALL SMOKE TESTS PASSED ✔');
+  console.log(`  guardrail audit rows: ${tables.guardrail_audit_log.length}, Zoho adjustments: ${zoho.adjustments.length}, transfers: ${zoho.transfers.length}, notifications: ${tables.notifications.length}`);
+})().catch((e) => {
+  console.error('\nSMOKE TEST FAILED:', e.message);
+  if (server) server.close();
+  process.exit(1);
+});

@@ -1,0 +1,252 @@
+'use strict';
+// Shared request lifecycle for Inventory Adjustments and Transfer Orders:
+// save -> submit (guardrails) -> approve/reject -> pre-push re-check -> push -> verify.
+// Module-specific parts (fields, rules, Zoho push/verify) come from `def`.
+const { q, id, inList } = require('../lib/db');
+const time = require('../lib/time');
+const { numSetting } = require('../lib/settings');
+const { runGuardrails } = require('../guardrails/engine');
+const { OPEN_FINDING } = require('../guardrails/common');
+const { notify } = require('../lib/notify');
+const { badRequest, forbidden, notFound, conflict } = require('../lib/errors');
+
+const EDITABLE = ['DRAFT', 'BLOCKED'];
+const CANCELLABLE = ['DRAFT', 'BLOCKED', 'PENDING_APPROVAL', 'APPROVED', 'PUSH_FAILED'];
+
+function makeService(def) {
+  const T = def.table;
+  const L = def.linesTable;
+
+  async function load(ctx, requestId) {
+    const request = await ctx.db.get(T, requestId);
+    if (!request) throw notFound(`${def.type} request not found.`);
+    const lines = await ctx.db.queryAll(L, `request_id = ${q(request.ROWID)}`);
+    return { request, lines };
+  }
+
+  async function detail(ctx, requestId) {
+    const { request, lines } = await load(ctx, requestId);
+    const rid = q(request.ROWID);
+    const audit = await ctx.db.queryAll('guardrail_audit_log', `request_type = ${q(def.type)} AND request_id = ${rid}`);
+    const pushes = await ctx.db.queryAll('zoho_push_log', `request_type = ${q(def.type)} AND request_id = ${rid}`);
+    return { request, lines, audit, pushes };
+  }
+
+  async function list(ctx, scope) {
+    const me = q(ctx.user.id);
+    let where;
+    if (scope === 'approval') {
+      if (!ctx.has('APPROVER')) throw forbidden('Only Approvers can see the approval queue.');
+      where = `status = 'PENDING_APPROVAL' AND submitter_id != ${me}`; // never shows own submissions
+    } else if (scope === 'open' && def.openStatuses) {
+      where = `status IN ${inList(def.openStatuses)}`;
+    } else if (scope === 'all') {
+      if (!ctx.has('APPROVER') && !ctx.has('RESOLVER') && !ctx.has('ADMIN')) throw forbidden();
+      where = '';
+    } else {
+      where = `submitter_id = ${me}`;
+    }
+    const rows = await ctx.db.query(`SELECT * FROM ${T}${where ? ` WHERE ${where}` : ''} ORDER BY ROWID DESC`);
+    return rows;
+  }
+
+  // Creates or updates a DRAFT/BLOCKED request. Only the submitter may edit.
+  async function save(ctx, requestId, body) {
+    if (!ctx.has('REQUESTER') && !ctx.has('RESOLVER')) throw forbidden('You need the Requester role to create requests.');
+    const header = def.normalizeHeader(body);
+    const lines = (Array.isArray(body.lines) ? body.lines : []).map(def.normalizeLine).filter((l) => l.item_id || l.qty);
+    if (lines.length > 100) throw badRequest('A request can have at most 100 lines.');
+
+    if (body.finding_id) {
+      if (!ctx.has('RESOLVER')) throw forbidden('Only Resolvers can start a corrective request from a finding.');
+      const f = await ctx.db.get('findings', body.finding_id);
+      if (!f || !OPEN_FINDING.includes(f.status)) throw badRequest('The linked finding is not open.');
+      header.finding_id = String(f.ROWID);
+    }
+
+    let row;
+    if (requestId) {
+      const cur = await load(ctx, requestId);
+      if (String(cur.request.submitter_id) !== String(ctx.user.id)) throw forbidden('Only the submitter can edit this request.');
+      if (!EDITABLE.includes(cur.request.status)) throw conflict(`A ${cur.request.status} request cannot be edited.`);
+      row = await ctx.db.update(T, cur.request.ROWID, { ...header, status: 'DRAFT' });
+      await ctx.db.deleteMany(L, cur.lines.map((l) => l.ROWID));
+    } else {
+      row = await ctx.db.insert(T, {
+        ...header, status: 'DRAFT', submitter_id: ctx.user.id, submitter_name: ctx.user.name, created_at: time.now(),
+      });
+      const requestNo = `${def.prefix}-${time.today().replace(/-/g, '')}-${String(row.ROWID).slice(-6)}`;
+      row = await ctx.db.update(T, row.ROWID, { request_no: requestNo });
+      if (header.finding_id) {
+        await ctx.db.insert('finding_actions', {
+          finding_id: header.finding_id, user_id: ctx.user.id, user_name: ctx.user.name,
+          action: `CORRECTIVE_${def.type}_STARTED`, notes: requestNo, action_at: time.now(),
+        });
+      }
+    }
+    await ctx.db.insertMany(L, lines.map((l) => ({ ...l, request_id: String(row.ROWID) })));
+    if (body.submit) return submit(ctx, row.ROWID);
+    return detail(ctx, row.ROWID);
+  }
+
+  async function submit(ctx, requestId) {
+    let { request, lines } = await load(ctx, requestId);
+    if (String(request.submitter_id) !== String(ctx.user.id)) throw forbidden('Only the submitter can submit this request.');
+    if (!EDITABLE.includes(request.status)) throw conflict(`A ${request.status} request cannot be submitted.`);
+    request = await ctx.db.update(T, request.ROWID, { submitted_at: time.now() });
+
+    const check = await runGuardrails(ctx, { requestType: def.type, request, lines, rules: def.rules, phase: 'SUBMIT' });
+    const lastCheck = JSON.stringify(check.summary).slice(0, 30000);
+
+    if (check.blocked) {
+      await ctx.db.update(T, request.ROWID, { status: 'BLOCKED', last_check: lastCheck });
+    } else if (check.needsApproval) {
+      await ctx.db.update(T, request.ROWID, { status: 'PENDING_APPROVAL', last_check: lastCheck });
+      await notify(ctx, {
+        roles: ['APPROVER'], exclude: [String(request.submitter_id)], type: `${def.type}_NEEDS_APPROVAL`,
+        reference: request.request_no, email: true, subject: `[Approval needed] ${request.request_no}`,
+        message: `${request.submitter_name} submitted ${request.request_no}, which needs approval: ${check.summary.approvals.join(' | ')}`,
+      });
+    } else {
+      await ctx.db.update(T, request.ROWID, { status: 'APPROVED', last_check: lastCheck });
+      await push(ctx, request.ROWID);
+    }
+    return { ...(await detail(ctx, request.ROWID)), check };
+  }
+
+  async function approve(ctx, requestId) {
+    if (!ctx.has('APPROVER')) throw forbidden('Only Approvers can approve.');
+    const { request } = await load(ctx, requestId);
+    if (request.status !== 'PENDING_APPROVAL') throw conflict(`Only PENDING_APPROVAL requests can be approved (this one is ${request.status}).`);
+    // Approver must not be the submitter — checked by user ID on every request (IA-3).
+    if (String(request.submitter_id) === String(ctx.user.id)) throw forbidden('You cannot approve a request you submitted yourself.');
+    await ctx.db.insert('guardrail_audit_log', {
+      request_type: def.type, request_id: String(request.ROWID), rule_id: 'APPROVAL', outcome: 'PASS', phase: 'APPROVAL',
+      evidence: JSON.stringify({ approver_id: ctx.user.id, approver: ctx.user.name, submitter_id: request.submitter_id }),
+      user_id: ctx.user.id, logged_at: time.now(),
+    });
+    await ctx.db.update(T, request.ROWID, { status: 'APPROVED', approver_id: ctx.user.id, approver_name: ctx.user.name, approved_at: time.now() });
+    await notify(ctx, {
+      userIds: [request.submitter_id], type: `${def.type}_APPROVED`, reference: request.request_no, email: true,
+      message: `${request.request_no} was approved by ${ctx.user.name}. It is now being written to Zoho.`,
+    });
+    await push(ctx, request.ROWID);
+    return detail(ctx, request.ROWID);
+  }
+
+  async function reject(ctx, requestId, reason) {
+    if (!ctx.has('APPROVER')) throw forbidden('Only Approvers can reject.');
+    if (!String(reason || '').trim()) throw badRequest('A rejection reason is required.');
+    const { request } = await load(ctx, requestId);
+    if (request.status !== 'PENDING_APPROVAL') throw conflict(`Only PENDING_APPROVAL requests can be rejected (this one is ${request.status}).`);
+    if (String(request.submitter_id) === String(ctx.user.id)) throw forbidden('You cannot decide on your own request.');
+    await ctx.db.update(T, request.ROWID, {
+      status: 'REJECTED', approver_id: ctx.user.id, approver_name: ctx.user.name, approved_at: time.now(), decision_notes: String(reason).slice(0, 5000),
+    });
+    await ctx.db.insert('guardrail_audit_log', {
+      request_type: def.type, request_id: String(request.ROWID), rule_id: 'APPROVAL', outcome: 'REJECTED', phase: 'APPROVAL',
+      evidence: JSON.stringify({ approver_id: ctx.user.id, reason }), user_id: ctx.user.id, logged_at: time.now(),
+    });
+    await notify(ctx, {
+      userIds: [request.submitter_id], type: `${def.type}_REJECTED`, reference: request.request_no, email: true,
+      message: `${request.request_no} was rejected by ${ctx.user.name}: ${reason}`,
+    });
+    return detail(ctx, request.ROWID);
+  }
+
+  async function cancel(ctx, requestId) {
+    const { request } = await load(ctx, requestId);
+    if (String(request.submitter_id) !== String(ctx.user.id) && !ctx.has('ADMIN')) throw forbidden('Only the submitter can cancel.');
+    if (!CANCELLABLE.includes(request.status)) throw conflict(`A ${request.status} request cannot be cancelled.`);
+    await ctx.db.update(T, request.ROWID, { status: 'CANCELLED' });
+    return detail(ctx, request.ROWID);
+  }
+
+  async function logPush(ctx, request, operation, payload, response, attempt, status) {
+    await ctx.db.insert('zoho_push_log', {
+      request_type: def.type, request_id: String(request.ROWID), operation,
+      payload: JSON.stringify(payload || {}).slice(0, 30000), response: JSON.stringify(response || {}).slice(0, 30000),
+      attempt, status, logged_at: time.now(),
+    });
+  }
+
+  // Pre-push re-check, then write to Zoho (with retries), then verify.
+  async function push(ctx, requestId) {
+    const { request, lines } = await load(ctx, requestId);
+    if (request.status !== 'APPROVED' && request.status !== 'PUSH_FAILED') return;
+
+    const pre = await runGuardrails(ctx, { requestType: def.type, request, lines, rules: def.rules, phase: 'PRE_PUSH' });
+    if (pre.blocked) {
+      await ctx.db.update(T, request.ROWID, { status: 'BLOCKED', last_check: JSON.stringify(pre.summary).slice(0, 30000) });
+      await notify(ctx, {
+        userIds: [request.submitter_id], type: `${def.type}_BLOCKED_BEFORE_PUSH`, reference: request.request_no, email: true,
+        message: `${request.request_no} was blocked by the re-check just before writing to Zoho (data changed while it waited): ${pre.summary.blocks.join(' | ')}`,
+      });
+      return;
+    }
+
+    const s = await ctx.settings();
+    const tries = 1 + Math.max(0, Math.min(5, numSetting(s, 'push_auto_retries') || 0));
+    const prior = await ctx.db.query(`SELECT ROWID FROM zoho_push_log WHERE request_type = ${q(def.type)} AND request_id = ${q(request.ROWID)}`);
+    let lastError = null;
+    for (let attempt = 1; attempt <= tries; attempt++) {
+      try {
+        const res = await def.pushToZoho(ctx, request, lines, {
+          isRetry: prior.length > 0 || attempt > 1,
+          log: (op, payload, response, status) => logPush(ctx, request, op, payload, response, prior.length + attempt, status),
+        });
+        await ctx.db.update(T, request.ROWID, { ...res.fields, status: 'PUSHED', pushed_at: time.now(), last_error: '' });
+        await verify(ctx, request.ROWID);
+        return;
+      } catch (e) {
+        lastError = e;
+        await logPush(ctx, request, 'ERROR', {}, { message: e.message, body: e.body }, prior.length + attempt, 'FAILED');
+      }
+    }
+    await ctx.db.update(T, request.ROWID, { status: 'PUSH_FAILED', last_error: String(lastError && lastError.message).slice(0, 5000) });
+    await notify(ctx, {
+      userIds: [request.submitter_id], roles: ['ADMIN'], type: `${def.type}_PUSH_FAILED`, reference: request.request_no, email: true,
+      message: `Writing ${request.request_no} to Zoho failed: ${lastError && lastError.message}`,
+    });
+  }
+
+  async function verify(ctx, requestId) {
+    const { request, lines } = await load(ctx, requestId);
+    try {
+      const v = await def.verifyInZoho(ctx, request, lines);
+      await logPush(ctx, request, 'VERIFY', {}, v.evidence, 0, v.ok ? 'OK' : 'MISMATCH');
+      if (v.ok) {
+        await ctx.db.update(T, request.ROWID, { ...v.fields, status: v.status || 'VERIFIED', verified_at: time.now(), last_error: '' });
+        if (request.finding_id) {
+          await ctx.db.insert('finding_actions', {
+            finding_id: request.finding_id, user_id: 'system', user_name: 'Inventory Subsystem',
+            action: `CORRECTIVE_${def.type}_${v.status || 'VERIFIED'}`, notes: request.request_no, action_at: time.now(),
+          });
+        }
+        return;
+      }
+      await ctx.db.update(T, request.ROWID, { status: 'VERIFY_FAILED', last_error: JSON.stringify(v.evidence).slice(0, 5000) });
+    } catch (e) {
+      await logPush(ctx, request, 'VERIFY', {}, { message: e.message }, 0, 'FAILED');
+      await ctx.db.update(T, request.ROWID, { status: 'VERIFY_FAILED', last_error: String(e.message).slice(0, 5000) });
+    }
+    await notify(ctx, {
+      userIds: [request.submitter_id], roles: ['ADMIN'], type: `${def.type}_VERIFY_FAILED`, reference: request.request_no, email: true,
+      message: `${request.request_no} was written to Zoho but the read-back did not match. Check it in Zoho before retrying.`,
+    });
+  }
+
+  // PUSH_FAILED -> push again (duplicate guard applies). VERIFY_FAILED -> re-verify only.
+  async function retry(ctx, requestId) {
+    const { request } = await load(ctx, requestId);
+    if (String(request.submitter_id) !== String(ctx.user.id) && !ctx.has('ADMIN')) throw forbidden();
+    if (request.status === 'PUSH_FAILED') await push(ctx, request.ROWID);
+    else if (request.status === 'VERIFY_FAILED') await verify(ctx, request.ROWID);
+    else throw conflict(`Nothing to retry for a ${request.status} request.`);
+    return detail(ctx, request.ROWID);
+  }
+
+  return { load, detail, list, save, submit, approve, reject, cancel, push, verify, retry, logPush };
+}
+
+module.exports = { makeService, EDITABLE, id };

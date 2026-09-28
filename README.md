@@ -1,0 +1,18 @@
+# Inventory Subsystem (Zoho Catalyst)
+
+Staff create **Inventory Adjustments** and **Transfer Orders** here instead of directly in Zoho Inventory. Every guardrail (IA-1…IA-7, TO-1…TO-8, SKU lock) runs first, approvals are enforced (an approver can never approve their own request), and only then is the document written to Zoho and read back to verify it. **Balance Audit** scans Zoho nightly (read-only) and sends findings into the IA / TO / PO / SR inboxes, where resolvers fix them — including creating draft Bills and draft Credit Notes.
+
+- Design: `Inventory_Subsystem_Architecture_V1.pdf`
+- **How to set it up: `STEP_BY_STEP_CATALYST_GUIDE.md`** ← start here
+- Tables to create: `setup/DATASTORE_TABLES.md`
+- Offline test: `node tests/smoke_test.js` (from `functions/inventory_api` after `npm install`)
+
+| Part | Catalyst component | Folder |
+|---|---|---|
+| Staff screens | Web Client Hosting | `client/` |
+| API, guardrail engine, Zoho writes | Advanced I/O Function (Node.js) | `functions/inventory_api/` |
+| Balance Audit | Job Function (Python) | `functions/balance_audit/` |
+| Data | DataStore (14 tables) | `functions/inventory_api/src/schema.js` |
+| TO-6 monitor, daily digest | Job Scheduling (webhooks) | — |
+
+Status (2026-09-28): code complete for Phases 0–5 except the existing Balance Audit Stage 0–3 code, which plugs into `functions/balance_audit/physical_checks.py`. Passes the offline smoke test. **Not yet deployed or tested against a real Zoho organization** — see guide Steps 12–14.
