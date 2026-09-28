@@ -7,3 +7,10 @@ node_modules/
 # Catalyst CLI local state
 .catalyst/
 *.log
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Editor settings (local only)
+.vscode/
