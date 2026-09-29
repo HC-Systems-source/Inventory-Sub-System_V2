@@ -5,7 +5,7 @@ const { wrap, forbidden, badRequest, notFound } = require('../lib/errors');
 const { q, bool } = require('../lib/db');
 const { ROLES, parseRoles } = require('../lib/context');
 const { DEFAULTS, loadSettings } = require('../lib/settings');
-const { SCHEMA } = require('../schema');
+const { checkSchema } = require('../schema');
 const config = require('../lib/config');
 
 const r = express.Router();
@@ -123,25 +123,7 @@ r.put('/settings', wrap(async (req, res) => {
 }));
 
 // ---- Health checks ----
-// Tries every column of every table so a typo in the console shows up here.
-r.get('/schema-check', wrap(async (req, res) => {
-  const results = [];
-  for (const [table, def] of Object.entries(SCHEMA)) {
-    const cols = Object.keys(def.columns);
-    try {
-      await req.ctx.db.query(`SELECT ${cols.join(', ')} FROM ${table} WHERE ROWID = 0`);
-      results.push({ table, ok: true });
-    } catch (e) {
-      // Narrow down which column is wrong.
-      const bad = [];
-      for (const c of cols) {
-        try { await req.ctx.db.query(`SELECT ${c} FROM ${table} WHERE ROWID = 0`); } catch (e2) { bad.push(c); }
-      }
-      results.push({ table, ok: false, error: e.message, missing_or_wrong_columns: bad });
-    }
-  }
-  res.json({ ok: results.every((x) => x.ok), results });
-}));
+r.get('/schema-check', wrap(async (req, res) => res.json(await checkSchema(req.ctx.db))));
 
 r.get('/zoho-test', wrap(async (req, res) => {
   const out = { org_id_set: !!config.zohoOrgId(), location_mode: config.locationMode(), steps: [] };

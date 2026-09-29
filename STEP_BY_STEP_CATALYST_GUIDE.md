@@ -71,7 +71,7 @@
 Open PowerShell and run these one at a time:
 
 ```powershell
-cd "C:\Users\Enduser\Desktop\Deluge script\Inventory Sub-System"
+cd "C:\Users\Enduser\Desktop\Inventory Sub-System"
 catalyst login
 ```
 A browser window opens — sign in and allow access. Then:
@@ -152,9 +152,9 @@ The subsystem needs a **refresh token** so it can call Zoho Inventory on the ser
 ## Step 7 — Deploy (PowerShell)
 
 ```powershell
-cd "C:\Users\Enduser\Desktop\Deluge script\Inventory Sub-System\functions\inventory_api"
+cd "C:\Users\Enduser\Desktop\Inventory Sub-System\functions\inventory_api"
 npm install
-cd "C:\Users\Enduser\Desktop\Deluge script\Inventory Sub-System"
+cd "C:\Users\Enduser\Desktop\Inventory Sub-System"
 catalyst deploy
 ```
 When it finishes, the CLI prints URLs like:
@@ -164,6 +164,16 @@ When it finishes, the CLI prints URLs like:
 Now:
 1. Put `https://…development.catalystserverless.com/server/inventory_api` (no trailing slash) into **`SUBSYSTEM_URL`** in `functions/balance_audit/secrets.json`, and run `catalyst deploy` once more.
 2. Quick health check — open in the browser: `…/server/inventory_api/health` → should show `{"ok":true,"service":"inventory_api"}`.
+
+> **Done on 2026-09-29.** This folder is linked to the Catalyst project **Inventory-Sub-system** (id 110540000000024066, org 938178133) and deployed to Development:
+> - Web client: https://inventory-sub-system-938178133.development.catalystserverless.com/app/index.html
+> - API: https://inventory-sub-system-938178133.development.catalystserverless.com/server/inventory_api/ (health check OK)
+>
+> Things learned on the way:
+> - `balance_audit` runs on Catalyst's `python_3_9` stack, and the CLI needs a real **Python 3.9** on the PC to deploy it. It was installed with `py install 3.9` and linked with `catalyst config:set python3_9.bin=C:/Users/Enduser/AppData/Local/Python/pythoncore-3.9-64/python.exe`.
+> - If a project already has a web client, Catalyst only accepts that client's existing name in `client/client-package.json`.
+> - Both `secrets.json` files exist, with the shared secret and `SUBSYSTEM_URL` filled in. The Zoho keys (Step 5) and `BOOTSTRAP_ADMIN_EMAIL` are still blank. Fill them in, then `catalyst deploy` again.
+> - Schema check without logging in (PowerShell): `Invoke-RestMethod "<API URL>api/system/schema-check" -Headers @{"x-subsystem-secret"="<SUBSYSTEM_SECRET>"}`
 
 ---
 
@@ -218,7 +228,7 @@ Still to connect: the existing physical-process checks (Stages 0–3: Negative S
 3. If pre-order POs are marked with a custom field, set `PREORDER_PO_FIELD` and `PREORDER_PO_VALUE` in `functions/balance_audit/secrets.json`.
 4. Test on your PC before deploying:
    ```powershell
-   cd "C:\Users\Enduser\Desktop\Deluge script\Inventory Sub-System\functions\balance_audit"
+   cd "C:\Users\Enduser\Desktop\Inventory Sub-System\functions\balance_audit"
    python run_local.py          # dry run: prints findings, sends nothing
    python run_local.py --send   # sends them into the subsystem
    ```
@@ -329,7 +339,7 @@ Suggested test cases (use two different users — one Requester, one Approver):
 ## For developers — offline test
 
 ```powershell
-cd "C:\Users\Enduser\Desktop\Deluge script\Inventory Sub-System\functions\inventory_api"
+cd "C:\Users\Enduser\Desktop\Inventory Sub-System\functions\inventory_api"
 npm install
 node ..\..\tests\smoke_test.js
 ```

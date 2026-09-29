@@ -9,6 +9,7 @@ const config = require('../lib/config');
 const findings = require('../services/findings_service');
 const jobs = require('../services/jobs_service');
 const { DEFAULTS, loadSettings } = require('../lib/settings');
+const { checkSchema } = require('../schema');
 
 const r = express.Router();
 
@@ -35,6 +36,9 @@ r.get('/ingest/config', wrap(async (req, res) => {
 r.post('/ingest/runs/start', wrap(async (req, res) => res.json(await findings.startRun(req.ctx, req.body || {}))));
 r.post('/ingest/findings', wrap(async (req, res) => res.json(await findings.ingest(req.ctx, req.body || {}))));
 r.post('/ingest/runs/finish', wrap(async (req, res) => res.json(await findings.finishRun(req.ctx, req.body || {}))));
+
+// Same schema check as Admin -> System Health, usable before anyone can log in.
+r.get('/schema-check', wrap(async (req, res) => res.json(await checkSchema(req.ctx.db))));
 
 r.all('/jobs/to-monitor', wrap(async (req, res) => res.json(await jobs.toMonitor(req.ctx))));
 r.all('/jobs/daily-digest', wrap(async (req, res) => res.json(await jobs.dailyDigest(req.ctx))));

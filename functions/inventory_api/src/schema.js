@@ -215,4 +215,42 @@ const SCHEMA = {
   },
 };
 
-module.exports = { SCHEMA };
+// Catalyst SDK errors do not always carry .message.
+function errorText(e) {
+  if (e && e.message) return e.message;
+  try { return JSON.stringify(e); } catch (x) { return String(e); }
+}
+
+// Tries every column of every table so a typo in the console shows up.
+async function checkSchema(db) {
+  const results = [];
+  for (const [table, def] of Object.entries(SCHEMA)) {
+    const cols = Object.keys(def.columns);
+    try {
+      await db.query(`SELECT ${cols.join(', ')} FROM ${table} WHERE ROWID = 0`);
+      results.push({ table, ok: true });
+    } catch (e) {
+      // Narrow down which column is wrong.
+      const bad = [];
+      for (const c of cols) {
+        try { await db.query(`SELECT ${c} FROM ${table} WHERE ROWID = 0`); } catch (e2) { bad.push(c); }
+      }
+      results.push({ table, ok: false, error: errorText(e), missing_or_wrong_columns: bad });
+    }
+  }
+  // What the DataStore really contains, to spot misnamed tables.
+  let tables_found;
+  try {
+    tables_found = await Promise.all((await db.ds.getAllTables()).map(async (t) => {
+      const d = t.toJSON ? t.toJSON() : t;
+      let cols;
+      try { cols = (await t.getAllColumns()).map((c) => (c.toJSON ? c.toJSON() : c).column_name); } catch (x) { cols = errorText(x); }
+      return { name: d.table_name, columns: cols };
+    }));
+  } catch (e) {
+    tables_found = errorText(e);
+  }
+  return { ok: results.every((x) => x.ok), results, tables_found };
+}
+
+module.exports = { SCHEMA, checkSchema };

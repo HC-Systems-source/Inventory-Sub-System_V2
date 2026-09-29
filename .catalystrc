@@ -1,0 +1,47 @@
+{
+  "defaults": {
+    "project": 1
+  },
+  "actives": {
+    "project": 2,
+    "env": 1
+  },
+  "projects": [
+    {
+      "idx": 1,
+      "id": "110540000000023001",
+      "name": "Sub-System",
+      "domain": {
+        "id": "10134462294",
+        "name": "sub-system-938178133.development"
+      },
+      "timezone": "Asia/Manila",
+      "env": [
+        {
+          "idx": 1,
+          "id": "938178133",
+          "name": "Development",
+          "type": 3
+        }
+      ]
+    },
+    {
+      "idx": 2,
+      "id": "110540000000024066",
+      "name": "Inventory-Sub-system",
+      "domain": {
+        "id": "10134845672",
+        "name": "inventory-sub-system-938178133.development"
+      },
+      "timezone": "Asia/Manila",
+      "env": [
+        {
+          "idx": 1,
+          "id": "938178133",
+          "name": "Development",
+          "type": 3
+        }
+      ]
+    }
+  ]
+}
