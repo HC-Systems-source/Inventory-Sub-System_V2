@@ -240,17 +240,30 @@ async function checkSchema(db) {
   }
   // What the DataStore really contains, to spot misnamed tables.
   let tables_found;
+  // Var Char columns created shorter than 255: Catalyst cuts longer text
+  // without an error, so names, SKUs and dedup keys end up wrong.
+  const short_columns = [];
   try {
     tables_found = await Promise.all((await db.ds.getAllTables()).map(async (t) => {
       const d = t.toJSON ? t.toJSON() : t;
       let cols;
-      try { cols = (await t.getAllColumns()).map((c) => (c.toJSON ? c.toJSON() : c).column_name); } catch (x) { cols = errorText(x); }
+      try {
+        const meta = (await t.getAllColumns()).map((c) => (c.toJSON ? c.toJSON() : c));
+        cols = meta.map((c) => c.column_name);
+        const def = SCHEMA[d.table_name];
+        meta.forEach((c) => {
+          const want = def && def.columns[c.column_name];
+          const len = Number(c.max_length);
+          if (want && want[0] === 'varchar' && len > 0 && len < 255) short_columns.push({ table: d.table_name, column: c.column_name, max_length: len });
+        });
+      } catch (x) { cols = errorText(x); }
       return { name: d.table_name, columns: cols };
     }));
   } catch (e) {
     tables_found = errorText(e);
   }
-  return { ok: results.every((x) => x.ok), results, tables_found };
+  short_columns.sort((a, b) => (a.table + a.column).localeCompare(b.table + b.column));
+  return { ok: results.every((x) => x.ok), results, short_columns, tables_found };
 }
 
 module.exports = { SCHEMA, checkSchema };

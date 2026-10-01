@@ -12,11 +12,11 @@ const ITEMS = {
   lamp: ['SAMPLE-I4', 'LMP-2201-BRS', 'Table Lamp Brass'],
   rug: ['SAMPLE-I5', 'RUG-180-JUTE', 'Jute Rug 180cm'],
   chair: ['SAMPLE-I6', 'CHR-OAK-014', 'Oak Dining Chair'],
-  chairWhite: ['SAMPLE-I7', 'CHR-OAK-014-WHT', 'Oak Dining Chair, White (repainted)'],
+  chairWhite: ['SAMPLE-I7', 'CHR-OAK-014-WHT', 'Oak Dining Chair, White'],
   mirror: ['SAMPLE-I8', 'MIR-RND-80', 'Round Mirror 80cm'],
 };
-const OTHER = { id: 'sample-rey', name: 'Rey (sample requester)' };
-const APPROVER = { id: 'sample-abby', name: 'Abby (sample approver)' };
+const OTHER = { id: 'sample-rey', name: 'Rey (sample)' };
+const APPROVER = { id: 'sample-abby', name: 'Abby (sample)' };
 
 const ago = (h) => time.hoursAgo(h);
 const check = (blocks, approvals, flags) => JSON.stringify({ blocks: blocks || [], approvals: approvals || [], flags: flags || [] });
@@ -157,8 +157,8 @@ async function seed(ctx, me) {
   const many = async (table, rows) => { await db.insertMany(table, rows); added[table] = (added[table] || 0) + rows.length; };
 
   await many('warehouses', [
-    { zoho_warehouse_id: WH_HO, name: 'Head Office (sample)', active: true, bin_tracked: false },
-    { zoho_warehouse_id: WH_QC, name: 'Warehouse QC (sample)', active: true, bin_tracked: true },
+    { zoho_warehouse_id: WH_HO, name: 'Head Office sample', active: true, bin_tracked: false },
+    { zoho_warehouse_id: WH_QC, name: 'Warehouse QC sample', active: true, bin_tracked: true },
   ]);
   const reason = (module, code, label, o) => ({ module, code: `SAMPLE_${code}`, label: `${label} (sample)`, requires_reference: false, requires_so_number: false, pair_mode: false, active: true, ...(o || {}) });
   await many('reason_codes', [

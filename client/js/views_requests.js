@@ -144,7 +144,7 @@
       st.header.finding_id = f.ROWID;
       if (mod === 'ia') st.header.warehouse_id = f.warehouse_id;
       else st.header.source_wh = f.warehouse_id;
-      if (f.item_id) st.lines = [{ ...blankLine(mod), item_id: f.item_id, sku: f.sku, item_name: f.sku }];
+      if (f.item_id) st.lines = [{ ...blankLine(mod), item_id: f.item_id, sku: f.sku, item_name: '' }];
       if (f.reference_no) st.header.reference_no = f.reference_no;
       st.header.notes = `Correction for finding #${String(f.ROWID).slice(-6)} (${nice(f.finding_type)})`;
     }
@@ -177,11 +177,12 @@
     const binWh = (id) => !!(S.meta.warehouses.find((w) => String(w.id) === String(id)) || {}).bin_tracked;
     const star = (on) => (on ? ` ${req}` : '');
     const lineHead = mod === 'ia'
-      ? `<th>${isPair ? 'Role' : '#'}</th><th>Item ${req}</th><th class="col-qty">Qty ${isPair ? '' : '(+ / −) '}${req}</th><th class="col-bin">Bin${star(binWh(h.warehouse_id))}</th><th class="col-qty">Bin qty${star(binWh(h.warehouse_id))}</th><th class="cell-actions"></th>`
-      : `<th>#</th><th>Item ${req}</th><th class="col-qty">Qty ${req}</th><th class="col-bin">Source bin${star(binWh(h.source_wh))}</th><th class="col-bin">Destination bin${star(binWh(h.dest_wh))}</th><th class="cell-actions"></th>`;
+      ? `<th class="col-n">${isPair ? 'Role' : '#'}</th><th class="col-sku">SKU</th><th>Item name ${req}</th><th class="col-qty">Qty ${isPair ? '' : '(+ / −) '}${req}</th><th class="col-bin">Bin${star(binWh(h.warehouse_id))}</th><th class="col-qty">Bin qty${star(binWh(h.warehouse_id))}</th><th class="cell-actions"></th>`
+      : `<th class="col-n">#</th><th class="col-sku">SKU</th><th>Item name ${req}</th><th class="col-qty">Qty ${req}</th><th class="col-bin">Source bin${star(binWh(h.source_wh))}</th><th class="col-bin">Destination bin${star(binWh(h.dest_wh))}</th><th class="cell-actions"></th>`;
     const lineRows = st.lines.map((l, i) => `<tr data-i="${i}">
       <td>${isPair ? (i === 0 ? '<b>Source</b> (−)' : '<b>Target</b> (+)') : i + 1}</td>
-      <td><div class="item-picker"><input class="f-item" value="${esc(l.item_id ? `${l.sku ? `${l.sku} — ` : ''}${l.item_name || ''}` : '')}" placeholder="Search by SKU or name (2+ letters)"></div><div class="stock">${stockHint(st, l)}</div></td>
+      <td class="f-sku">${l.item_id && l.sku ? esc(l.sku) : '<span class="muted">—</span>'}</td>
+      <td><div class="item-picker"><input class="f-item" value="${esc(l.item_id ? (l.item_name || l.sku || '') : '')}" placeholder="Search by SKU or name (2+ letters)"></div><div class="stock">${stockHint(st, l)}</div></td>
       <td><input class="f-qty num" type="number" step="any"${isPair || mod === 'to' ? ' min="0"' : ''} value="${esc(isPair && l.qty !== '' ? Math.abs(l.qty) : l.qty)}"></td>
       ${mod === 'ia'
         ? `<td><input class="f-bin" value="${esc(l.bin_id)}"></td><td><input class="f-binqty num" type="number" step="any" value="${esc(l.bin_qty === null ? '' : l.bin_qty)}"${l.autoBin ? ' data-auto="1"' : ''}></td>`
@@ -375,12 +376,12 @@
   async function confirmTransfer(st) {
     collect(st);
     const p = await API.post('/to/preview', { source_wh: st.header.source_wh, dest_wh: st.header.dest_wh, lines: st.lines });
-    const rows = p.balances.map((b) => `<tr><td><b>${esc(b.sku || b.item_id)}</b> ${esc(b.name || '')}</td><td class="num">${b.requested}</td>
+    const rows = p.balances.map((b) => `<tr><td class="nowrap"><b>${esc(b.sku || b.item_id)}</b></td><td>${esc(b.name || '')}</td><td class="num">${b.requested}</td>
       <td class="num">${b.stock_on_hand} → <b>${b.source_after}</b></td><td class="num">${b.dest_stock_on_hand} → <b>${b.dest_after}</b></td>
       <td>${b.enough ? pill('OK') : '<span class="pill BLOCK">NOT ENOUGH</span>'}</td></tr>`).join('');
     const box = modal(`<div class="modal-head"><h2>Confirm transfer (TO-7)</h2><button class="modal-x" id="m-x" type="button" aria-label="Close">×</button></div>
       <div class="modal-body"><p><b>${esc(whName(st.header.source_wh))}</b> → <b>${esc(whName(st.header.dest_wh))}</b> · Zoho will record it as <b>${p.mode === 'in_transit' ? 'In transit (destination confirms receipt here)' : 'Transferred'}</b></p>
-      <div class="table-wrap"><table><thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Source Stock on Hand</th><th class="num">Destination Stock on Hand</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+      <div class="table-wrap"><table><thead><tr><th>SKU</th><th>Item name</th><th class="num">Qty</th><th class="num">Source Stock on Hand</th><th class="num">Destination Stock on Hand</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
       <p class="hint">Balances read from Zoho at ${esc(p.checked_at)}. These numbers are saved with the request. If approval is needed, stock is re-checked right before the transfer is written.</p></div>
       <div class="modal-foot"><button class="btn btn-plain" id="m-cancel" type="button">Back to form</button>
       <button class="btn" id="m-ok" type="button">I confirm — submit transfer</button></div>`);
@@ -403,8 +404,8 @@
     try { lastCheck = r.last_check ? JSON.parse(r.last_check) : null; } catch (e) { /* ignore */ }
 
     const lines = d.lines.map((l, i) => (mod === 'ia'
-      ? `<tr><td>${i + 1}</td><td><b>${esc(l.sku)}</b> ${esc(l.item_name)}</td><td class="num">${esc(l.qty)}</td><td>${esc(l.bin_id)}</td><td class="num">${esc(l.bin_qty)}</td></tr>`
-      : `<tr><td>${i + 1}</td><td><b>${esc(l.sku)}</b> ${esc(l.item_name)}</td><td class="num">${esc(l.qty)}</td><td>${esc(l.source_bin)}</td><td>${esc(l.dest_bin)}</td></tr>`));
+      ? `<tr><td>${i + 1}</td><td class="nowrap"><b>${esc(l.sku || '—')}</b></td><td>${esc(l.item_name || '—')}</td><td class="num">${esc(l.qty)}</td><td>${esc(l.bin_id || '—')}</td><td class="num">${esc(l.bin_qty === null || l.bin_qty === undefined || l.bin_qty === '' ? '—' : l.bin_qty)}</td></tr>`
+      : `<tr><td>${i + 1}</td><td class="nowrap"><b>${esc(l.sku || '—')}</b></td><td>${esc(l.item_name || '—')}</td><td class="num">${esc(l.qty)}</td><td>${esc(l.source_bin || '—')}</td><td>${esc(l.dest_bin || '—')}</td></tr>`));
     const audit = d.audit.sort((a, b) => Number(a.ROWID) - Number(b.ROWID)).map((a) => {
       return `<tr><td class="top nowrap">${dt(a.logged_at)}</td><td class="top">${esc(nice(a.phase))}</td><td class="top nowrap"><b>${esc(a.rule_id)}</b></td><td class="top">${pill(a.outcome)}</td><td>${evidence(a.evidence)}</td></tr>`;
     });
@@ -441,7 +442,7 @@
         <dt>Zoho</dt><dd>${esc(r.zoho_adjustment_id || r.zoho_to_id || '—')} ${r.zoho_status ? `(${esc(r.zoho_status)})` : ''} ${r.verified_at ? `· verified ${dt(r.verified_at)}` : ''}</dd>
         ${r.received_by ? `<dt>Received by</dt><dd>${esc(r.received_by)} · ${dt(r.transferred_at)}</dd>` : ''}
       </dl></div>
-      <h2>Lines</h2>${table(mod === 'ia' ? ['#', 'Item', ['Qty', 'num'], 'Bin', ['Bin qty', 'num']] : ['#', 'Item', ['Qty', 'num'], 'Source bin', 'Destination bin'], lines)}
+      <h2>Lines</h2>${table(mod === 'ia' ? [['#', 'col-n'], 'SKU', 'Item name', ['Qty', 'num'], 'Bin', ['Bin qty', 'num']] : [['#', 'col-n'], 'SKU', 'Item name', ['Qty', 'num'], 'Source bin', 'Destination bin'], lines)}
       <h2>Guardrail results (audit log)</h2>${table(['Time', 'Step', 'Rule', 'Result', 'What was found'], audit, 'Not checked yet.')}
       <h2>Zoho push log</h2>${table(['Time', 'Action', 'Result', 'Details'], pushes, 'Nothing written to Zoho yet.')}`);
 

@@ -7,7 +7,7 @@
     const link = (href, text, ic, badge, hot) => `<a href="${href}">${icon(ic)}<span class="label">${text}</span>${badge ? `<span class="nav-badge${hot ? ' hot' : ''} hidden" data-badge="${badge}"></span>` : ''}</a>`;
     const canRequest = has('REQUESTER') || has('RESOLVER');
     const seeAll = has('APPROVER') || has('RESOLVER') || has('ADMIN');
-    const parts = ['<h4>Home</h4>', link('#/', 'Dashboard', 'home'), link('#/notifications', 'Notifications', 'bell', 'unread', true)];
+    const parts = ['<h4>Home</h4>', link('#/', 'Dashboard', 'home')]; // notifications live on the bell in the top bar
     parts.push('<h4>Inventory Adjustment</h4>');
     if (canRequest) parts.push(link('#/ia/mine', 'My Requests', 'list'));
     if (has('APPROVER')) parts.push(link('#/ia/approval', 'Approval Queue', 'check', 'appr_ia', true));
@@ -32,7 +32,7 @@
     const m = (location.hash || '').match(/^#\/(ia|to|finding|admin)/);
     const section = { ia: 'Inventory Adjustment', to: 'Transfer Order', finding: 'Findings', admin: 'Admin' };
     let group = m ? section[m[1]] : 'Home';
-    let page = '';
+    let page = /^#\/notifications/.test(location.hash) ? 'Notifications' : '';
     if (a) {
       let h = a.previousElementSibling;
       while (h && h.tagName !== 'H4') h = h.previousElementSibling;
@@ -47,6 +47,7 @@
     const hash = (location.hash || '#/').replace(/^(#\/findings\/\w+)\/\w+$/, '$1/open');
     $$('#sidebar a').forEach((a) => a.classList.toggle('active', a.getAttribute('href') === hash));
     crumbs();
+    $('#bell').classList.toggle('active', hash === '#/notifications');
   }
 
   async function reloadMeta() {

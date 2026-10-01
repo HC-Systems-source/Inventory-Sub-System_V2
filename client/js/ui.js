@@ -245,13 +245,13 @@
         try {
           const { items } = await API.get(`/zoho/items?search=${encodeURIComponent(text)}`);
           box.innerHTML = items.length
-            ? items.map((i, n) => `<div data-n="${n}"><b>${esc(i.sku || '—')}</b> ${esc(i.name)}</div>`).join('')
+            ? items.map((i, n) => `<div class="pick" data-n="${n}"><b>${esc(i.sku || '—')}</b><span>${esc(i.name)}</span></div>`).join('')
             : '<div class="muted">No items found</div>';
           box.classList.remove('hidden');
           $$('[data-n]', box).forEach((d) => d.addEventListener('mousedown', (e) => {
             e.preventDefault();
             const it = items[Number(d.dataset.n)];
-            input.value = `${it.sku ? `${it.sku} — ` : ''}${it.name}`;
+            input.value = it.name || it.sku; // the SKU has its own column
             box.classList.add('hidden');
             onPick(it);
           }));

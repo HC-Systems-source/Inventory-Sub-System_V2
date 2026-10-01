@@ -21,11 +21,12 @@
     const { rows } = await API.get(`/findings?module=${module}&status=${status}`);
     const body = rows.map((f) => `<tr class="clickable" data-go="#/finding/${f.ROWID}">
       <td class="nowrap">${shortId(f.ROWID)}</td><td><b>${esc(nice(f.finding_type))}</b>${locked(f) ? ' <span class="pill LOCK">LOCK</span>' : ''}</td>
-      <td>${esc(f.sku || '')}${f.reference_no || f.reference_id ? `<div class="small muted">${esc(f.reference_type)} ${esc(f.reference_no || f.reference_id)}</div>` : ''}</td>
-      <td>${esc(whName(f.warehouse_id) || (f.warehouse_id ? '' : 'org-wide'))}</td>
-      <td>${pill(f.status)}</td><td>${esc(f.suggested_action)}</td><td>${esc(f.assigned_to || '—')}</td><td class="nowrap">${dt(f.first_seen)}</td></tr>`);
+      <td class="nowrap">${f.sku ? `<b>${esc(f.sku)}</b>` : '<span class="muted">—</span>'}</td>
+      <td class="nowrap">${f.reference_no || f.reference_id ? `${esc(f.reference_type)} ${esc(f.reference_no || f.reference_id)}` : '<span class="muted">—</span>'}</td>
+      <td class="nowrap">${esc(whName(f.warehouse_id) || (f.warehouse_id ? '' : 'org-wide'))}</td>
+      <td>${pill(f.status)}</td><td>${esc(f.suggested_action)}</td><td>${esc(f.assigned_to || '—')}</td><td class="nowrap" title="${dt(f.first_seen)}">${dt(f.first_seen).slice(0, 10)}</td></tr>`);
     setView(`${head}
-      ${table(['#', 'Finding', 'SKU / document', 'Warehouse', 'Status', 'Suggested action', 'Assigned', 'First seen'], body, status === 'open' ? 'No open findings — nothing to fix here.' : 'No findings.', 'Search by SKU, document, type, warehouse…')}`);
+      ${table(['#', 'Finding', 'SKU', 'Document', 'Warehouse', 'Status', 'Suggested action', 'Assigned', 'First seen'], body, status === 'open' ? 'No open findings — nothing to fix here.' : 'No findings.', 'Search by SKU, document, type, warehouse…')}`);
     goRows();
   }
 

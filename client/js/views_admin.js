@@ -213,7 +213,9 @@
     $('#schema').addEventListener('click', (e) => act(e.target, async () => {
       const r = await API.get('/admin/schema-check');
       $('#schemaOut').innerHTML = `<div class="alert ${r.ok ? 'ok' : 'bad'}">${r.ok ? 'All tables OK.' : 'Some tables need fixing:'}</div>${table(['Table', 'Result', 'Missing / wrong columns'],
-        r.results.map((x) => `<tr><td class="mono">${esc(x.table)}</td><td>${x.ok ? pill('OK') : pill('FAILED')}</td><td class="mono">${esc((x.missing_or_wrong_columns || []).join(', ') || (x.ok ? '' : x.error))}</td></tr>`))}`;
+        r.results.map((x) => `<tr><td class="mono">${esc(x.table)}</td><td>${x.ok ? pill('OK') : pill('FAILED')}</td><td class="mono">${esc((x.missing_or_wrong_columns || []).join(', ') || (x.ok ? '' : x.error))}</td></tr>`))}
+        ${(r.short_columns || []).length ? `<div class="alert warn" style="margin-top:16px"><b>${r.short_columns.length} text columns are too short.</b> Catalyst cuts longer text without an error (names, SKUs). In Data Store, set Max Length to 255 on each of these:</div>
+        ${table(['Table', 'Column', ['Max length now', 'num']], r.short_columns.map((c) => `<tr><td class="mono">${esc(c.table)}</td><td class="mono">${esc(c.column)}</td><td class="num">${esc(c.max_length)}</td></tr>`))}` : ''}`;
     }));
     $('#zoho').addEventListener('click', (e) => act(e.target, async () => {
       const r = await API.get('/admin/zoho-test');
