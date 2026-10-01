@@ -1,38 +1,44 @@
 /* Inventory Adjustment (IA) and Transfer Order (TO) screens. */
 (function () {
-  const { S, esc, $, $$, pill, dt, has, setView, toast, modal, closeModal, act, whName, warehouseOptions, reasonOptions, reason, checkBox, table, attachItemPicker } = UI;
+  const { S, esc, $, $$, pill, dt, nice, shortId, evidence, has, setView, toast, modal, closeModal, ask, pageHead, req, act, whName, warehouseOptions, reasonOptions, reason, checkBox, table, attachItemPicker } = UI;
 
   const NAMES = { ia: 'Inventory Adjustment', to: 'Transfer Order' };
 
   // ---------- Lists ----------
   async function list(mod, scope) {
     const titles = { mine: `My ${NAMES[mod]}s`, approval: `${NAMES[mod]} — Approval Queue`, all: `All ${NAMES[mod]}s` };
-    setView(`<h1>${titles[scope]}</h1><p class="muted">Loading…</p>`);
+    const canRequest = has('REQUESTER') || has('RESOLVER');
+    const head = pageHead(titles[scope], {
+      sub: scope === 'approval' ? 'Requests waiting for an Approver. Your own submissions never appear here.' : '',
+      actions: scope === 'mine' && canRequest ? `<button class="btn" id="newReq" type="button">+ New ${NAMES[mod]}</button>` : '',
+    });
+    setView(`${head}<p class="muted">Loading…</p>`);
     const { rows } = await API.get(`/${mod}/requests?scope=${scope}`);
     const body = rows.map((r) => `<tr class="clickable" data-go="#/${mod}/${r.ROWID}">
       <td><b>${esc(r.request_no)}</b></td><td>${pill(r.status)}</td>
       <td>${mod === 'ia' ? esc(whName(r.warehouse_id)) : `${esc(whName(r.source_wh))} → ${esc(whName(r.dest_wh))}`}</td>
       <td>${esc((reason(mod.toUpperCase(), r.reason_code) || {}).label || r.reason_code)}</td>
-      <td>${esc(r.submitter_name)}</td><td>${dt(r.submitted_at || r.created_at)}</td></tr>`);
-    setView(`<h1>${titles[scope]}</h1>
-      ${scope === 'mine' ? `<div class="actions" style="margin:0 0 12px"><a class="btn" href="#/${mod}/new">+ New ${NAMES[mod]}</a></div>` : ''}
-      ${scope === 'approval' ? '<p class="muted">Requests waiting for an Approver. Your own submissions never appear here.</p>' : ''}
-      ${table(['Request', 'Status', mod === 'ia' ? 'Warehouse' : 'Route', 'Reason', 'Submitted by', 'Submitted'], body, 'No requests.')}`);
+      <td>${esc(r.submitter_name)}</td><td class="nowrap">${dt(r.submitted_at || r.created_at)}</td></tr>`);
+    setView(`${head}
+      ${table(['Request', 'Status', mod === 'ia' ? 'Warehouse' : 'Route', 'Reason', 'Submitted by', 'Submitted'], body, scope === 'approval' ? 'Nothing is waiting for your approval.' : 'No requests yet.', 'Search by number, status, warehouse, person…')}`);
     $$('[data-go]').forEach((tr) => tr.addEventListener('click', () => { location.hash = tr.dataset.go; }));
+    const newBtn = $('#newReq');
+    if (newBtn) newBtn.addEventListener('click', () => act(newBtn, () => form(mod, null, null, true)));
   }
 
   async function openTransfers() {
-    setView('<h1>Open Transfers</h1><p class="muted">Loading…</p>');
+    const head = pageHead('Open Transfers', { sub: 'Transfers still pending or in transit. TO-6 lists anything older than the threshold as an open item.' });
+    setView(`${head}<p class="muted">Loading…</p>`);
     const { all, rows: overdue } = await API.get('/to/open');
     const overdueIds = new Set(overdue.map((r) => String(r.ROWID)));
     const body = all.map((r) => {
       const o = overdue.find((x) => String(x.ROWID) === String(r.ROWID));
       return `<tr class="clickable" data-go="#/to/${r.ROWID}"><td><b>${esc(r.request_no)}</b></td><td>${pill(r.status)}</td>
       <td>${esc(whName(r.source_wh))} → ${esc(whName(r.dest_wh))}</td><td>${esc(r.submitter_name)}</td>
-      <td>${dt(r.pushed_at || r.submitted_at)}</td><td>${overdueIds.has(String(r.ROWID)) ? `<span class="pill LOCK">${Math.floor(o.age_days)} days — overdue (TO-6)</span>` : ''}</td></tr>`;
+      <td class="nowrap">${dt(r.pushed_at || r.submitted_at)}</td><td>${overdueIds.has(String(r.ROWID)) ? `<span class="pill LOCK">${Math.floor(o.age_days)} days — overdue (TO-6)</span>` : ''}</td></tr>`;
     });
-    setView(`<h1>Open Transfers</h1><p class="muted">Transfers still pending or in transit. TO-6 lists anything older than the threshold as an open item.</p>
-      ${table(['Transfer', 'Status', 'Route', 'Requester', 'Since', 'Age'], body, 'No open transfers.')}`);
+    setView(`${head}
+      ${table(['Transfer', 'Status', 'Route', 'Requester', 'Since', 'Age'], body, 'No open transfers.', 'Search transfers')}`);
     $$('[data-go]').forEach((tr) => tr.addEventListener('click', () => { location.hash = tr.dataset.go; }));
   }
 
@@ -41,8 +47,89 @@
     ? { item_id: '', sku: '', item_name: '', qty: '', bin_id: '', bin_qty: '' }
     : { item_id: '', sku: '', item_name: '', qty: '', source_bin: '', dest_bin: '' });
 
-  async function form(mod, id, findingId) {
-    const st = { mod, id: id || null, finding: null, header: {}, lines: [blankLine(mod)], check: null };
+  // ---- Small conveniences kept in this browser only (never sent to the server) ----
+  const store = {
+    get(key) { try { return JSON.parse(localStorage.getItem(`is.${key}`) || 'null'); } catch (e) { return null; } },
+    set(key, value) { try { if (value === null) localStorage.removeItem(`is.${key}`); else localStorage.setItem(`is.${key}`, JSON.stringify(value)); } catch (e) { /* storage off */ } },
+  };
+  const activeWarehouses = () => S.meta.warehouses.filter((w) => w.active);
+  const hasContent = (st) => !!(st.header.reason_code || st.header.reference_no || st.header.notes || st.lines.some((l) => l.item_id));
+
+  // New form: start from the warehouses used last time; pick the only choice when there is just one.
+  // The reason is never guessed from history — it is part of the audit trail (IA-2 / TO-3).
+  function applyDefaults(st) {
+    const h = st.header;
+    const last = store.get(`last.${st.mod}`) || {};
+    const active = activeWarehouses();
+    const ok = (id) => (active.some((w) => String(w.id) === String(id)) ? id : '');
+    if (st.mod === 'ia') h.warehouse_id = ok(last.warehouse_id) || (active.length === 1 ? active[0].id : '');
+    else { h.source_wh = ok(last.source_wh); h.dest_wh = ok(last.dest_wh); }
+    const reasons = S.meta.reasons.filter((r) => r.module === st.mod.toUpperCase());
+    if (reasons.length === 1) h.reason_code = reasons[0].code;
+    st.prefilled = !!(h.warehouse_id || h.source_wh || h.dest_wh);
+  }
+  function rememberChoices(st) {
+    const h = st.header;
+    store.set(`last.${st.mod}`, st.mod === 'ia' ? { warehouse_id: h.warehouse_id } : { source_wh: h.source_wh, dest_wh: h.dest_wh });
+    store.set(`unsaved.${st.mod}`, null);
+  }
+  // A new request that was typed but never saved is kept here, so a closed tab does not lose it.
+  function keepUnsaved(st) {
+    if (!st.popup || st.id) return;
+    st.unsaved = null; // typing a new request replaces the older unfinished one
+    const banner = $('#f-restore');
+    if (banner) banner.remove();
+    const { warehouse_id, source_wh, dest_wh, reason_code, reference_no, notes, so_number } = st.header;
+    store.set(`unsaved.${st.mod}`, hasContent(st) ? { at: new Date().toISOString(), header: { warehouse_id, source_wh, dest_wh, reason_code, reference_no, notes, so_number }, lines: st.lines } : null);
+  }
+
+  // ---- Stock on Hand next to each line (read from Zoho, cached while the form is open) ----
+  const stockKey = (itemId, wh) => `${itemId}|${wh}`;
+  function stockHint(st, l) {
+    const h = st.header;
+    if (!l || !l.item_id) return '';
+    const q = Number(l.qty) || 0;
+    const at = (wh) => st.stock[stockKey(l.item_id, wh)];
+    const pending = (v) => v === undefined;
+    if (st.mod === 'ia') {
+      if (!h.warehouse_id) return '';
+      const v = at(h.warehouse_id);
+      if (pending(v)) return 'Checking stock…';
+      if (v === null) return '';
+      return `On hand: <b>${v}</b>${q ? ` → <b class="${v + q < 0 ? 'neg' : ''}">${v + q}</b> after this adjustment` : ''}`;
+    }
+    if (!h.source_wh) return '';
+    const s = at(h.source_wh);
+    const d = h.dest_wh ? at(h.dest_wh) : null;
+    if (pending(s) || pending(d)) return 'Checking stock…';
+    if (s === null) return '';
+    const short = q > s;
+    return `Source: <b>${s}</b>${q ? ` → <b class="${short ? 'neg' : ''}">${s - q}</b>` : ''}${d === null ? '' : ` · Destination: <b>${d}</b>${q ? ` → <b>${d + q}</b>` : ''}`}${short ? ' <span class="neg">— not enough stock, TO-1 will block this</span>' : ''}`;
+  }
+  function refreshHints(st) {
+    if (!st.root) return;
+    $$('tr[data-i]', st.root).forEach((tr) => { const el = $('.stock', tr); if (el) el.innerHTML = stockHint(st, st.lines[Number(tr.dataset.i)]); });
+  }
+  async function loadStock(st) {
+    const h = st.header;
+    const whs = (st.mod === 'ia' ? [h.warehouse_id] : [h.source_wh, h.dest_wh]).filter(Boolean);
+    const wanted = [];
+    st.lines.forEach((l) => { if (l.item_id) whs.forEach((wh) => { if (st.stock[stockKey(l.item_id, wh)] === undefined && !wanted.some((w) => w[0] === l.item_id && w[1] === wh)) wanted.push([l.item_id, wh]); }); });
+    await Promise.all(wanted.map(async ([itemId, wh]) => {
+      try {
+        const r = await API.get(`/zoho/stock?item_id=${encodeURIComponent(itemId)}&warehouse_id=${encodeURIComponent(wh)}`);
+        st.stock[stockKey(itemId, wh)] = Number(r.stock_on_hand) || 0;
+      } catch (e) {
+        st.stock[stockKey(itemId, wh)] = null; // Zoho not reachable: show no number rather than a wrong one
+      }
+    }));
+    if (wanted.length) refreshHints(st);
+  }
+
+  // `popup` shows the form in a dialog over the current page (used for new requests).
+  // `seed` = { header, lines } starts the form as a copy of an earlier request.
+  async function form(mod, id, findingId, popup, seed) {
+    const st = { mod, id: id || null, finding: null, header: {}, lines: [blankLine(mod)], check: null, popup: !!popup, stock: {} };
     if (id) {
       const d = await API.get(`/${mod}/requests/${id}`);
       if (!['DRAFT', 'BLOCKED'].includes(d.request.status)) { location.hash = `#/${mod}/${id}`; return; }
@@ -58,6 +145,17 @@
       if (mod === 'ia') st.header.warehouse_id = f.warehouse_id;
       else st.header.source_wh = f.warehouse_id;
       if (f.item_id) st.lines = [{ ...blankLine(mod), item_id: f.item_id, sku: f.sku, item_name: f.sku }];
+      if (f.reference_no) st.header.reference_no = f.reference_no;
+      st.header.notes = `Correction for finding #${String(f.ROWID).slice(-6)} (${nice(f.finding_type)})`;
+    }
+    if (seed) {
+      st.header = { ...seed.header };
+      st.lines = seed.lines.length ? seed.lines.map((l) => ({ ...blankLine(mod), ...l })) : [blankLine(mod)];
+      st.dirty = true;
+    } else if (!id && !findingId) {
+      applyDefaults(st);
+      const u = popup ? store.get(`unsaved.${mod}`) : null;
+      if (u && u.header && Array.isArray(u.lines)) st.unsaved = u;
     }
     renderForm(st);
   }
@@ -75,56 +173,145 @@
       st.lines = st.lines.slice(0, 2);
     }
     const r = reason(mod.toUpperCase(), h.reason_code) || {};
+    // Bins are mandatory in bin-tracked warehouses (IA-6 / TO-8).
+    const binWh = (id) => !!(S.meta.warehouses.find((w) => String(w.id) === String(id)) || {}).bin_tracked;
+    const star = (on) => (on ? ` ${req}` : '');
     const lineHead = mod === 'ia'
-      ? `<th>${isPair ? 'Role' : '#'}</th><th style="min-width:260px">Item (search by SKU or name)</th><th>Qty (+ / −)</th><th>Bin</th><th>Bin qty</th><th></th>`
-      : '<th>#</th><th style="min-width:260px">Item (search by SKU or name)</th><th>Qty</th><th>Source bin</th><th>Destination bin</th><th></th>';
+      ? `<th>${isPair ? 'Role' : '#'}</th><th>Item ${req}</th><th class="col-qty">Qty ${isPair ? '' : '(+ / −) '}${req}</th><th class="col-bin">Bin${star(binWh(h.warehouse_id))}</th><th class="col-qty">Bin qty${star(binWh(h.warehouse_id))}</th><th class="cell-actions"></th>`
+      : `<th>#</th><th>Item ${req}</th><th class="col-qty">Qty ${req}</th><th class="col-bin">Source bin${star(binWh(h.source_wh))}</th><th class="col-bin">Destination bin${star(binWh(h.dest_wh))}</th><th class="cell-actions"></th>`;
     const lineRows = st.lines.map((l, i) => `<tr data-i="${i}">
       <td>${isPair ? (i === 0 ? '<b>Source</b> (−)' : '<b>Target</b> (+)') : i + 1}</td>
-      <td><div class="item-picker"><input class="f-item" value="${esc(l.item_id ? `${l.sku ? `${l.sku} — ` : ''}${l.item_name || ''}` : '')}" placeholder="Type 2+ letters"></div></td>
-      <td><input class="f-qty" type="number" step="any" value="${esc(isPair && l.qty !== '' ? Math.abs(l.qty) : l.qty)}" style="width:90px"></td>
+      <td><div class="item-picker"><input class="f-item" value="${esc(l.item_id ? `${l.sku ? `${l.sku} — ` : ''}${l.item_name || ''}` : '')}" placeholder="Search by SKU or name (2+ letters)"></div><div class="stock">${stockHint(st, l)}</div></td>
+      <td><input class="f-qty num" type="number" step="any"${isPair || mod === 'to' ? ' min="0"' : ''} value="${esc(isPair && l.qty !== '' ? Math.abs(l.qty) : l.qty)}"></td>
       ${mod === 'ia'
-        ? `<td><input class="f-bin" value="${esc(l.bin_id)}" style="width:110px"></td><td><input class="f-binqty" type="number" step="any" value="${esc(l.bin_qty === null ? '' : l.bin_qty)}" style="width:80px"></td>`
-        : `<td><input class="f-sbin" value="${esc(l.source_bin)}" style="width:110px"></td><td><input class="f-dbin" value="${esc(l.dest_bin)}" style="width:110px"></td>`}
-      <td>${isPair ? '' : '<button class="btn btn-ghost btn-sm f-del" type="button">✕</button>'}</td></tr>`).join('');
+        ? `<td><input class="f-bin" value="${esc(l.bin_id)}"></td><td><input class="f-binqty num" type="number" step="any" value="${esc(l.bin_qty === null ? '' : l.bin_qty)}"${l.autoBin ? ' data-auto="1"' : ''}></td>`
+        : `<td><input class="f-sbin" value="${esc(l.source_bin)}"></td><td><input class="f-dbin" value="${esc(l.dest_bin)}"></td>`}
+      <td class="cell-actions">${isPair ? '' : `<button class="btn btn-plain btn-sm btn-icon f-del" type="button" title="Remove this line" aria-label="Remove line ${i + 1}">✕</button>`}</td></tr>`).join('');
 
+    const sameWh = mod === 'to' && h.source_wh && String(h.source_wh) === String(h.dest_wh);
     const headerFields = mod === 'ia'
-      ? `<div><label>Warehouse *</label><select id="f-wh">${warehouseOptions(h.warehouse_id)}</select></div>`
-      : `<div><label>Source warehouse *</label><select id="f-src">${warehouseOptions(h.source_wh)}</select></div>
-         <div><label>Destination warehouse *</label><select id="f-dst">${warehouseOptions(h.dest_wh)}</select></div>`;
+      ? `<div><label for="f-wh">Warehouse ${req}</label><select id="f-wh">${warehouseOptions(h.warehouse_id)}</select></div>`
+      : `<div><label for="f-src">Source warehouse ${req}</label><select id="f-src">${warehouseOptions(h.source_wh)}</select></div>
+         <div><label for="f-dst">Destination warehouse ${req}</label><select id="f-dst" class="${sameWh ? 'invalid' : ''}">${warehouseOptions(h.dest_wh)}</select>
+         ${sameWh ? '<p class="hint" style="color:var(--bad)">Same as the source — TO-2 will block this.</p>' : ''}</div>`;
+    const backTo = st.id ? `#/${mod}/${st.id}` : `#/${mod}/mine`;
 
-    setView(`<h1>${st.id ? `Edit ${esc(h.request_no || '')}` : `New ${NAMES[mod]}`}</h1>
-      ${st.finding ? `<div class="alert info">Corrective ${mod.toUpperCase()} for finding <a href="#/finding/${st.finding.ROWID}">#${st.finding.ROWID} ${esc(st.finding.finding_type)}</a>. It still goes through every guardrail and approval.</div>` : ''}
-      ${h.finding_id && !st.finding ? `<div class="alert info">Corrective request linked to finding <a href="#/finding/${esc(h.finding_id)}">#${esc(h.finding_id)}</a>.</div>` : ''}
+    const title = st.id ? `Edit ${esc(h.request_no || '')}` : `New ${NAMES[mod]}`;
+    const intro = `Fields marked ${req} are required. Nothing is written to Zoho until every guardrail passes.`;
+    const body = `
+      ${st.unsaved ? `<div class="alert info" id="f-restore">You have an unfinished ${NAMES[mod]} from ${dt(st.unsaved.at)} that was never saved.
+        <div class="actions"><button class="btn btn-sm" id="f-restore-yes" type="button">Restore it</button><button class="btn btn-plain btn-sm" id="f-restore-no" type="button">Start fresh</button></div></div>` : ''}
+      ${S.meta.warehouses.length ? '' : `<div class="alert warn">No warehouses yet. ${has('ADMIN') ? '<a href="#/admin/warehouses">Sync them from Zoho</a> first.' : 'Ask the Admin to sync them from Zoho.'}</div>`}
+      ${S.meta.reasons.some((x) => x.module === mod.toUpperCase()) ? '' : `<div class="alert warn">No ${mod.toUpperCase()} reason codes yet. ${has('ADMIN') ? '<a href="#/admin/reasons">Add them</a> first.' : 'Ask the Admin to add them.'}</div>`}
+      ${st.finding ? `<div class="alert info">Corrective ${mod.toUpperCase()} for finding <a href="#/finding/${st.finding.ROWID}">${shortId(st.finding.ROWID)} ${esc(nice(st.finding.finding_type))}</a>. It still goes through every guardrail and approval.</div>` : ''}
+      ${h.finding_id && !st.finding ? `<div class="alert info">Corrective request linked to finding <a href="#/finding/${esc(h.finding_id)}">${shortId(h.finding_id)}</a>.</div>` : ''}
       <div id="checkBox">${checkBox(st.check)}</div>
-      <div class="card"><div class="form-grid">
+      <div class="${st.popup ? '' : 'card'}"><div class="form-grid">
         ${headerFields}
-        <div><label>Reason *</label><select id="f-reason">${reasonOptions(mod.toUpperCase(), h.reason_code)}</select></div>
-        ${mod === 'to' ? `<div id="soWrap" class="${r.requires_so_number ? '' : 'hidden'}"><label>Sales Order number *</label><input id="f-so" value="${esc(h.so_number)}"></div>` : ''}
-        <div><label>Reference number${r.requires_reference ? ' *' : ''}</label><input id="f-ref" value="${esc(h.reference_no)}"></div>
-      </div>
-      <div style="margin-top:12px"><label>Notes</label><textarea id="f-notes">${esc(h.notes)}</textarea></div></div>
+        <div><label for="f-reason">Reason ${req}</label><select id="f-reason">${reasonOptions(mod.toUpperCase(), h.reason_code)}</select></div>
+        ${mod === 'to' ? `<div id="soWrap" class="${r.requires_so_number ? '' : 'hidden'}"><label for="f-so">Sales Order number ${req}</label><input id="f-so" value="${esc(h.so_number)}"></div>` : ''}
+        <div><label for="f-ref">Reference number${star(r.requires_reference)}</label><input id="f-ref" value="${esc(h.reference_no)}"></div>
+        <div class="field-full"><label for="f-notes">Notes</label><textarea id="f-notes">${esc(h.notes)}</textarea></div>
+      </div>${st.prefilled && !st.id ? '<p class="hint">Warehouse filled in from your last request — change it if this one is different.</p>' : ''}</div>
+      <div class="section-head"><h2>Lines</h2></div>
       ${isPair ? '<div class="alert info">Repaint / Variant Conversion: exactly two lines — the source SKU going out and the target SKU coming in. Enter both quantities as positive numbers; the source is sent as a minus.</div>' : ''}
-      ${mod === 'ia' && !isPair ? '<p class="muted small">Quantity: positive adds stock, negative removes stock (write-down needs approval).</p>' : ''}
-      <div class="table-wrap"><table class="lines"><thead><tr>${lineHead}</tr></thead><tbody>${lineRows}</tbody></table></div>
-      <div class="actions">
+      <div class="table-wrap lines-wrap"><table class="lines"><thead><tr>${lineHead}</tr></thead><tbody>${lineRows}</tbody></table></div>
+      ${mod === 'ia' && !isPair ? '<p class="hint">Quantity: positive adds stock, negative removes stock (a write-down needs approval).</p>' : ''}`;
+    const buttons = `
         ${isPair ? '' : '<button class="btn btn-ghost" id="f-add" type="button">+ Add line</button>'}
-        <span style="flex:1"></span>
+        <span class="spacer"></span>
+        <button class="btn btn-plain" id="f-cancel" type="button">Cancel</button>
         <button class="btn btn-ghost" id="f-save" type="button">Save draft</button>
-        <button class="btn" id="f-submit" type="button">${mod === 'to' ? 'Review &amp; confirm…' : 'Submit'}</button>
-      </div>`);
+        <button class="btn" id="f-submit" type="button">${mod === 'to' ? 'Review &amp; confirm…' : 'Submit'}</button>`;
+    let rootEl;
+    if (st.popup) {
+      rootEl = modal(`<div class="modal-head"><h2>${title}</h2><button class="modal-x" id="f-x" type="button" aria-label="Close">×</button></div>
+        <div class="modal-body"><p class="hint" style="margin:0 0 16px">${intro}</p>${body}
+          <div class="alert warn hidden" id="f-discard" style="margin:16px 0 0">You have unsaved changes. Close without saving?
+            <div class="actions"><button class="btn btn-plain btn-sm" id="f-keep" type="button">Keep editing</button><button class="btn btn-danger btn-sm" id="f-drop" type="button">Discard</button></div></div></div>
+        <div class="modal-foot">${buttons}</div>`, 'lg');
+      rootEl.dataset.sticky = '1'; // Esc or a click outside must not throw the form away
+    } else {
+      setView(`${pageHead(title, { back: [backTo, st.id ? 'Back to request' : `My ${NAMES[mod]}s`], sub: intro })}${body}<div class="form-footer">${buttons}</div>`);
+      rootEl = $('#view');
+    }
+    st.root = rootEl;
 
     // Wire inputs back into state.
-    const sync = () => collect(st);
-    $$('select, input, textarea', $('#view')).forEach((el) => el.addEventListener('change', sync));
-    $('#f-reason').addEventListener('change', () => { sync(); renderForm(st); });
-    $$('tr[data-i]').forEach((tr) => {
+    const sync = () => { collect(st); st.dirty = true; keepUnsaved(st); };
+    $$('select, input, textarea', rootEl).forEach((el) => el.addEventListener('change', sync));
+    $$('#f-reason, #f-wh, #f-src, #f-dst').forEach((el) => el.addEventListener('change', () => {
+      // With only two warehouses, choosing the source decides the destination.
+      const active = activeWarehouses();
+      if (el.id === 'f-src' && active.length === 2 && h.source_wh && (!h.dest_wh || String(h.dest_wh) === String(h.source_wh))) {
+        h.dest_wh = (active.find((w) => String(w.id) !== String(h.source_wh)) || {}).id || '';
+      }
+      st.prefilled = false;
+      renderForm(st);
+      // Keep the cursor where the user is working; jump to a field that just became required.
+      const next = el.id === 'f-reason' && (reason(mod.toUpperCase(), h.reason_code) || {}).requires_so_number && !h.so_number ? $('#f-so')
+        : el.id === 'f-reason' && (reason(mod.toUpperCase(), h.reason_code) || {}).requires_reference && !h.reference_no ? $('#f-ref') : $(`#${el.id}`);
+      if (next) next.focus();
+    }));
+    if (st.unsaved) {
+      $('#f-restore-yes').addEventListener('click', () => { st.header = { ...st.unsaved.header }; st.lines = st.unsaved.lines; st.unsaved = null; st.dirty = true; st.prefilled = false; renderForm(st); });
+      $('#f-restore-no').addEventListener('click', () => { st.unsaved = null; store.set(`unsaved.${mod}`, null); $('#f-restore').remove(); });
+    }
+    const cancel = async () => {
+      if (st.popup) {
+        if (!st.dirty) { closeModal(); return; }
+        $('#f-discard').classList.remove('hidden');
+        $('#f-discard').scrollIntoView({ block: 'nearest' });
+        return;
+      }
+      if (st.dirty && !(await ask({ title: 'Discard changes?', text: 'Your unsaved changes on this form will be lost.', okText: 'Discard', okClass: 'btn-danger' }))) return;
+      location.hash = backTo;
+    };
+    $('#f-cancel').addEventListener('click', cancel);
+    if (st.popup) {
+      $('#f-x').addEventListener('click', cancel);
+      $('#f-keep').addEventListener('click', () => $('#f-discard').classList.add('hidden'));
+      $('#f-drop').addEventListener('click', () => { store.set(`unsaved.${mod}`, null); closeModal(); });
+    }
+    const focusRow = (i, sel) => { const el = $(sel, $$('tr[data-i]', st.root)[i]); if (el) { el.focus(); if (el.select) el.select(); } };
+    $$('tr[data-i]', rootEl).forEach((tr) => {
       const i = Number(tr.dataset.i);
-      attachItemPicker($('.f-item', tr), (it) => { Object.assign(st.lines[i], { item_id: it.item_id, sku: it.sku, item_name: it.name }); });
+      // Picking an item moves on to its quantity and opens the next empty line.
+      attachItemPicker($('.f-item', tr), (it) => {
+        Object.assign(st.lines[i], { item_id: it.item_id, sku: it.sku, item_name: it.name });
+        sync();
+        if (!isPair && i === st.lines.length - 1) st.lines.push(blankLine(mod));
+        renderForm(st);
+        focusRow(i, '.f-qty');
+      });
+      const qtyEl = $('.f-qty', tr);
+      const binQty = $('.f-binqty', tr);
+      qtyEl.addEventListener('input', () => {
+        const typed = qtyEl.value === '' ? '' : Math.abs(Number(qtyEl.value));
+        // Bin-tracked warehouse: the bin quantity follows the line quantity until it is typed over (IA-6).
+        if (binQty && binWh(h.warehouse_id) && (binQty.value === '' || binQty.dataset.auto === '1')) { binQty.value = typed; binQty.dataset.auto = '1'; st.lines[i].autoBin = true; }
+        // Repaint / Variant Conversion: the target quantity must equal the source (IA-5).
+        if (isPair && i === 0) { const target = $$('.f-qty', st.root)[1]; if (target && (target.value === '' || target.dataset.auto === '1')) { target.value = typed; target.dataset.auto = '1'; } }
+        if (isPair && i === 1) delete qtyEl.dataset.auto;
+        collect(st);
+        st.dirty = true;
+        refreshHints(st);
+      });
+      if (binQty) binQty.addEventListener('input', () => { delete binQty.dataset.auto; st.lines[i].autoBin = false; });
+      // Enter moves down to the next line instead of doing nothing.
+      $$('input', tr).forEach((inp) => inp.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' || inp.classList.contains('f-item')) return;
+        e.preventDefault();
+        sync();
+        if (i === st.lines.length - 1 && !isPair && st.lines[i].item_id) { st.lines.push(blankLine(mod)); renderForm(st); }
+        focusRow(Math.min(i + 1, st.lines.length - 1), '.f-item');
+      }));
       const del = $('.f-del', tr);
       if (del) del.addEventListener('click', () => { sync(); st.lines.splice(i, 1); if (!st.lines.length) st.lines.push(blankLine(mod)); renderForm(st); });
     });
     const add = $('#f-add');
-    if (add) add.addEventListener('click', () => { sync(); st.lines.push(blankLine(mod)); renderForm(st); });
+    if (add) add.addEventListener('click', () => { sync(); st.lines.push(blankLine(mod)); renderForm(st); focusRow(st.lines.length - 1, '.f-item'); });
+    loadStock(st);
     $('#f-save').addEventListener('click', (e) => act(e.target, () => save(st, false)));
     $('#f-submit').addEventListener('click', (e) => act(e.target, () => (mod === 'to' ? confirmTransfer(st) : save(st, true))));
   }
@@ -158,20 +345,29 @@
     const body = payload(st, submit, extra);
     const d = st.id ? await API.put(`/${st.mod}/requests/${st.id}`, body) : await API.post(`/${st.mod}/requests`, body);
     st.id = d.request.ROWID;
+    st.dirty = false;
+    rememberChoices(st);
     st.header = { ...st.header, ...d.request };
-    if (!submit) { toast('Draft saved.'); history.replaceState(null, '', `#/${st.mod}/edit/${st.id}`); renderForm(st); return; }
+    if (!submit) {
+      toast('Draft saved.');
+      if (st.popup) await list(st.mod, 'mine'); // the new draft appears in the list behind the pop-up
+      else history.replaceState(null, '', `#/${st.mod}/edit/${st.id}`);
+      renderForm(st);
+      return;
+    }
     if (d.request.status === 'BLOCKED') {
       st.check = d.check && d.check.summary;
-      history.replaceState(null, '', `#/${st.mod}/edit/${st.id}`);
+      if (!st.popup) history.replaceState(null, '', `#/${st.mod}/edit/${st.id}`);
       renderForm(st);
       if (d.check && d.check.results.some((r) => r.rule_id === 'IA-1' && r.outcome === 'BLOCK')) {
-        $('#checkBox').insertAdjacentHTML('beforeend', '<div class="actions"><a class="btn" href="#/to/new">Open the Transfer Order form</a></div>');
+        $('#checkBox').insertAdjacentHTML('beforeend', '<div class="actions" style="margin:-8px 0 16px"><a class="btn" href="#/to/new">Open the Transfer Order form</a></div>');
       }
       toast('Blocked — see the reasons at the top.', true);
       return;
     }
     const msg = { PENDING_APPROVAL: 'Submitted — waiting for an Approver.', VERIFIED: 'Written to Zoho and verified.', TRANSFERRED: 'Transferred in Zoho and verified.', PUSHED: 'Written to Zoho (in transit).' }[d.request.status];
     toast(msg || `Status: ${d.request.status}`, /FAILED/.test(d.request.status));
+    if (st.popup) closeModal();
     location.hash = `#/${st.mod}/${st.id}`;
   }
 
@@ -179,18 +375,20 @@
   async function confirmTransfer(st) {
     collect(st);
     const p = await API.post('/to/preview', { source_wh: st.header.source_wh, dest_wh: st.header.dest_wh, lines: st.lines });
-    const rows = p.balances.map((b) => `<tr><td><b>${esc(b.sku || b.item_id)}</b> ${esc(b.name || '')}</td><td>${b.requested}</td>
-      <td>${b.stock_on_hand} → <b>${b.source_after}</b></td><td>${b.dest_stock_on_hand} → <b>${b.dest_after}</b></td>
+    const rows = p.balances.map((b) => `<tr><td><b>${esc(b.sku || b.item_id)}</b> ${esc(b.name || '')}</td><td class="num">${b.requested}</td>
+      <td class="num">${b.stock_on_hand} → <b>${b.source_after}</b></td><td class="num">${b.dest_stock_on_hand} → <b>${b.dest_after}</b></td>
       <td>${b.enough ? pill('OK') : '<span class="pill BLOCK">NOT ENOUGH</span>'}</td></tr>`).join('');
-    const box = modal(`<h2 style="margin-top:0">Confirm transfer (TO-7)</h2>
-      <p><b>${esc(whName(st.header.source_wh))}</b> → <b>${esc(whName(st.header.dest_wh))}</b> · Zoho will record it as <b>${p.mode === 'in_transit' ? 'In transit (destination confirms receipt here)' : 'Transferred'}</b></p>
-      <div class="table-wrap"><table><thead><tr><th>Item</th><th>Qty</th><th>Source Stock on Hand</th><th>Destination Stock on Hand</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
-      <p class="muted small">Balances read from Zoho at ${esc(p.checked_at)}. These numbers are saved with the request. If approval is needed, stock is re-checked right before the transfer is written.</p>
-      <div class="actions"><button class="btn btn-ghost" id="m-cancel">Back</button><span style="flex:1"></span>
-      <button class="btn" id="m-ok">I confirm — submit transfer</button></div>`);
-    $('#m-cancel', box).addEventListener('click', closeModal);
+    const box = modal(`<div class="modal-head"><h2>Confirm transfer (TO-7)</h2><button class="modal-x" id="m-x" type="button" aria-label="Close">×</button></div>
+      <div class="modal-body"><p><b>${esc(whName(st.header.source_wh))}</b> → <b>${esc(whName(st.header.dest_wh))}</b> · Zoho will record it as <b>${p.mode === 'in_transit' ? 'In transit (destination confirms receipt here)' : 'Transferred'}</b></p>
+      <div class="table-wrap"><table><thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Source Stock on Hand</th><th class="num">Destination Stock on Hand</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+      <p class="hint">Balances read from Zoho at ${esc(p.checked_at)}. These numbers are saved with the request. If approval is needed, stock is re-checked right before the transfer is written.</p></div>
+      <div class="modal-foot"><button class="btn btn-plain" id="m-cancel" type="button">Back to form</button>
+      <button class="btn" id="m-ok" type="button">I confirm — submit transfer</button></div>`);
+    const backToForm = () => (st.popup ? renderForm(st) : closeModal());
+    $('#m-cancel', box).addEventListener('click', backToForm);
+    $('#m-x', box).addEventListener('click', backToForm);
     $('#m-ok', box).addEventListener('click', (e) => act(e.target, async () => {
-      closeModal();
+      if (!st.popup) closeModal();
       await save(st, true, { confirmed: true, balances_shown: p.balances });
     }));
   }
@@ -205,24 +403,28 @@
     try { lastCheck = r.last_check ? JSON.parse(r.last_check) : null; } catch (e) { /* ignore */ }
 
     const lines = d.lines.map((l, i) => (mod === 'ia'
-      ? `<tr><td>${i + 1}</td><td><b>${esc(l.sku)}</b> ${esc(l.item_name)}</td><td>${esc(l.qty)}</td><td>${esc(l.bin_id)}</td><td>${esc(l.bin_qty)}</td></tr>`
-      : `<tr><td>${i + 1}</td><td><b>${esc(l.sku)}</b> ${esc(l.item_name)}</td><td>${esc(l.qty)}</td><td>${esc(l.source_bin)}</td><td>${esc(l.dest_bin)}</td></tr>`));
+      ? `<tr><td>${i + 1}</td><td><b>${esc(l.sku)}</b> ${esc(l.item_name)}</td><td class="num">${esc(l.qty)}</td><td>${esc(l.bin_id)}</td><td class="num">${esc(l.bin_qty)}</td></tr>`
+      : `<tr><td>${i + 1}</td><td><b>${esc(l.sku)}</b> ${esc(l.item_name)}</td><td class="num">${esc(l.qty)}</td><td>${esc(l.source_bin)}</td><td>${esc(l.dest_bin)}</td></tr>`));
     const audit = d.audit.sort((a, b) => Number(a.ROWID) - Number(b.ROWID)).map((a) => {
-      let ev = a.evidence;
-      try { const j = JSON.parse(a.evidence); ev = j.message || ''; delete j.message; ev += Object.keys(j).length ? `\n${JSON.stringify(j, null, 1)}` : ''; } catch (e) { /* raw */ }
-      return `<tr><td>${dt(a.logged_at)}</td><td>${esc(a.phase)}</td><td><b>${esc(a.rule_id)}</b></td><td>${pill(a.outcome)}</td><td><pre class="evidence">${esc(ev)}</pre></td></tr>`;
+      return `<tr><td class="top nowrap">${dt(a.logged_at)}</td><td class="top">${esc(nice(a.phase))}</td><td class="top nowrap"><b>${esc(a.rule_id)}</b></td><td class="top">${pill(a.outcome)}</td><td>${evidence(a.evidence)}</td></tr>`;
     });
-    const pushes = d.pushes.sort((a, b) => Number(a.ROWID) - Number(b.ROWID)).map((p) => `<tr><td>${dt(p.logged_at)}</td><td>${esc(p.operation)}</td><td>${pill(p.status)}</td>
-      <td><details><summary class="small">payload / response</summary><pre class="evidence">${esc(p.payload)}</pre><pre class="evidence">${esc(p.response)}</pre></details></td></tr>`);
+    const pushes = d.pushes.sort((a, b) => Number(a.ROWID) - Number(b.ROWID)).map((p) => `<tr><td class="top nowrap">${dt(p.logged_at)}</td><td class="top">${esc(nice(p.operation))}</td><td class="top">${pill(p.status)}</td>
+      <td><div class="ev-pair"><div><span class="ev-label">Sent to Zoho</span>${evidence(p.payload, 'Nothing sent')}</div><div><span class="ev-label">Zoho answered</span>${evidence(p.response, 'No answer')}</div></div></td></tr>`);
 
+    // Least destructive on the left, the main action on the right.
     const btn = [];
+    if ((mine || has('ADMIN')) && ['DRAFT', 'BLOCKED', 'PENDING_APPROVAL', 'APPROVED', 'PUSH_FAILED'].includes(r.status)) btn.push('<button class="btn btn-plain" data-a="cancel">Cancel request</button>');
+    if (has('APPROVER') && !mine && r.status === 'PENDING_APPROVAL') btn.push('<button class="btn btn-danger" data-a="reject">Reject…</button>', '<button class="btn btn-ok" data-a="approve">Approve</button>');
     if (mine && ['DRAFT', 'BLOCKED'].includes(r.status)) btn.push(`<a class="btn" href="#/${mod}/edit/${r.ROWID}">Edit &amp; resubmit</a>`);
-    if (has('APPROVER') && !mine && r.status === 'PENDING_APPROVAL') btn.push('<button class="btn btn-ok" data-a="approve">Approve</button>', '<button class="btn btn-danger" data-a="reject">Reject…</button>');
-    if ((mine || has('ADMIN')) && ['DRAFT', 'BLOCKED', 'PENDING_APPROVAL', 'APPROVED', 'PUSH_FAILED'].includes(r.status)) btn.push('<button class="btn btn-ghost" data-a="cancel">Cancel request</button>');
     if ((mine || has('ADMIN')) && ['PUSH_FAILED', 'VERIFY_FAILED'].includes(r.status)) btn.push(`<button class="btn" data-a="retry">${r.status === 'PUSH_FAILED' ? 'Retry push' : 'Re-verify'}</button>`);
     if (mod === 'to' && r.status === 'PUSHED') btn.push('<button class="btn btn-ok" data-a="receive">Confirm receipt at destination</button>');
+    // Start a new request with the same warehouse, reason and lines (a rejected one can be fixed this way).
+    if ((has('REQUESTER') || has('RESOLVER')) && ['REJECTED', 'CANCELLED', 'VERIFIED', 'TRANSFERRED'].includes(r.status)) {
+      btn.push(`<button class="btn ${r.status === 'REJECTED' && mine ? '' : 'btn-plain'}" data-a="copy">${r.status === 'REJECTED' ? 'Fix &amp; submit as new' : 'Copy as new'}</button>`);
+    }
+    const back = mine ? [`#/${mod}/mine`, `My ${NAMES[mod]}s`] : (r.status === 'PENDING_APPROVAL' && has('APPROVER') ? [`#/${mod}/approval`, 'Approval Queue'] : [`#/${mod}/all`, `All ${NAMES[mod]}s`]);
 
-    setView(`<h1>${esc(r.request_no)} ${pill(r.status)}</h1>
+    setView(`${pageHead(`${esc(r.request_no)} ${pill(r.status)}`, { back, actions: btn.join('') })}
       ${r.status === 'PENDING_APPROVAL' && mine ? '<div class="alert info">Waiting for an Approver. You cannot approve your own request.</div>' : ''}
       ${r.last_error ? `<div class="alert bad"><b>Last error:</b> ${esc(r.last_error)}</div>` : ''}
       ${r.decision_notes ? `<div class="alert bad"><b>Rejected:</b> ${esc(r.decision_notes)}</div>` : ''}
@@ -231,31 +433,56 @@
         ${mod === 'ia' ? `<dt>Warehouse</dt><dd>${esc(whName(r.warehouse_id))}</dd>` : `<dt>Route</dt><dd>${esc(whName(r.source_wh))} → ${esc(whName(r.dest_wh))}</dd>`}
         <dt>Reason</dt><dd>${esc((reason(mod.toUpperCase(), r.reason_code) || {}).label || r.reason_code)}</dd>
         ${r.so_number ? `<dt>Sales Order</dt><dd>${esc(r.so_number)}</dd>` : ''}
-        <dt>Reference</dt><dd>${esc(r.reference_no)}</dd>
-        <dt>Notes</dt><dd>${esc(r.notes)}</dd>
+        <dt>Reference</dt><dd>${esc(r.reference_no || '—')}</dd>
+        <dt>Notes</dt><dd>${esc(r.notes || '—')}</dd>
         <dt>Submitted by</dt><dd>${esc(r.submitter_name)} · ${dt(r.submitted_at)}</dd>
         ${r.approver_name ? `<dt>Decided by</dt><dd>${esc(r.approver_name)} · ${dt(r.approved_at)}</dd>` : ''}
-        ${r.finding_id ? `<dt>Corrective for</dt><dd><a href="#/finding/${esc(r.finding_id)}">Finding #${esc(r.finding_id)}</a></dd>` : ''}
+        ${r.finding_id ? `<dt>Corrective for</dt><dd><a href="#/finding/${esc(r.finding_id)}">Finding ${shortId(r.finding_id)}</a></dd>` : ''}
         <dt>Zoho</dt><dd>${esc(r.zoho_adjustment_id || r.zoho_to_id || '—')} ${r.zoho_status ? `(${esc(r.zoho_status)})` : ''} ${r.verified_at ? `· verified ${dt(r.verified_at)}` : ''}</dd>
         ${r.received_by ? `<dt>Received by</dt><dd>${esc(r.received_by)} · ${dt(r.transferred_at)}</dd>` : ''}
-      </dl><div class="actions">${btn.join('')}</div></div>
-      <h2>Lines</h2>${table(mod === 'ia' ? ['#', 'Item', 'Qty', 'Bin', 'Bin qty'] : ['#', 'Item', 'Qty', 'Source bin', 'Destination bin'], lines)}
-      <h2>Guardrail results (audit log)</h2>${table(['Time', 'Phase', 'Rule', 'Outcome', 'Evidence'], audit, 'Not checked yet.')}
-      <h2>Zoho push log</h2>${table(['Time', 'Operation', 'Status', 'Detail'], pushes, 'Nothing written to Zoho yet.')}`);
+      </dl></div>
+      <h2>Lines</h2>${table(mod === 'ia' ? ['#', 'Item', ['Qty', 'num'], 'Bin', ['Bin qty', 'num']] : ['#', 'Item', ['Qty', 'num'], 'Source bin', 'Destination bin'], lines)}
+      <h2>Guardrail results (audit log)</h2>${table(['Time', 'Step', 'Rule', 'Result', 'What was found'], audit, 'Not checked yet.')}
+      <h2>Zoho push log</h2>${table(['Time', 'Action', 'Result', 'Details'], pushes, 'Nothing written to Zoho yet.')}`);
 
     $$('[data-a]').forEach((b) => b.addEventListener('click', () => act(b, async () => {
       const a = b.dataset.a;
+      if (a === 'copy') {
+        const { warehouse_id, source_wh, dest_wh, reason_code, reference_no, notes, so_number } = r;
+        const copyLine = ({ item_id, sku, item_name, qty, bin_id, bin_qty, source_bin, dest_bin }) => (mod === 'ia' ? { item_id, sku, item_name, qty, bin_id, bin_qty } : { item_id, sku, item_name, qty, source_bin, dest_bin });
+        await form(mod, null, null, true, { header: { warehouse_id, source_wh, dest_wh, reason_code, reference_no, notes, so_number }, lines: d.lines.map(copyLine) });
+        return;
+      }
       if (a === 'reject') {
-        const reasonText = prompt('Reason for rejecting:');
+        const reasonText = await ask({ title: `Reject ${r.request_no}`, text: 'Nothing will be written to Zoho. The requester is notified with your reason.', input: 'Reason for rejecting', required: true, okText: 'Reject request', okClass: 'btn-danger' });
         if (!reasonText) return;
         await API.post(`/${mod}/requests/${id}/reject`, { reason: reasonText });
       } else if (a === 'cancel') {
-        if (!confirm('Cancel this request? Nothing will be written to Zoho.')) return;
+        if (!(await ask({ title: `Cancel ${r.request_no}?`, text: 'The request is withdrawn. Nothing will be written to Zoho.', okText: 'Cancel request', okClass: 'btn-danger' }))) return;
         await API.post(`/${mod}/requests/${id}/cancel`);
+      } else if (a === 'approve') {
+        if (!(await ask({ title: `Approve ${r.request_no}?`, text: 'Blocking checks run again, then the request is written to Zoho and verified.', okText: 'Approve', okClass: 'btn-ok' }))) return;
+        await API.post(`/${mod}/requests/${id}/approve`);
+      } else if (a === 'receive') {
+        if (!(await ask({ title: 'Confirm receipt?', text: `This marks ${r.request_no} as received at ${whName(r.dest_wh)} and completes the transfer in Zoho.`, okText: 'Confirm receipt', okClass: 'btn-ok' }))) return;
+        await API.post(`/${mod}/requests/${id}/receive`);
       } else {
         await API.post(`/${mod}/requests/${id}/${a}`);
       }
-      toast('Done.');
+      // An Approver working through the queue is taken straight to the next request.
+      if (a === 'approve' || a === 'reject') {
+        const after = (await API.get(`/${mod}/requests/${id}`)).request;
+        const failed = /FAILED|BLOCKED/.test(after.status);
+        const queue = failed ? [] : (await API.get(`/${mod}/requests?scope=approval`)).rows;
+        if (queue.length) {
+          toast(`${r.request_no}: ${nice(after.status)}. ${queue.length} more waiting — opening the next one.`);
+          location.hash = `#/${mod}/${queue[0].ROWID}`;
+          return;
+        }
+        toast(`${r.request_no}: ${nice(after.status)}.${failed ? '' : ' The approval queue is empty.'}`, failed);
+      } else {
+        toast('Done.');
+      }
       detail(mod, id);
     })));
   }

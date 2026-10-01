@@ -62,6 +62,10 @@ function makeService(def) {
       const f = await ctx.db.get('findings', body.finding_id);
       if (!f || !OPEN_FINDING.includes(f.status)) throw badRequest('The linked finding is not open.');
       header.finding_id = String(f.ROWID);
+      // Starting a correction picks the finding up for this person.
+      if (!requestId && ['OPEN', 'REOPENED'].includes(f.status)) {
+        await ctx.db.update('findings', f.ROWID, { status: 'IN_PROGRESS', assigned_to: f.assigned_to || ctx.user.name });
+      }
     }
 
     let row;

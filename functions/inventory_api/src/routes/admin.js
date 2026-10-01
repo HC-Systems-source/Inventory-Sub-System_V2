@@ -7,6 +7,7 @@ const { ROLES, parseRoles } = require('../lib/context');
 const { DEFAULTS, loadSettings } = require('../lib/settings');
 const { checkSchema } = require('../schema');
 const config = require('../lib/config');
+const samples = require('../services/samples_service');
 
 const r = express.Router();
 r.use((req, res, next) => (req.ctx.has('ADMIN') ? next() : next(forbidden('Admin only.'))));
@@ -144,5 +145,9 @@ r.get('/zoho-test', wrap(async (req, res) => {
 
 r.get('/runs', wrap(async (req, res) => res.json({ rows: await req.ctx.db.query('SELECT * FROM balance_audit_runs ORDER BY ROWID DESC') })));
 r.get('/push-log', wrap(async (req, res) => res.json({ rows: await req.ctx.db.query('SELECT * FROM zoho_push_log ORDER BY ROWID DESC') })));
+
+// ---- Sample data (rows marked SAMPLE; safe to remove at any time) ----
+r.post('/samples/seed', wrap(async (req, res) => res.json({ added: await samples.seed(req.ctx, req.ctx.user) })));
+r.post('/samples/clear', wrap(async (req, res) => res.json({ removed: await samples.clear(req.ctx) })));
 
 module.exports = r;

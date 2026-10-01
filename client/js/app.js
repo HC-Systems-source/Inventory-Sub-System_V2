@@ -1,29 +1,52 @@
 /* Router, sidebar, dashboard and notifications. */
 (function () {
-  const { S, esc, $, $$, pill, dt, has, setView, toast, table } = UI;
+  const { S, esc, $, $$, icon, pill, dt, has, setView, toast, pageHead, table } = UI;
 
   function sidebar() {
-    const link = (href, text) => `<a href="${href}">${text}</a>`;
+    // `badge` names a counter filled in by refreshBell(); "hot" counters are red.
+    const link = (href, text, ic, badge, hot) => `<a href="${href}">${icon(ic)}<span class="label">${text}</span>${badge ? `<span class="nav-badge${hot ? ' hot' : ''} hidden" data-badge="${badge}"></span>` : ''}</a>`;
     const canRequest = has('REQUESTER') || has('RESOLVER');
-    const parts = ['<h4>Home</h4>', link('#/', 'Dashboard'), link('#/notifications', 'Notifications')];
+    const seeAll = has('APPROVER') || has('RESOLVER') || has('ADMIN');
+    const parts = ['<h4>Home</h4>', link('#/', 'Dashboard', 'home'), link('#/notifications', 'Notifications', 'bell', 'unread', true)];
     parts.push('<h4>Inventory Adjustment</h4>');
-    if (canRequest) parts.push(link('#/ia/new', '+ New Adjustment'), link('#/ia/mine', 'My Requests'));
-    if (has('APPROVER')) parts.push(link('#/ia/approval', 'Approval Queue'), link('#/ia/all', 'All Adjustments'));
-    parts.push(link('#/findings/IA/open', 'Findings Inbox'));
+    if (canRequest) parts.push(link('#/ia/mine', 'My Requests', 'list'));
+    if (has('APPROVER')) parts.push(link('#/ia/approval', 'Approval Queue', 'check', 'appr_ia', true));
+    if (seeAll) parts.push(link('#/ia/all', 'All Adjustments', 'layers'));
+    parts.push(link('#/findings/IA/open', 'Findings Inbox', 'inbox', 'f_IA'));
     parts.push('<h4>Transfer Order</h4>');
-    if (canRequest) parts.push(link('#/to/new', '+ New Transfer Order'), link('#/to/mine', 'My Transfer Orders'));
-    if (has('APPROVER')) parts.push(link('#/to/approval', 'Approval Queue'), link('#/to/all', 'All Transfer Orders'));
-    parts.push(link('#/to/open', 'Open Transfers'), link('#/findings/TO/open', 'Findings Inbox'));
-    parts.push('<h4>Corrections</h4>', link('#/findings/PO/open', 'Purchase Order Findings'), link('#/findings/SR/open', 'Sales Return Findings'), link('#/locks', 'Locked SKUs'));
+    if (canRequest) parts.push(link('#/to/mine', 'My Transfer Orders', 'list'));
+    if (has('APPROVER')) parts.push(link('#/to/approval', 'Approval Queue', 'check', 'appr_to', true));
+    if (seeAll) parts.push(link('#/to/all', 'All Transfer Orders', 'layers'));
+    parts.push(link('#/to/open', 'Open Transfers', 'truck'), link('#/findings/TO/open', 'Findings Inbox', 'inbox', 'f_TO'));
+    parts.push('<h4>Corrections</h4>', link('#/findings/PO/open', 'Purchase Order Findings', 'file', 'f_PO'), link('#/findings/SR/open', 'Sales Return Findings', 'undo', 'f_SR'), link('#/locks', 'Locked SKUs', 'lock', 'locked', true));
     if (has('ADMIN')) {
-      parts.push('<h4>Admin</h4>', link('#/admin/users', 'Users &amp; Roles'), link('#/admin/warehouses', 'Warehouses'), link('#/admin/reasons', 'Reason Codes'),
-        link('#/admin/settings', 'Settings'), link('#/admin/health', 'System Health'));
+      parts.push('<h4>Admin</h4>', link('#/admin/users', 'Users &amp; Roles', 'users'), link('#/admin/warehouses', 'Warehouses', 'building'), link('#/admin/reasons', 'Reason Codes', 'tag'),
+        link('#/admin/settings', 'Settings', 'sliders'), link('#/admin/health', 'System Health', 'activity'));
     }
     $('#sidebar').innerHTML = parts.join('');
   }
 
+  // Top bar trail: "Section › Page", taken from the lit menu link.
+  function crumbs() {
+    const a = $('#sidebar a.active');
+    const m = (location.hash || '').match(/^#\/(ia|to|finding|admin)/);
+    const section = { ia: 'Inventory Adjustment', to: 'Transfer Order', finding: 'Findings', admin: 'Admin' };
+    let group = m ? section[m[1]] : 'Home';
+    let page = '';
+    if (a) {
+      let h = a.previousElementSibling;
+      while (h && h.tagName !== 'H4') h = h.previousElementSibling;
+      group = h ? h.textContent : group;
+      page = $('.label', a).textContent;
+    }
+    $('#crumbs').innerHTML = `<span>${esc(group)}</span>${page ? `<span class="sep">/</span><b>${esc(page)}</b>` : ''}`;
+  }
+
   function highlight() {
-    $$('#sidebar a').forEach((a) => a.classList.toggle('active', a.getAttribute('href') === location.hash || (location.hash === '' && a.getAttribute('href') === '#/')));
+    // Findings tabs (#/findings/IA/RESOLVED) keep their inbox link lit.
+    const hash = (location.hash || '#/').replace(/^(#\/findings\/\w+)\/\w+$/, '$1/open');
+    $$('#sidebar a').forEach((a) => a.classList.toggle('active', a.getAttribute('href') === hash));
+    crumbs();
   }
 
   async function reloadMeta() {
@@ -33,53 +56,97 @@
   async function refreshBell() {
     try {
       const d = await API.get('/dashboard');
+      S.counts = d;
       const b = $('#bellCount');
       b.textContent = d.unread;
       b.classList.toggle('hidden', !d.unread);
+      const counts = { unread: d.unread, appr_ia: d.approvals.ia, appr_to: d.approvals.to, f_IA: d.findings.IA, f_TO: d.findings.TO, f_PO: d.findings.PO, f_SR: d.findings.SR, locked: d.findings.locked };
+      $$('[data-badge]').forEach((el) => {
+        const n = counts[el.dataset.badge] || 0;
+        el.textContent = n;
+        el.classList.toggle('hidden', !n);
+      });
       return d;
     } catch (e) {
       return null;
     }
   }
 
-  async function dashboard() {
-    setView('<h1>Dashboard</h1><p class="muted">Loading…</p>');
+  // `quiet` redraws the numbers in place (the once-a-minute refresh) without the loading placeholder.
+  async function dashboard(quiet) {
+    const head = pageHead(`Welcome back, ${esc(S.me.name.split(' ')[0])}`, { sub: 'What needs your attention today.' });
+    const setView = quiet ? (html) => { $('#view').innerHTML = html; } : UI.setView;
+    if (!quiet) setView(`${head}<p class="muted">Loading…</p>`);
     const d = await refreshBell();
-    if (!d) return;
-    const stat = (href, n, label, alert) => `<a class="stat${alert && n ? ' alert' : ''}" href="${href}"><b>${n}</b><span>${label}</span></a>`;
-    setView(`<h1>Dashboard</h1>
-      <p class="muted">Hello ${esc(S.me.name)} — roles: ${S.me.roles.map((r) => pill(r)).join(' ')}</p>
-      <h2>My requests</h2><div class="grid">
-        ${stat('#/ia/mine', d.my.ia_pending, 'Adjustments waiting')}
-        ${stat('#/ia/mine', d.my.ia_blocked, 'Adjustments blocked / draft', true)}
-        ${stat('#/ia/mine', d.my.ia_failed, 'Adjustments failed', true)}
-        ${stat('#/to/mine', d.my.to_pending, 'Transfers waiting / in transit')}
-        ${stat('#/to/mine', d.my.to_blocked, 'Transfers blocked / draft', true)}
-        ${stat('#/to/mine', d.my.to_failed, 'Transfers failed', true)}
-      </div>
-      ${has('APPROVER') ? `<h2>Approvals</h2><div class="grid">${stat('#/ia/approval', d.approvals.ia, 'Adjustments to approve', true)}${stat('#/to/approval', d.approvals.to, 'Transfers to approve', true)}</div>` : ''}
+    if (!d) { setView(`${head}<div class="alert bad">The dashboard could not be loaded. Refresh the page to try again.</div>`); return; }
+    const canRequest = has('REQUESTER') || has('RESOLVER');
+    // `tone`: 'alert' turns red and 'attn' amber, but only while the count is above zero.
+    const stat = (href, n, label, tone, ic) => `<a class="stat${n ? (tone === true ? ' alert' : tone ? ` ${tone}` : '') : ' zero'}" href="${href}">
+      <span class="stat-top"><span class="stat-label">${label}</span><span class="stat-ic">${icon(ic || 'list')}</span></span><b>${n}</b></a>`;
+    setView(`${head}
+      ${canRequest ? `<div class="section-head" style="margin-top:0"><h2>My requests</h2><div class="page-actions"><a class="btn btn-plain" href="#/to/new">${icon('swap')} New Transfer Order</a><a class="btn" href="#/ia/new">${icon('plus')} New Adjustment</a></div></div><div class="grid cols-3">
+        ${stat('#/ia/mine', d.my.ia_pending, 'Adjustments waiting', 'attn', 'clock')}
+        ${stat('#/ia/mine', d.my.ia_blocked, 'Adjustments blocked / draft', true, 'alert')}
+        ${stat('#/ia/mine', d.my.ia_failed, 'Adjustments failed', true, 'xcircle')}
+        ${stat('#/to/mine', d.my.to_pending, 'Transfers waiting / in transit', 'attn', 'truck')}
+        ${stat('#/to/mine', d.my.to_blocked, 'Transfers blocked / draft', true, 'alert')}
+        ${stat('#/to/mine', d.my.to_failed, 'Transfers failed', true, 'xcircle')}
+      </div>` : ''}
+      ${has('APPROVER') ? `<h2>Approvals</h2><div class="grid">${stat('#/ia/approval', d.approvals.ia, 'Adjustments to approve', 'attn', 'check')}${stat('#/to/approval', d.approvals.to, 'Transfers to approve', 'attn', 'check')}</div>` : ''}
       <h2>Open findings</h2><div class="grid">
-        ${stat('#/findings/IA/open', d.findings.IA, 'IA inbox')}${stat('#/findings/TO/open', d.findings.TO, 'TO inbox')}
-        ${stat('#/findings/PO/open', d.findings.PO, 'PO inbox')}${stat('#/findings/SR/open', d.findings.SR, 'SR inbox')}
-        ${stat('#/locks', d.findings.locked, 'SKUs locked', true)}
+        ${stat('#/findings/IA/open', d.findings.IA, 'IA inbox', '', 'inbox')}${stat('#/findings/TO/open', d.findings.TO, 'TO inbox', '', 'inbox')}
+        ${stat('#/findings/PO/open', d.findings.PO, 'PO inbox', '', 'file')}${stat('#/findings/SR/open', d.findings.SR, 'SR inbox', '', 'undo')}
+        ${stat('#/locks', d.findings.locked, 'SKUs locked', true, 'lock')}
       </div>`);
   }
 
   async function notifications() {
-    setView('<h1>Notifications</h1><p class="muted">Loading…</p>');
+    setView(`${pageHead('Notifications')}<p class="muted">Loading…</p>`);
     const { rows } = await API.get('/notifications');
-    const body = rows.slice(0, 200).map((n) => `<tr style="${n.is_read === true || n.is_read === 'true' ? 'opacity:.6' : 'font-weight:600'}">
-      <td>${dt(n.created_at)}</td><td>${pill(n.type)}</td><td>${esc(n.message)}</td><td class="small">${esc(n.reference)}</td></tr>`);
-    setView(`<h1>Notifications</h1><div class="actions" style="margin:0 0 12px"><button class="btn btn-ghost" id="readAll">Mark all as read</button></div>
-      ${table(['When', 'Type', 'Message', 'Reference'], body, 'No notifications.')}`);
+    const body = rows.slice(0, 200).map((n) => `<tr class="clickable ${n.is_read === true || n.is_read === 'true' ? 'read' : 'unread'}" data-id="${esc(n.ROWID)}" data-ref="${esc(n.reference)}" title="Open">
+      <td class="nowrap">${dt(n.created_at)}</td><td>${pill(n.type)}</td><td>${esc(n.message)}</td><td class="small">${esc(n.reference)}</td></tr>`);
+    const unread = rows.some((n) => !(n.is_read === true || n.is_read === 'true'));
+    setView(`${pageHead('Notifications', { actions: `<button class="btn btn-ghost" id="readAll" type="button"${unread ? '' : ' disabled'}>Mark all as read</button>` })}
+      ${table(['When', 'Type', 'Message', 'Reference'], body, 'You are all caught up — no notifications.', 'Search notifications')}`);
     $('#readAll').addEventListener('click', async () => { await API.post('/notifications/read-all'); refreshBell(); notifications(); });
+    // Opening a notification marks it read and goes to the request or finding it is about.
+    $$('#view tr[data-id]').forEach((tr) => tr.addEventListener('click', async () => {
+      try {
+        if (tr.classList.contains('unread')) { await API.post(`/notifications/${tr.dataset.id}/read`); tr.className = 'clickable read'; refreshBell(); }
+        const ref = tr.dataset.ref || '';
+        const f = ref.match(/^Finding #(\d+)$/);
+        if (f) { location.hash = `#/finding/${f[1]}`; return; }
+        const hit = ref ? await API.get(`/lookup?ref=${encodeURIComponent(ref)}`) : {};
+        if (hit.id) location.hash = `#/${hit.type}/${hit.id}`;
+      } catch (e) {
+        toast(e.message, true);
+      }
+    }));
+  }
+
+  // Once a minute: refresh the menu counts, tell an Approver about new work,
+  // and redraw the dashboard when its numbers changed.
+  async function tick() {
+    const before = S.counts;
+    const d = await refreshBell();
+    if (!d || !before) return;
+    const waiting = (x) => x.approvals.ia + x.approvals.to;
+    if (waiting(d) > waiting(before)) toast('A new request is waiting for your approval.');
+    const onDashboard = /^#?\/?$/.test(location.hash);
+    if (onDashboard && $('#modal').classList.contains('hidden') && JSON.stringify(d) !== JSON.stringify(before)) dashboard(true);
   }
 
   // ---------- Router ----------
   const routes = [
     [/^#?\/?$/, () => dashboard()],
     [/^#\/notifications$/, () => notifications()],
-    [/^#\/(ia|to)\/new$/, (m) => RequestViews.form(m[1])],
+    // "New" is a pop-up over the requester's own list, not a page of its own.
+    [/^#\/(ia|to)\/new$/, async (m) => {
+      history.replaceState(null, '', `#/${m[1]}/mine`);
+      highlight();
+      await RequestViews.list(m[1], 'mine');
+      await RequestViews.form(m[1], null, null, true);
+    }],
     [/^#\/(ia|to)\/new\/f\/(\d+)$/, (m) => RequestViews.form(m[1], null, m[2])],
     [/^#\/(ia|to)\/edit\/(\d+)$/, (m) => RequestViews.form(m[1], m[2])],
     [/^#\/(ia|to)\/(mine|approval|all)$/, (m) => RequestViews.list(m[1], m[2])],
@@ -92,7 +159,8 @@
   ];
 
   async function route() {
-    $('#sidebar').classList.remove('open');
+    $('#side').classList.remove('open');
+    if (!$('#modal').classList.contains('hidden')) UI.closeModal();
     highlight();
     const hash = location.hash || '#/';
     for (const [re, fn] of routes) {
@@ -110,8 +178,12 @@
   }
 
   async function start() {
-    $('#menuBtn').addEventListener('click', () => $('#sidebar').classList.toggle('open'));
+    $('#menuBtn').innerHTML = icon('menu');
+    $('#bellIcon').innerHTML = icon('bell');
+    $('#menuBtn').addEventListener('click', () => $('#side').classList.toggle('open'));
+    $('#scrim').addEventListener('click', () => $('#side').classList.remove('open'));
     $('#logoutBtn').addEventListener('click', () => {
+      try { localStorage.removeItem('previewKey'); } catch (e) { /* ignore */ }
       try {
         if (window.catalyst && catalyst.auth && catalyst.auth.signOut) { catalyst.auth.signOut(`${location.origin}/app/index.html`); return; }
       } catch (e) { /* fall through */ }
@@ -124,15 +196,18 @@
       return;
     }
     $('#userName').textContent = S.me.name;
+    $('#userAvatar').textContent = S.me.name.split(/\s+/).map((w) => w.charAt(0)).join('').slice(0, 2).toUpperCase();
+    $('#userRoles').textContent = S.me.roles.map((r) => r.charAt(0) + r.slice(1).toLowerCase()).join(' · ') || 'No role yet';
     if (!S.me.active || !S.me.roles.length) {
-      setView(`<h1>Welcome</h1><div class="alert warn">You are logged in as <b>${esc(S.me.email)}</b>, but you have no role yet. Ask the Admin to assign you a role (Requester, Approver, Resolver or Admin).</div>`);
+      setView(`${pageHead('Welcome')}<div class="alert warn">You are logged in as <b>${esc(S.me.email)}</b>, but you have no role yet. Ask the Admin to assign you a role (Requester, Approver, Resolver or Admin).</div>`);
       return;
     }
     await reloadMeta();
     sidebar();
     window.addEventListener('hashchange', route);
     route();
-    setInterval(refreshBell, 60000);
+    if (!/^#?\/?$/.test(location.hash)) refreshBell(); // the dashboard loads the counts itself
+    setInterval(tick, 60000);
   }
 
   window.App = { reloadMeta };

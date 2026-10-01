@@ -14,6 +14,7 @@ process.env.ZOHO_ORG_ID = 'test-org';
 process.env.SUBSYSTEM_SECRET = 'test-secret-0123456789';
 process.env.BOOTSTRAP_ADMIN_EMAIL = 'admin@test.local';
 process.env.ZOHO_LOCATION_MODE = 'locations';
+process.env.PREVIEW_LOGIN = 'off'; // the test exercises real role checks
 
 // ---------------- Fake DataStore + ZCQL ----------------
 const tables = {};

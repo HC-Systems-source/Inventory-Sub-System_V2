@@ -103,6 +103,18 @@ r.post('/findings/:id/resolve', wrap(async (req, res) => res.json(await findings
 r.post('/findings/:id/draft-bill', wrap(async (req, res) => res.json(await findings.createDraftBill(req.ctx, req.params.id))));
 r.post('/findings/:id/draft-credit-note', wrap(async (req, res) => res.json(await findings.createDraftCreditNote(req.ctx, req.params.id))));
 
+// Finds the request a notification refers to (its reference is the request number).
+r.get('/lookup', wrap(async (req, res) => {
+  const ref = String(req.query.ref || '').trim();
+  if (ref) {
+    for (const [type, table] of [['ia', 'ia_requests'], ['to', 'to_requests']]) {
+      const row = (await req.ctx.db.query(`SELECT ROWID FROM ${table} WHERE request_no = ${q(ref)}`))[0];
+      if (row) return res.json({ type, id: String(row.ROWID) });
+    }
+  }
+  return res.json({ type: '', id: '' });
+}));
+
 // ---- Notifications ----
 r.get('/notifications', wrap(async (req, res) => {
   const rows = await req.ctx.db.query(`SELECT * FROM notifications WHERE user_id = ${q(req.ctx.user.id)} ORDER BY ROWID DESC`);

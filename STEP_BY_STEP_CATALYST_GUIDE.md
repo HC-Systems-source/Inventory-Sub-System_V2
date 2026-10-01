@@ -106,6 +106,9 @@ Pick **InventorySubsystem** from the list. This creates a small `.catalystrc` fi
 
 > If you choose **Embedded Authentication** instead, change `LOGIN_URL` at the top of `client/js/api.js` to the page that shows your embedded login form.
 
+> **State on 2026-10-01 — login is temporarily OFF.** `PREVIEW_LOGIN` is `open` in `functions/inventory_api/secrets.json`, so the app opens without a login and everyone is "Preview Admin" with every role. This was done to review the screens. **Before Step 5 (Zoho keys), set `PREVIEW_LOGIN` to `off` and run `catalyst deploy`.** Values: `off` = normal login, `on` = no login but only with the shared secret (`…/app/index.html#key=<SUBSYSTEM_SECRET>`), `open` = no login for anyone.
+> App users belong to one Catalyst project. Invite them in **Inventory-Sub-system** (leave **Org ID** empty, Component = Web Client Hosting, path `/app/index.html`).
+
 ---
 
 ## Step 5 — Get Zoho Inventory API keys (Zoho API Console)
@@ -187,6 +190,10 @@ Now:
 ## Step 9 — First login and Admin setup (in the app)
 
 Open the web client URL from Step 7 and log in as the **BOOTSTRAP_ADMIN_EMAIL** user. That user automatically gets the **ADMIN** role on first login.
+
+> **State on 2026-10-01:** `BOOTSTRAP_ADMIN_EMAIL` is `hcmerchandisingasst@gmail.com`. The Development app holds **sample data** in every module (rows marked SAMPLE). Remove it before the first real sync: **Admin → System Health → Remove sample data**.
+> In the Catalyst console, raise the max length to 255 on the name columns that were created short (they cut text at 20–30 characters): `warehouses.name`, `submitter_name`, `approver_name`, `item_name`, `findings.assigned_to`, `finding_actions.user_name`.
+> To show the screens to someone without Catalyst or Zoho, open `demo/Inventory_Subsystem_Demo.html` (rebuild with `node demo/build.js`).
 
 Go through the **Admin** menu in this order:
 

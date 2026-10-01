@@ -10,8 +10,25 @@
     return m ? { 'X-ZCSRF-TOKEN': `zd_csrparam=${decodeURIComponent(m[1])}` } : {};
   }
 
+  // TEMPORARY preview login: opening the app with #key=<shared secret> keeps
+  // the key in this browser and skips the Catalyst login (server must allow it).
+  function previewKey() {
+    try {
+      const m = location.hash.match(/^#key=(.+)$/);
+      if (m) {
+        localStorage.setItem('previewKey', decodeURIComponent(m[1]));
+        history.replaceState(null, '', location.pathname + '#/');
+      }
+      return localStorage.getItem('previewKey') || '';
+    } catch (e) {
+      return '';
+    }
+  }
+
   async function call(method, path, body) {
     const opts = { method, headers: { Accept: 'application/json' }, credentials: 'same-origin' };
+    const key = previewKey();
+    if (key) opts.headers['X-Preview-Key'] = key;
     if (method !== 'GET') Object.assign(opts.headers, csrfHeader());
     if (body !== undefined) {
       opts.headers['Content-Type'] = 'application/json';

@@ -39,7 +39,10 @@ app.use((req, res) => res.status(404).json({ error: `No route for ${req.method} 
 app.use((err, req, res, next) => {
   const status = err.status || 500;
   if (status >= 500) console.error(err.stack || err);
-  res.status(status).json({ error: err.message || 'Unexpected error', details: err.details || (err.body ? err.body : undefined) });
+  // Catalyst SDK errors do not always carry .message.
+  let text = err.message;
+  if (!text) { try { text = `Unexpected error: ${JSON.stringify(err)}`; } catch (x) { text = 'Unexpected error'; } }
+  res.status(status).json({ error: text, details: err.details || (err.body ? err.body : undefined) });
 });
 
 module.exports = app;

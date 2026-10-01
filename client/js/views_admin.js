@@ -1,54 +1,86 @@
 /* Admin screens: users & roles, warehouses, reason codes, settings, health. */
 (function () {
-  const { esc, $, $$, pill, dt, setView, toast, act, table } = UI;
+  const { esc, $, $$, pill, dt, nice, evidence, setView, toast, formModal, ask, pageHead, req, check, act, table } = UI;
   const ROLES = ['REQUESTER', 'APPROVER', 'RESOLVER', 'ADMIN'];
+  const ROLE_LABEL = { REQUESTER: 'Requester', APPROVER: 'Approver', RESOLVER: 'Resolver', ADMIN: 'Admin' };
   const yes = (v) => v === true || v === 'true';
+  const roleBoxes = (cls, current) => `<div class="checks">${ROLES.map((r) => check(cls, ROLE_LABEL[r], current.includes(r), r)).join('')}</div>`;
 
   async function users() {
-    setView('<h1>Users &amp; Roles</h1><p class="muted">Loading…</p>');
+    const head = pageHead('Users &amp; Roles', {
+      sub: 'A person needs two things: (1) be added as a user in the Catalyst console (Authentication → Users) so they can log in, and (2) have at least one role here. One person can hold several roles; an Approver still can never approve their own request.',
+      actions: '<button class="btn" id="nu-open" type="button">+ Add user</button>',
+    });
+    setView(`${head}<p class="muted">Loading…</p>`);
     const d = await API.get('/admin/users');
-    const roleBoxes = (prefix, current) => ROLES.map((r) => `<label style="display:inline-flex;gap:4px;margin-right:10px;font-weight:400;color:inherit">
-      <input type="checkbox" style="width:auto" class="${prefix}" value="${r}" ${current.includes(r) ? 'checked' : ''}>${r}</label>`).join('');
-    const rows = d.rows.map((u) => `<tr data-email="${esc(u.email)}"><td>${esc(u.name)}<div class="small muted">${esc(u.email)}</div></td>
+    const rows = d.rows.map((u) => `<tr data-email="${esc(u.email)}"><td><b>${esc(u.name || u.email)}</b><div class="small muted">${esc(u.email)}</div></td>
       <td>${roleBoxes('r', String(u.roles || '').split(','))}</td>
-      <td><label style="display:inline-flex;gap:4px;font-weight:400;color:inherit"><input type="checkbox" style="width:auto" class="act" ${yes(u.active) ? 'checked' : ''}>Active</label></td>
-      <td><button class="btn btn-sm save">Save</button></td></tr>`);
-    const pending = d.catalyst_users_without_roles.map((u) => `<li>${esc(u.name)} — ${esc(u.email)}</li>`).join('');
-    setView(`<h1>Users &amp; Roles</h1>
-      <div class="alert info">A person needs two things: (1) be added as a user in the Catalyst console (Authentication → Users) so they can log in, and (2) have at least one role here. One person can hold several roles; an Approver still can never approve their own request.</div>
-      ${table(['User', 'Roles', 'Status', ''], rows, 'No users yet.')}
-      ${pending ? `<h2>Catalyst users without a role yet</h2><ul>${pending}</ul>` : ''}
-      <h2>Add a user</h2><div class="card"><div class="form-grid">
-        <div><label>Email *</label><input id="nu-email"></div><div><label>Name</label><input id="nu-name"></div></div>
-        <div style="margin-top:10px">${roleBoxes('nr', ['REQUESTER'])}</div>
-        <div class="actions"><button class="btn" id="nu-save">Add user</button></div></div>`);
+      <td>${check('act', 'Active', yes(u.active))}</td>
+      <td class="cell-actions"><button class="btn btn-ghost btn-sm save" type="button">Save</button></td></tr>`);
+    const pending = d.catalyst_users_without_roles.map((u) => `<tr><td><b>${esc(u.name || u.email)}</b><div class="small muted">${esc(u.email)}</div></td>
+      <td class="cell-actions"><button class="btn btn-ghost btn-sm give" type="button" data-email="${esc(u.email)}" data-name="${esc(u.name)}">Give a role…</button></td></tr>`);
+    setView(`${head}
+      ${table(['User', 'Roles', 'Status', ['', 'cell-actions']], rows, 'No users yet. Use “+ Add user” to give someone a role.', 'Search users')}
+      ${pending.length ? `<h2>Catalyst users without a role yet</h2>${table(['User', ['', 'cell-actions']], pending)}` : ''}`);
+
+    function addUser(email, name) {
+      const box = formModal({
+        title: 'Add user',
+        okText: 'Add user',
+        body: `<div class="form-grid" style="grid-template-columns:1fr">
+          <div><label for="nu-email">Email ${req}</label><input id="nu-email" type="email" value="${esc(email || '')}" placeholder="name@company.com"></div>
+          <div><label for="nu-name">Name</label><input id="nu-name" value="${esc(name || '')}"></div>
+          <div><label>Roles ${req}</label>${roleBoxes('nr', ['REQUESTER'])}</div></div>`,
+        onOk: async (box) => {
+          const mail = $('#nu-email', box).value.trim();
+          const roles = $$('.nr:checked', box).map((c) => c.value);
+          if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(mail)) throw new Error('Enter a valid email address.');
+          if (!roles.length) throw new Error('Tick at least one role.');
+          await API.post('/admin/users', { email: mail, name: $('#nu-name', box).value.trim(), roles, active: true });
+          toast('User added.');
+          users();
+        },
+      });
+      // "juan.dela-cruz@company.com" suggests the name "Juan Dela Cruz" until one is typed.
+      const nameEl = $('#nu-name', box);
+      $('#nu-email', box).addEventListener('input', (e) => {
+        if (nameEl.value && nameEl.dataset.auto !== '1') return;
+        nameEl.value = e.target.value.split('@')[0].split(/[._-]+/).filter(Boolean).map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(' ');
+        nameEl.dataset.auto = '1';
+      });
+      nameEl.addEventListener('input', () => { delete nameEl.dataset.auto; });
+    }
+    $('#nu-open').addEventListener('click', () => addUser());
+    $$('.give').forEach((b) => b.addEventListener('click', () => addUser(b.dataset.email, b.dataset.name)));
     $$('tr[data-email]').forEach((tr) => $('.save', tr).addEventListener('click', (e) => act(e.target, async () => {
       await API.post('/admin/users', { email: tr.dataset.email, roles: $$('.r:checked', tr).map((c) => c.value), active: $('.act', tr).checked, name: undefined });
       toast('Saved.');
     })));
-    $('#nu-save').addEventListener('click', (e) => act(e.target, async () => {
-      await API.post('/admin/users', { email: $('#nu-email').value, name: $('#nu-name').value, roles: $$('.nr:checked').map((c) => c.value), active: true });
-      toast('User added.');
-      users();
-    }));
   }
 
   async function warehouses() {
-    setView('<h1>Warehouses</h1><p class="muted">Loading…</p>');
+    const head = pageHead('Warehouses', {
+      sub: 'Pulled from Zoho. Tick <b>Bin-tracked</b> for every warehouse where bins must be entered (IA-6, TO-8). Bin locations must be populated in Zoho before launch.',
+      actions: '<button class="btn" id="sync" type="button">Sync from Zoho</button>',
+    });
+    setView(`${head}<p class="muted">Loading…</p>`);
     const { rows } = await API.get('/admin/warehouses');
-    const body = rows.map((w) => `<tr data-id="${w.ROWID}"><td>${esc(w.name)}<div class="small muted mono">${esc(w.zoho_warehouse_id)}</div></td>
-      <td>${yes(w.active) ? pill('OK') : '<span class="pill">INACTIVE</span>'}</td>
-      <td><label style="display:inline-flex;gap:4px;font-weight:400;color:inherit"><input type="checkbox" style="width:auto" class="bin" ${yes(w.bin_tracked) ? 'checked' : ''}>Bin-tracked</label></td></tr>`);
-    setView(`<h1>Warehouses</h1>
-      <p class="muted">Pulled from Zoho. Tick <b>Bin-tracked</b> for every warehouse where bins must be entered (IA-6, TO-8). Bin locations must be populated in Zoho before launch.</p>
-      <div class="actions" style="margin:0 0 12px"><button class="btn" id="sync">Sync from Zoho</button></div>
-      ${table(['Warehouse', 'Zoho status', 'Bins'], body, 'No warehouses yet — press Sync from Zoho.')}`);
-    $('#sync').addEventListener('click', (e) => act(e.target, async () => {
+    const body = rows.map((w) => `<tr data-id="${w.ROWID}"><td><b>${esc(w.name)}</b><div class="small muted mono">${esc(w.zoho_warehouse_id)}</div></td>
+      <td>${yes(w.active) ? '<span class="pill OK">ACTIVE</span>' : '<span class="pill">INACTIVE</span>'}</td>
+      <td>${check('bin', 'Bin-tracked', yes(w.bin_tracked))}</td></tr>`);
+    setView(`${head}
+      ${table(['Warehouse', 'Zoho status', 'Bins'], body, 'No warehouses yet — press “Sync from Zoho”.')}`);
+    const sync = (btn) => act(btn, async () => {
       const r = await API.post('/admin/warehouses/sync');
       toast(`Synced: ${r.created} new, ${r.updated} updated, ${r.deactivated} deactivated.`);
       await window.App.reloadMeta();
       warehouses();
-    }));
+    });
+    $('#sync').addEventListener('click', (e) => sync(e.target));
+    // First visit with an empty list: pull the warehouses without being asked (once per session).
+    let tried = false;
+    try { tried = sessionStorage.getItem('is.whSync') === '1'; sessionStorage.setItem('is.whSync', '1'); } catch (e) { tried = true; }
+    if (!rows.length && !tried) sync($('#sync'));
     $$('tr[data-id] .bin').forEach((c) => c.addEventListener('change', () => act(null, async () => {
       await API.put(`/admin/warehouses/${c.closest('tr').dataset.id}`, { bin_tracked: c.checked });
       await window.App.reloadMeta();
@@ -57,61 +89,127 @@
   }
 
   async function reasons() {
-    setView('<h1>Reason Codes</h1><p class="muted">Loading…</p>');
+    const head = pageHead('Reason Codes', {
+      sub: 'The reason dropdowns for IA-2 and TO-3. The list must match “Guardrails &amp; Audit Rules V3”. <b>Ref req.</b> = reference number required. <b>SO req.</b> = Sales Order number required (TO-3, SO Fulfillment). <b>Pair</b> = Repaint/Variant Conversion (exactly two lines, IA-5).',
+      actions: '<button class="btn" id="nr-open" type="button">+ Add reason</button>',
+    });
+    setView(`${head}<p class="muted">Loading…</p>`);
     const { rows } = await API.get('/admin/reasons');
-    const chk = (cls, v) => `<input type="checkbox" style="width:auto" class="${cls}" ${yes(v) ? 'checked' : ''}>`;
+    const chk = (cls, v, label) => `<input type="checkbox" class="${cls}" aria-label="${label}" ${yes(v) ? 'checked' : ''}>`;
     const body = rows.sort((a, b) => (a.module + a.code).localeCompare(b.module + b.code)).map((r) => `<tr data-m="${esc(r.module)}" data-c="${esc(r.code)}">
-      <td>${esc(r.module)}</td><td class="mono">${esc(r.code)}</td><td><input class="lbl" value="${esc(r.label)}"></td>
-      <td>${chk('ref', r.requires_reference)}</td><td>${chk('so', r.requires_so_number)}</td><td>${chk('pair', r.pair_mode)}</td><td>${chk('act', r.active)}</td>
-      <td><button class="btn btn-sm save">Save</button></td></tr>`);
-    setView(`<h1>Reason Codes</h1>
-      <p class="muted">The reason dropdowns for IA-2 and TO-3. The list must match "Guardrails &amp; Audit Rules V3". <b>Pair</b> = Repaint/Variant Conversion (exactly two lines, IA-5). <b>SO</b> = Sales Order number required (TO-3, SO Fulfillment).</p>
-      ${table(['Module', 'Code', 'Label', 'Ref req.', 'SO req.', 'Pair', 'Active', ''], body, 'No reason codes yet.')}
-      <h2>Add a reason</h2><div class="card"><div class="form-grid">
-        <div><label>Module</label><select id="nr-m"><option>IA</option><option>TO</option></select></div>
-        <div><label>Code</label><input id="nr-c" placeholder="DAMAGED"></div><div><label>Label</label><input id="nr-l" placeholder="Damaged / write-off"></div></div>
-        <div class="actions"><button class="btn" id="nr-save">Add</button></div></div>`);
+      <td>${pill(r.module)}</td><td class="mono">${esc(r.code)}</td><td><input class="lbl" value="${esc(r.label)}" aria-label="Label"></td>
+      <td>${chk('ref', r.requires_reference, 'Reference required')}</td><td>${r.module === 'TO' ? chk('so', r.requires_so_number, 'Sales Order required') : '<span class="muted">—</span>'}</td>
+      <td>${r.module === 'IA' ? chk('pair', r.pair_mode, 'Pair mode') : '<span class="muted">—</span>'}</td><td>${chk('act', r.active, 'Active')}</td>
+      <td class="cell-actions"><button class="btn btn-ghost btn-sm save" type="button">Save</button></td></tr>`);
+    setView(`${head}
+      ${table(['Module', 'Code', 'Label', 'Ref req.', 'SO req.', 'Pair', 'Active', ['', 'cell-actions']], body, 'No reason codes yet. Use “+ Add reason”.', 'Search reason codes')}`);
+
+    const on = (tr, cls) => { const el = $(`.${cls}`, tr); return el ? el.checked : false; };
     $$('tr[data-m]').forEach((tr) => $('.save', tr).addEventListener('click', (e) => act(e.target, async () => {
+      const label = $('.lbl', tr).value.trim();
+      if (!label) throw new Error('The label cannot be empty.');
       await API.post('/admin/reasons', {
-        module: tr.dataset.m, code: tr.dataset.c, label: $('.lbl', tr).value,
-        requires_reference: $('.ref', tr).checked, requires_so_number: $('.so', tr).checked, pair_mode: $('.pair', tr).checked, active: $('.act', tr).checked,
+        module: tr.dataset.m, code: tr.dataset.c, label,
+        requires_reference: on(tr, 'ref'), requires_so_number: on(tr, 'so'), pair_mode: on(tr, 'pair'), active: on(tr, 'act'),
       });
       await window.App.reloadMeta();
       toast('Saved.');
     })));
-    $('#nr-save').addEventListener('click', (e) => act(e.target, async () => {
-      await API.post('/admin/reasons', { module: $('#nr-m').value, code: $('#nr-c').value, label: $('#nr-l').value });
-      await window.App.reloadMeta();
-      reasons();
-    }));
+    $('#nr-open').addEventListener('click', () => {
+      const box = formModal({
+        title: 'Add reason code',
+        okText: 'Add reason',
+        body: `<div class="form-grid" style="grid-template-columns:1fr">
+          <div><label for="nr-m">Module ${req}</label><select id="nr-m"><option value="IA">IA — Inventory Adjustment</option><option value="TO">TO — Transfer Order</option></select></div>
+          <div><label for="nr-l">Label ${req}</label><input id="nr-l" placeholder="Damaged / write-off"><p class="hint">What staff see in the dropdown.</p></div>
+          <div><label for="nr-c">Code ${req}</label><input id="nr-c" placeholder="DAMAGED_WRITE_OFF"><p class="hint">Filled in from the label. Capital letters, no spaces. Cannot be changed later.</p></div>
+          <div class="checks">${check('n-ref', 'Reference number required', false)}<span id="nr-so">${check('n-so', 'Sales Order number required', false)}</span><span id="nr-pair">${check('n-pair', 'Pair (two lines, IA-5)', false)}</span></div></div>`,
+        onOk: async () => {
+          const module = $('#nr-m').value;
+          const code = $('#nr-c').value.trim().toUpperCase().replace(/[^A-Z0-9_]/g, '_');
+          const label = $('#nr-l').value.trim();
+          if (!code) throw new Error('Enter a code.');
+          if (!label) throw new Error('Enter a label.');
+          if (rows.some((r) => r.module === module && r.code === code)) throw new Error(`${module} already has the code ${code}.`);
+          await API.post('/admin/reasons', {
+            module, code, label, requires_reference: $('.n-ref').checked,
+            requires_so_number: module === 'TO' && $('.n-so').checked, pair_mode: module === 'IA' && $('.n-pair').checked, active: true,
+          });
+          await window.App.reloadMeta();
+          toast('Reason added.');
+          reasons();
+        },
+      });
+      // SO number applies to transfers only, pair mode to adjustments only.
+      const byModule = () => {
+        const m = $('#nr-m', box).value;
+        $('#nr-so', box).classList.toggle('hidden', m !== 'TO');
+        $('#nr-pair', box).classList.toggle('hidden', m !== 'IA');
+      };
+      $('#nr-m', box).addEventListener('change', byModule);
+      byModule();
+      // The code is suggested from the label ("Damaged / write-off" -> DAMAGED_WRITE_OFF) until one is typed.
+      const codeEl = $('#nr-c', box);
+      $('#nr-l', box).addEventListener('input', (e) => {
+        if (codeEl.value && codeEl.dataset.auto !== '1') return;
+        codeEl.value = e.target.value.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40);
+        codeEl.dataset.auto = '1';
+      });
+      codeEl.addEventListener('input', () => { delete codeEl.dataset.auto; });
+    });
   }
 
   async function settings() {
-    setView('<h1>Settings</h1><p class="muted">Loading…</p>');
+    const head = pageHead('Settings', {
+      sub: 'Thresholds and module owners. Items marked OPEN ITEM are still undecided in the architecture document (Section 17) — the value shown is the proposed default or a safe fallback.',
+      actions: '<button class="btn btn-plain" id="discard" type="button">Discard changes</button><button class="btn" id="save" type="button">Save settings</button>',
+    });
+    setView(`${head}<p class="muted">Loading…</p>`);
     const d = await API.get('/admin/settings');
-    const rows = Object.keys(d.help).map((k) => `<tr><td class="mono">${esc(k)}</td>
-      <td><input data-k="${esc(k)}" value="${esc(d.values[k])}" placeholder="${esc(d.defaults[k])}"></td>
+    const rows = Object.keys(d.help).map((k) => `<tr><td class="mono nowrap">${esc(k)}</td>
+      <td style="width:240px"><input data-k="${esc(k)}" value="${esc(d.values[k])}" placeholder="${esc(d.defaults[k])}" aria-label="${esc(k)}"></td>
       <td class="small">${esc(d.help[k])}${/OPEN-/.test(d.help[k]) ? ' <span class="pill FLAG">OPEN ITEM</span>' : ''}</td></tr>`);
-    setView(`<h1>Settings</h1>
-      <p class="muted">Thresholds and module owners. Items marked OPEN ITEM are still undecided in the architecture document (Section 17) — the value shown is the proposed default or a safe fallback.</p>
-      ${table(['Key', 'Value', 'What it does'], rows)}
-      <div class="actions"><button class="btn" id="save">Save settings</button></div>`);
+    setView(`${head}
+      ${table(['Key', 'Value', 'What it does'], rows, '', 'Search settings')}`);
+    let dirty = false;
+    $$('[data-k]').forEach((i) => i.addEventListener('input', () => { dirty = true; }));
+    $('#discard').addEventListener('click', async () => {
+      if (!dirty) { toast('Nothing to discard.'); return; }
+      if (await ask({ title: 'Discard changes?', text: 'Every value goes back to what was last saved.', okText: 'Discard', okClass: 'btn-danger' })) settings();
+    });
     $('#save').addEventListener('click', (e) => act(e.target, async () => {
       const values = {};
       $$('[data-k]').forEach((i) => { values[i.dataset.k] = i.value; });
       const r = await API.put('/admin/settings', { values });
+      dirty = false;
+      await window.App.reloadMeta();
       toast(`Saved ${r.saved} settings.`);
     }));
   }
 
   async function health() {
-    setView(`<h1>System Health</h1>
-      <div class="card"><h2 style="margin-top:0">1. DataStore tables</h2><p class="muted">Checks that every table and column from the setup guide exists.</p>
-        <button class="btn" id="schema">Run schema check</button><div id="schemaOut"></div></div>
-      <div class="card"><h2 style="margin-top:0">2. Zoho connection</h2><p class="muted">Reads warehouses, searches items and reads Stock on Hand (read-only).</p>
-        <button class="btn" id="zoho">Test Zoho connection</button><div id="zohoOut"></div></div>
-      <div class="card"><h2 style="margin-top:0">3. Balance Audit runs</h2><div id="runsOut" class="muted">Loading…</div></div>
-      <div class="card"><h2 style="margin-top:0">4. Recent Zoho writes</h2><div id="pushOut" class="muted">Loading…</div></div>`);
+    const section = (title, help, btn, out) => `<div class="card"><div class="section-head" style="margin-top:0"><div><h2>${title}</h2>${help ? `<p class="page-sub">${help}</p>` : ''}</div>${btn || ''}</div>${out}</div>`;
+    setView(`${pageHead('System Health', { sub: 'Checks to run after every deploy and before go-live.' })}
+      ${section('1. DataStore tables', 'Checks that every table and column from the setup guide exists.', '<button class="btn" id="schema" type="button">Run schema check</button>', '<div id="schemaOut"></div>')}
+      ${section('2. Zoho connection', 'Reads warehouses, searches items and reads Stock on Hand (read-only).', '<button class="btn" id="zoho" type="button">Test Zoho connection</button>', '<div id="zohoOut"></div>')}
+      ${section('3. Balance Audit runs', '', '', '<div id="runsOut" class="muted">Loading…</div>')}
+      ${section('4. Recent Zoho writes', '', '', '<div id="pushOut" class="muted">Loading…</div>')}
+      ${section('5. Sample data', 'Fills every module with example records (marked SAMPLE) so the screens can be reviewed before Zoho is connected. Remove them before real use.',
+        '<div class="page-actions"><button class="btn btn-plain" id="sampleClear" type="button">Remove sample data</button><button class="btn" id="sampleSeed" type="button">Add sample data</button></div>', '')}`);
+    const total = (o) => Object.values(o).reduce((a, b) => a + b, 0);
+    $('#sampleSeed').addEventListener('click', (e) => act(e.target, async () => {
+      const r = await API.post('/admin/samples/seed');
+      await window.App.reloadMeta();
+      toast(`Added ${total(r.added)} sample rows.`);
+      health();
+    }));
+    $('#sampleClear').addEventListener('click', (e) => act(e.target, async () => {
+      if (!(await ask({ title: 'Remove sample data?', text: 'Deletes every row marked SAMPLE in all modules. Real records are not touched.', okText: 'Remove samples', okClass: 'btn-danger' }))) return;
+      const r = await API.post('/admin/samples/clear');
+      await window.App.reloadMeta();
+      toast(`Removed ${total(r.removed)} sample rows.`);
+      health();
+    }));
     $('#schema').addEventListener('click', (e) => act(e.target, async () => {
       const r = await API.get('/admin/schema-check');
       $('#schemaOut').innerHTML = `<div class="alert ${r.ok ? 'ok' : 'bad'}">${r.ok ? 'All tables OK.' : 'Some tables need fixing:'}</div>${table(['Table', 'Result', 'Missing / wrong columns'],
@@ -120,16 +218,18 @@
     $('#zoho').addEventListener('click', (e) => act(e.target, async () => {
       const r = await API.get('/admin/zoho-test');
       $('#zohoOut').innerHTML = `<p class="small">Org ID set: <b>${r.org_id_set ? 'yes' : 'NO'}</b> · Mode: <b>${esc(r.location_mode)}</b></p>
-        ${r.steps.map((s) => `<div class="alert ${s.ok ? 'ok' : 'bad'}"><b>${esc(s.step)}</b>${s.note ? ` — ${esc(s.note)}` : ''}<pre class="evidence">${esc(JSON.stringify(s, null, 2))}</pre></div>`).join('')}`;
+        ${r.steps.map((s) => `<div class="alert ${s.ok ? 'ok' : 'bad'}"><b>${esc(s.step)}</b>${s.note ? ` — ${esc(s.note)}` : ''}${(({ step, ok, note, ...more }) => (Object.keys(more).length ? evidence(more) : ''))(s)}</div>`).join('')}`;
     }));
     API.get('/admin/runs').then(({ rows }) => {
-      $('#runsOut').innerHTML = table(['Run', 'Started', 'Finished', 'Status', 'New', 'Updated', 'Auto-resolved', 'Notes'],
-        rows.slice(0, 30).map((x) => `<tr><td class="mono">${esc(x.run_id)}</td><td>${dt(x.started_at)}</td><td>${dt(x.finished_at)}</td><td>${pill(x.status)}</td>
-        <td>${esc(x.findings_new)}</td><td>${esc(x.findings_updated)}</td><td>${esc(x.findings_auto_resolved)}</td><td class="small">${esc(x.notes)}</td></tr>`), 'No runs yet.');
+      $('#runsOut').classList.remove('muted');
+      $('#runsOut').innerHTML = table(['Run', 'Started', 'Finished', 'Status', ['New', 'num'], ['Updated', 'num'], ['Auto-resolved', 'num'], 'Notes'],
+        rows.slice(0, 30).map((x) => `<tr><td class="mono">${esc(x.run_id)}</td><td class="nowrap">${dt(x.started_at)}</td><td class="nowrap">${dt(x.finished_at)}</td><td>${pill(x.status)}</td>
+        <td class="num">${esc(x.findings_new)}</td><td class="num">${esc(x.findings_updated)}</td><td class="num">${esc(x.findings_auto_resolved)}</td><td class="small">${esc(x.notes)}</td></tr>`), 'No runs yet.');
     }).catch((e) => { $('#runsOut').textContent = e.message; });
     API.get('/admin/push-log').then(({ rows }) => {
+      $('#pushOut').classList.remove('muted');
       $('#pushOut').innerHTML = table(['Time', 'Type', 'Request', 'Operation', 'Status'],
-        rows.slice(0, 50).map((x) => `<tr><td>${dt(x.logged_at)}</td><td>${esc(x.request_type)}</td><td class="mono">${esc(x.request_id)}</td><td>${esc(x.operation)}</td><td>${pill(x.status)}</td></tr>`), 'Nothing written yet.');
+        rows.slice(0, 50).map((x) => `<tr><td class="nowrap">${dt(x.logged_at)}</td><td>${esc(x.request_type)}</td><td class="mono">#${esc(String(x.request_id).slice(-6))}</td><td>${esc(nice(x.operation))}</td><td>${pill(x.status)}</td></tr>`), 'Nothing written yet.');
     }).catch((e) => { $('#pushOut').textContent = e.message; });
   }
 

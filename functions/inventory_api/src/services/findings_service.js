@@ -59,12 +59,20 @@ async function pickUp(ctx, findingId) {
   return detail(ctx, f.ROWID);
 }
 
+// Working on an untouched finding (a note, a follow-up, a corrective request)
+// picks it up for that person — nobody has to press "Pick up" first.
+async function autoPickUp(ctx, f) {
+  if (!['OPEN', 'REOPENED'].includes(f.status)) return;
+  await ctx.db.update('findings', f.ROWID, { status: 'IN_PROGRESS', assigned_to: f.assigned_to || ctx.user.name });
+}
+
 async function note(ctx, findingId, text, action = 'NOTE') {
   requireResolver(ctx);
   if (!str(text)) throw badRequest('Notes are required.');
   const f = await ctx.db.get('findings', findingId);
   if (!f) throw notFound('Finding not found.');
   await addAction(ctx, f, action, text);
+  await autoPickUp(ctx, f);
   return detail(ctx, f.ROWID);
 }
 
