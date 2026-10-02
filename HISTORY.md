@@ -3,6 +3,11 @@
 A running log of what changed and why. Newest first.
 
 ## 2026-10-02
+- **Examples added to four empty screens (user request), using real test-company items:**
+  - *IA Approval Queue:* `IA-20261002-031897` (+1 DVW-1617, Head Office / Receiving Area) and `IA-20261002-026150` (−1 Ubud pendant, Head Office / Package Area), both submitted by the second preview person and waiting for approval. Nothing is in Zoho for these yet.
+  - *TO Approval Queue:* `TO-20261002-028153` (2 × Ubud pendant, Head Office → Warehouse QC), waiting for approval under the round-trip rule.
+  - *Open Transfers:* that pending transfer, plus `TO-20261002-031908` (2 × Miyata chandelier, Warehouse QC → Head Office), which is a **real in-transit transfer in Zoho** waiting for "Confirm receipt".
+  - *Locked SKUs:* one **sample** finding (Unexplained discrepancy, 10916P-GLD at Warehouse QC, key `SAMPLE:LOCK:10916P-GLD:QC`). It is not from Balance Audit; it locks that SKU in Warehouse QC until resolved, and "Remove sample data" deletes it.
 - **Sample data removed (user request).** `Admin → System Health → Remove sample data` was run: 10 adjustments, 9 transfers, 18 findings, 2 warehouses, 5 reason codes, 3 audit runs, 8 notifications and their lines/logs. Checked before and after: the real records from the Zoho test company are unchanged — 5 adjustments, 6 transfers, 4 findings, the 2 synced warehouses, the 2 Balance Audit runs. Nothing in Zoho was touched. The only reason codes left are `TEST_COUNT` (IA) and `TEST_REBALANCE` (TO); the real reasons from Guardrails V3 still have to be added in Admin → Reason Codes. Login is still open (`PREVIEW_LOGIN=open`).
 - **Phase 0 finished on the test org — tests 5, 6, 7 and bins on adjustments all PASSED.** Sample documents were created in the Zoho test company through the API (vendor "Subsystem Test Vendor", customer "Subsystem Test Customer"):
   - `PO-00001` ordered 20 days ago, 3 of 5 received 10 days ago, no bill; `PO-00002` ordered 20 days ago, never received; `PO-00003` received in full 9 days ago, no bill.
