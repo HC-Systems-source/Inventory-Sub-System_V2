@@ -3,6 +3,12 @@
 A running log of what changed and why. Newest first.
 
 ## 2026-10-02
+- **The system investigates findings itself (user: "the system should investigate what action to do").** Every open finding page now starts with a **What to do** card (`GET /api/findings/:id/investigation`, `services/investigation.js`, read-only). The system reads Zoho and its own requests, says in one sentence what to do, offers one button for it, and lists what it looked at.
+  - *Item findings (IA / TO inboxes):* Stock on Hand here and in the other warehouses, bins holding the item, transfers in transit in and out, requests still waiting, adjustments in the last 7 days. If the finding carries a counted quantity: Zoho already matches → resolve; the gap equals what is in transit to this warehouse → confirm that receipt; a waiting adjustment already asks for exactly this → open it; otherwise → **corrective adjustment for the difference, with warehouse, item, quantity (and bin for a write-down) pre-filled**. Negative stock → corrective transfer from the warehouse that holds enough, else a corrective adjustment. Something still in transit or waiting → finish that first.
+  - *Purchase order findings:* reads the PO again — billed or received meanwhile → resolve; a draft bill exists → follow up with accounting; received and unbilled → Create Draft Bill; nothing received → follow up with the vendor (note pre-written).
+  - *Sales return findings:* credit note exists → resolve / follow up on the draft; no invoice on the sales order → ask accounting to invoice first; otherwise → Create Draft Credit Note.
+  - The plain "Suggested action" row is gone from the finding page, and an inbox row whose suggestion was only "Investigate" now reads "Open to see what the system recommends".
+  - Limits: the recommendation is only as good as the data. A finding with no counted quantity and nothing in motion gets "count the item, then correct the difference". Checked live on the four open findings; smoke test covers the count, match and PO cases.
 - **Examples added to four empty screens (user request), using real test-company items:**
   - *IA Approval Queue:* `IA-20261002-031897` (+1 DVW-1617, Head Office / Receiving Area) and `IA-20261002-026150` (−1 Ubud pendant, Head Office / Package Area), both submitted by the second preview person and waiting for approval. Nothing is in Zoho for these yet.
   - *TO Approval Queue:* `TO-20261002-028153` (2 × Ubud pendant, Head Office → Warehouse QC), waiting for approval under the round-trip rule.

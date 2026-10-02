@@ -292,6 +292,20 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
 .tech dt:first-of-type, .tech dt:first-of-type + dd { border-top: 0; }
 .tech-block { margin-top: 10px; padding: 8px 12px; border-left: 3px solid var(--line); background: #fff; border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
 .tech-sub { font-size: 12px; font-weight: 600; color: var(--ink); margin-bottom: 2px; }
+/* Finding page: what the system found and what it recommends. */
+.inv { border-left: 4px solid var(--accent); }
+.inv-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 16px; }
+.inv-head h2, .inv > h2 { margin: 0; }
+.inv-head .muted { font-size: 12.5px; }
+.inv-say { margin: 10px 0 0; font-size: 15.5px; font-weight: 500; line-height: 1.5; max-width: 900px; }
+.inv-say.bad { color: var(--bad); }
+.inv .actions { margin-top: 14px; }
+.inv details { margin-top: 16px; }
+.inv-facts { margin-top: 10px; max-width: 900px; grid-template-columns: minmax(160px, 260px) 1fr; }
+.inv-facts dd.bad { color: var(--bad); }
+.inv-facts dd.warn { color: var(--warn); }
+.inv-facts dd.ok { color: var(--ok); }
+
 /* Settings: one card per topic, one row per setting. */
 .set-card { padding: 18px 22px 8px; }
 .set-card h2 { margin: 0 0 6px; }
@@ -1377,6 +1391,14 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
       if (f.item_id) st.lines = [{ ...blankLine(mod), item_id: f.item_id, sku: f.sku, item_name: '' }];
       if (f.reference_no) st.header.reference_no = f.reference_no;
       st.header.notes = `Correction for finding #${String(f.ROWID).slice(-6)} (${nice(f.finding_type)})`;
+      // Warehouse, quantity and bin worked out by the system investigation (finding page).
+      let pre = null;
+      try { pre = JSON.parse(sessionStorage.getItem('is.prefill') || 'null'); sessionStorage.removeItem('is.prefill'); } catch (e) { pre = null; }
+      if (pre && String(pre.finding) === String(f.ROWID) && pre.mod === mod) {
+        Object.assign(st.header, pre.header || {});
+        if (Array.isArray(pre.lines) && pre.lines.length) st.lines = pre.lines.map((l) => ({ ...blankLine(mod), ...l }));
+        st.dirty = true;
+      }
     }
     if (seed) {
       st.header = { ...seed.header };
@@ -1836,7 +1858,7 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
       <td class="nowrap">${f.sku ? `<b>${esc(f.sku)}</b>` : '<span class="muted">—</span>'}</td>
       <td class="nowrap">${f.reference_no || f.reference_id ? `${esc(f.reference_type)} ${esc(f.reference_no || f.reference_id)}` : '<span class="muted">—</span>'}</td>
       <td class="nowrap">${esc(whName(f.warehouse_id) || (f.warehouse_id ? '' : 'org-wide'))}</td>
-      <td>${pill(f.status)}</td><td>${esc(f.suggested_action)}</td><td>${esc(f.assigned_to || '—')}</td><td class="nowrap" title="${dt(f.first_seen)}">${dt(f.first_seen).slice(0, 10)}</td></tr>`);
+      <td>${pill(f.status)}</td><td>${esc(/^investigate$/i.test(f.suggested_action || '') ? 'Open to see what the system recommends' : f.suggested_action)}</td><td>${esc(f.assigned_to || '—')}</td><td class="nowrap" title="${dt(f.first_seen)}">${dt(f.first_seen).slice(0, 10)}</td></tr>`);
     setView(`${head}
       ${table(['#', 'Finding', 'SKU', 'Document', 'Warehouse', 'Status', 'Suggested action', 'Assigned', 'First seen'], body, status === 'open' ? 'No open findings — nothing to fix here.' : 'No findings.', 'Search by SKU, document, type, warehouse…')}`);
     goRows();
@@ -1878,12 +1900,12 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
       .map(([m, r]) => `<tr class="clickable" data-go="#/${m}/${r.ROWID}"><td><b>${esc(r.request_no)}</b></td><td>${pill(r.status)}</td><td>${esc(r.submitter_name)}</td></tr>`);
 
     setView(`${pageHead(`Finding ${shortId(f.ROWID)} ${pill(f.status)} ${locked(f) ? '<span class="pill LOCK">SKU LOCKED</span>' : ''}`, { back: [`#/findings/${f.module}/open`, TITLES[f.module] || 'Findings'], actions: btns.join('') })}
+      ${open ? '<div class="card inv" id="investigation"><h2>What to do</h2><p class="muted">The system is checking Zoho and the requests for this item…</p></div>' : ''}
       <div class="card"><dl class="kv">
         <dt>Type</dt><dd><b>${esc(nice(f.finding_type))}</b> · ${esc(f.module)} inbox</dd>
         <dt>SKU</dt><dd>${esc(f.sku || '—')}</dd>
         <dt>Warehouse</dt><dd>${esc(whName(f.warehouse_id) || 'org-wide')}</dd>
         <dt>Document</dt><dd>${esc(f.reference_type)} ${esc(f.reference_no || f.reference_id || '—')}</dd>
-        <dt>Suggested action</dt><dd>${esc(f.suggested_action || '—')}</dd>
         <dt>Assigned to</dt><dd>${esc(f.assigned_to || '—')}</dd>
         <dt>Zoho draft</dt><dd>${esc(f.zoho_draft_id || '—')}</dd>
         <dt>First seen</dt><dd>${dt(f.first_seen)}</dd>
@@ -1896,6 +1918,39 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
       <h2>History</h2>${table(['Time', 'Who', 'Action', 'Notes'], actions, 'No actions yet.')}`);
 
     goRows();
+    // The system investigates by itself (reads Zoho and its own requests) and says what to do.
+    if (open) {
+      API.get(`/findings/${id}/investigation`).then((inv) => {
+        const box = $('#investigation');
+        if (!box || !location.hash.endsWith(String(id))) return;
+        const a = inv.action;
+        const can = resolver && a && !inv.failed;
+        box.innerHTML = `<div class="inv-head"><h2>What to do</h2><span class="muted">Checked by the system at ${dt(inv.checked_at)}</span></div>
+          <p class="inv-say ${inv.failed ? 'bad' : ''}">${esc(inv.conclusion)}</p>
+          ${can ? `<div class="actions"><button class="btn" id="invDo" type="button">${esc(a.label)}</button></div>` : ''}
+          ${inv.facts.length ? `<details open><summary>What the system looked at</summary><dl class="tech inv-facts">${inv.facts.map((x) => `<dt>${esc(x.label)}</dt><dd class="${esc(x.tone || '')}">${esc(x.value)}</dd>`).join('')}</dl></details>` : ''}`;
+        const go = $('#invDo');
+        if (!go) return;
+        go.addEventListener('click', () => {
+          if (a.kind === 'CORRECTIVE_IA' || a.kind === 'CORRECTIVE_TO') {
+            // The corrective form opens with what the system worked out already filled in.
+            try { sessionStorage.setItem('is.prefill', JSON.stringify({ finding: String(f.ROWID), ...a.prefill })); } catch (e) { /* storage off: the form opens without the numbers */ }
+            location.hash = `#/${a.prefill.mod}/new/f/${f.ROWID}`;
+          } else if (a.kind === 'DRAFT_BILL') { $('[data-a="draft-bill"]').click();
+          } else if (a.kind === 'DRAFT_CREDIT_NOTE') { $('[data-a="draft-credit-note"]').click();
+          } else if (a.link) { location.hash = a.link;
+          } else if (a.kind === 'RESOLVE') {
+            $('[data-a="resolve"]').click();
+            setTimeout(() => { const t = $('.m-input'); if (t && a.note) t.value = a.note; }, 50);
+          } else if (a.kind === 'FOLLOW_UP') {
+            const t = $('#noteText');
+            t.value = a.note || '';
+            t.scrollIntoView({ block: 'center' });
+            t.focus();
+          }
+        });
+      }).catch((e) => { const box = $('#investigation'); if (box) box.innerHTML = `<h2>What to do</h2><p class="inv-say bad">The system could not investigate this finding: ${esc(e.message)}</p>`; });
+    }
     $$('[data-a]').forEach((b) => b.addEventListener('click', () => act(b, async () => {
       const a = b.dataset.a;
       if (a === 'clear') { $('#noteText').value = ''; return; }

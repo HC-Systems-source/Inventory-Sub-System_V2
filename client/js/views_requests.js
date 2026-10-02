@@ -188,6 +188,14 @@
       if (f.item_id) st.lines = [{ ...blankLine(mod), item_id: f.item_id, sku: f.sku, item_name: '' }];
       if (f.reference_no) st.header.reference_no = f.reference_no;
       st.header.notes = `Correction for finding #${String(f.ROWID).slice(-6)} (${nice(f.finding_type)})`;
+      // Warehouse, quantity and bin worked out by the system investigation (finding page).
+      let pre = null;
+      try { pre = JSON.parse(sessionStorage.getItem('is.prefill') || 'null'); sessionStorage.removeItem('is.prefill'); } catch (e) { pre = null; }
+      if (pre && String(pre.finding) === String(f.ROWID) && pre.mod === mod) {
+        Object.assign(st.header, pre.header || {});
+        if (Array.isArray(pre.lines) && pre.lines.length) st.lines = pre.lines.map((l) => ({ ...blankLine(mod), ...l }));
+        st.dirty = true;
+      }
     }
     if (seed) {
       st.header = { ...seed.header };

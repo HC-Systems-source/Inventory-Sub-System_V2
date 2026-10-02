@@ -339,6 +339,22 @@ async function expectOk(res, label) {
   r = await expectOk(await call('POST', `/api/findings/${phantom.ROWID}/resolve`, { notes: 'Counted, fixed' }), 'resolve');
   assert.strictEqual(r.finding.status, 'RESOLVED');
 
+  // System investigation: the subsystem works out the action itself
+  r = await expectOk(await call('GET', `/api/findings/${poF.ROWID}/investigation`), 'investigate PO');
+  assert.ok(r.facts.length && r.conclusion, 'PO investigation has facts and a conclusion');
+  await expectOk(await call('POST', '/api/system/ingest/findings', { run_id: 'RUN1', findings: [
+    { finding_type: 'UNEXPLAINED_DISCREPANCY', module: 'IA', sku: 'SOFA-BLU', item_id: 'I2', warehouse_id: 'W1', blocks_sku: false, dedup_key: 'UNEXPLAINED|SOFA-BLU|W1', evidence: JSON.stringify({ message: 'Count differs', counted: 2 }) },
+  ] }, SYS), 'ingest counted finding');
+  const counted = tables.findings.find((x) => x.dedup_key === 'UNEXPLAINED|SOFA-BLU|W1');
+  r = await expectOk(await call('GET', `/api/findings/${counted.ROWID}/investigation`), 'investigate count');
+  assert.strictEqual(r.action.kind, 'CORRECTIVE_IA', r.conclusion);
+  assert.strictEqual(r.action.prefill.lines[0].qty, 2, 'count 2, Zoho 0: correct by +2');
+  assert.strictEqual(r.action.prefill.header.warehouse_id, 'W1');
+  zoho.items.I2.locations[0].location_stock_on_hand = 2; // Zoho now matches the count
+  r = await expectOk(await call('GET', `/api/findings/${counted.ROWID}/investigation`), 'investigate matched');
+  assert.strictEqual(r.action.kind, 'RESOLVE', r.conclusion);
+  zoho.items.I2.locations[0].location_stock_on_hand = 0;
+
   // Next run: phantom not detected -> RESOLVED_VERIFIED; PO still detected -> stays
   await expectOk(await call('POST', '/api/system/ingest/runs/start', { run_id: 'RUN2' }, SYS), 'run2');
   await expectOk(await call('POST', '/api/system/ingest/findings', { run_id: 'RUN2', findings: [{ finding_type: 'PO_RECEIVED_NO_BILL', module: 'PO', reference_type: 'PO', reference_id: 'PO1' }] }, SYS), 'run2 ingest');

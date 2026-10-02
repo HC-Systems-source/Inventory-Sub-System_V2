@@ -1,0 +1,196 @@
+'use strict';
+// System investigation of a finding: instead of telling the resolver to
+// "investigate", the subsystem reads Zoho and its own requests, lists what it
+// found in plain words, and recommends one action (with the corrective request
+// pre-filled where there is one). It only reads — nothing is written here.
+const { q } = require('../lib/db');
+const time = require('../lib/time');
+const { OPEN_FINDING } = require('../guardrails/common');
+const { notFound } = require('../lib/errors');
+
+const WAITING = ['PENDING_APPROVAL', 'APPROVED', 'PUSH_FAILED'];
+const num = (v) => { const n = Number(v); return isNaN(n) ? 0 : n; };
+const units = (n) => `${n} ${Math.abs(n) === 1 ? 'unit' : 'units'}`;
+const signed = (n) => (n > 0 ? `+${n}` : String(n));
+// SKUs typed into Zoho sometimes carry a stray tab or double space.
+const clean = (v) => String(v === undefined || v === null ? '' : v).replace(/s+/g, ' ').trim();
+
+function parseEvidence(raw) {
+  try { const v = JSON.parse(raw); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; }
+}
+
+// Requests of this subsystem that touch the item: [{ type, request, qty, line }].
+async function requestsForItem(ctx, itemId) {
+  const out = [];
+  for (const [type, table, linesTable] of [['IA', 'ia_requests', 'ia_lines'], ['TO', 'to_requests', 'to_lines']]) {
+    const lines = await ctx.db.queryAll(linesTable, `item_id = ${q(itemId)}`);
+    const seen = new Map();
+    for (const l of lines) {
+      if (!seen.has(String(l.request_id))) seen.set(String(l.request_id), await ctx.db.get(table, l.request_id));
+      const request = seen.get(String(l.request_id));
+      if (request) out.push({ type, request, qty: num(l.qty), line: l });
+    }
+  }
+  return out;
+}
+
+// ---- Findings about an item in a warehouse (IA / TO inboxes) ----
+async function investigateItem(ctx, f, facts) {
+  const item = await ctx.zoho.getItem(f.item_id);
+  const zf = ctx.zoho.f;
+  const whs = (await ctx.db.queryAll('warehouses')).filter((w) => String(w.active) === 'true' || w.active === true);
+  const whName = (id) => (whs.find((w) => String(w.zoho_warehouse_id) === String(id)) || {}).name || id;
+  const stockAt = (id) => {
+    const row = (item[zf.itemStockArray] || []).find((w) => String(w[zf.id]) === String(id));
+    return row ? num(row[zf.stockOnHand]) : 0;
+  };
+  const sku = clean(item.sku || f.sku);
+  const line = (qty, extra) => ({ item_id: String(f.item_id), sku, item_name: item.name, qty, ...(extra || {}) });
+  const here = String(f.warehouse_id || '');
+  const stock = here ? stockAt(here) : num(item.stock_on_hand);
+
+  facts.push({ label: `Stock on Hand in Zoho${here ? `, ${whName(here)}` : ''}`, value: units(stock), tone: stock < 0 ? 'bad' : '' });
+  const others = whs.filter((w) => String(w.zoho_warehouse_id) !== here).map((w) => ({ id: String(w.zoho_warehouse_id), name: w.name, stock: stockAt(w.zoho_warehouse_id) }));
+  if (here && others.length) facts.push({ label: 'Other warehouses', value: others.map((o) => `${o.name}: ${o.stock}`).join(', ') });
+
+  let bins = [];
+  if (here) {
+    try { bins = (await ctx.zoho.listBins(here, f.item_id)).filter((b) => b.qty !== 0); } catch (e) { bins = []; }
+    if (bins.length) facts.push({ label: 'Bins holding it', value: bins.map((b) => `${b.name}: ${b.qty}`).join(', ') });
+  }
+
+  const touching = await requestsForItem(ctx, f.item_id);
+  const inTransitIn = touching.filter((t) => t.type === 'TO' && t.request.status === 'PUSHED' && String(t.request.dest_wh) === here);
+  const inTransitOut = touching.filter((t) => t.type === 'TO' && t.request.status === 'PUSHED' && String(t.request.source_wh) === here);
+  const waitingIa = touching.filter((t) => t.type === 'IA' && WAITING.includes(t.request.status) && String(t.request.warehouse_id) === here);
+  const waitingTo = touching.filter((t) => t.type === 'TO' && WAITING.includes(t.request.status) && [String(t.request.source_wh), String(t.request.dest_wh)].includes(here));
+  const recentIa = touching.filter((t) => t.type === 'IA' && ['PUSHED', 'VERIFIED'].includes(t.request.status) && String(t.request.warehouse_id) === here
+    && (time.ageDays(t.request.pushed_at || t.request.submitted_at) || 99) <= 7);
+  const list = (rows) => rows.map((t) => `${t.request.request_no} (${t.type === 'IA' ? signed(t.qty) : t.qty})`).join(', ');
+  facts.push({ label: 'On the way in (in transit)', value: inTransitIn.length ? list(inTransitIn) : 'None' });
+  if (inTransitOut.length) facts.push({ label: 'On the way out (in transit)', value: list(inTransitOut) });
+  facts.push({ label: 'Requests still waiting', value: [...waitingIa, ...waitingTo].length ? [...waitingIa, ...waitingTo].map((t) => `${t.request.request_no} ${t.request.status.replace(/_/g, ' ').toLowerCase()} (${t.type === 'IA' ? signed(t.qty) : t.qty})`).join(', ') : 'None' });
+  facts.push({ label: 'Adjustments in the last 7 days', value: recentIa.length ? list(recentIa) : 'None' });
+
+  const open = (t) => ({ kind: 'OPEN_REQUEST', label: `Open ${t.request.request_no}`, link: `#/${t.type.toLowerCase()}/${t.request.ROWID}` });
+  const ev = parseEvidence(f.evidence);
+  const counted = [ev.counted, ev.physical_count, ev.expected].map((v) => (v === undefined || v === null || v === '' ? NaN : Number(v))).find((v) => !isNaN(v));
+
+  // 1. A physical count is known: explain the gap, or correct it.
+  if (counted !== undefined) {
+    const gap = counted - stock;
+    facts.unshift({ label: 'Counted on the floor', value: units(counted) }, { label: 'Difference (count − Zoho)', value: signed(gap), tone: gap ? 'warn' : 'ok' });
+    if (gap === 0) return { conclusion: 'Zoho now matches the count. Nothing needs correcting.', action: { kind: 'RESOLVE', label: 'Resolve the finding', note: `Zoho Stock on Hand (${stock}) matches the count (${counted}).` } };
+    const inQty = inTransitIn.reduce((a, t) => a + t.qty, 0);
+    if (gap > 0 && inTransitIn.length && inQty === gap) {
+      const t = inTransitIn[0];
+      return { conclusion: `The ${units(gap)} counted but missing in Zoho ${gap === 1 ? 'is' : 'are'} already in transit to this warehouse on ${list(inTransitIn)}. The stock arrived but receipt was never confirmed.`, action: { ...open(t), kind: 'CONFIRM_RECEIPT', label: `Confirm receipt of ${t.request.request_no}` } };
+    }
+    const match = waitingIa.find((t) => t.qty === gap);
+    if (match) return { conclusion: `${match.request.request_no} already asks for exactly this correction (${signed(gap)}) and is ${match.request.status.replace(/_/g, ' ').toLowerCase()}. A second correction would double it.`, action: { ...open(match), label: `Open ${match.request.request_no} to finish it` } };
+    const from = gap < 0 && bins.length ? bins.slice().sort((a, b) => b.qty - a.qty)[0] : null;
+    return {
+      conclusion: `Nothing in transit or waiting explains the difference. Zoho should be corrected by ${signed(gap)} in ${whName(here)}${from ? `, taken from ${from.name}` : ''}.${recentIa.length ? ` Note the recent adjustments (${list(recentIa)}): check they were not the cause before submitting.` : ''}`,
+      action: { kind: 'CORRECTIVE_IA', label: `Start corrective adjustment (${signed(gap)})`, prefill: { mod: 'ia', header: { warehouse_id: here }, lines: [line(gap, from ? { bin_id: from.id, bin_qty: Math.abs(gap) } : {})] } },
+    };
+  }
+
+  // 2. Negative stock: bring it back to zero from where the stock really is.
+  if (stock < 0) {
+    const need = -stock;
+    const donor = others.filter((o) => o.stock >= need).sort((a, b) => b.stock - a.stock)[0];
+    if (donor) {
+      return {
+        conclusion: `${whName(here)} is ${units(need)} below zero while ${donor.name} holds ${donor.stock}. The stock was most likely issued from the wrong warehouse: move ${units(need)} from ${donor.name}.`,
+        action: { kind: 'CORRECTIVE_TO', label: `Start corrective transfer (${need} from ${donor.name})`, prefill: { mod: 'to', header: { source_wh: donor.id, dest_wh: here }, lines: [line(need)] } },
+      };
+    }
+    return {
+      conclusion: `${whName(here)} is ${units(need)} below zero and no other warehouse holds enough to cover it. After a count confirms it, add ${units(need)} back.`,
+      action: { kind: 'CORRECTIVE_IA', label: `Start corrective adjustment (+${need})`, prefill: { mod: 'ia', header: { warehouse_id: here }, lines: [line(need)] } },
+    };
+  }
+
+  // 3. Something is still moving: finish that first.
+  if (inTransitIn.length) return { conclusion: `Stock for this item is in transit to ${whName(here)} and not yet received. Confirm the receipt before deciding on any correction.`, action: { ...open(inTransitIn[0]), kind: 'CONFIRM_RECEIPT', label: `Confirm receipt of ${inTransitIn[0].request.request_no}` } };
+  const waiting = [...waitingIa, ...waitingTo];
+  if (waiting.length) return { conclusion: `${waiting[0].request.request_no} for this item is still ${waiting[0].request.status.replace(/_/g, ' ').toLowerCase()}. Finish it before starting another correction.`, action: open(waiting[0]) };
+
+  // 4. No number to work from.
+  return {
+    conclusion: 'The system found nothing in transit, waiting or recently adjusted that explains this finding, and the finding carries no counted quantity to compare with Zoho. Count the item, then start a corrective adjustment for the difference.',
+    action: { kind: 'CORRECTIVE_IA', label: 'Start corrective adjustment', prefill: { mod: 'ia', header: { warehouse_id: here }, lines: [line('')] } },
+  };
+}
+
+// ---- Purchase Order findings ----
+async function investigatePo(ctx, f, facts) {
+  const po = await ctx.zoho.getPurchaseOrder(f.reference_id);
+  const receives = po.purchasereceives || [];
+  const bills = po.bills || [];
+  const age = Math.floor(time.ageDays(po.date) || 0);
+  facts.push({ label: 'Purchase order', value: `${po.purchaseorder_number} · ${po.vendor_name || ''} · dated ${po.date} (${age} days ago)` });
+  facts.push({ label: 'Status in Zoho', value: String(po.status || '').replace(/_/g, ' ') });
+  facts.push({ label: 'Ordered / received', value: (po.line_items || []).map((l) => `${clean(l.sku || l.name)}: ${num(l.quantity_received)} of ${num(l.quantity)}`).join(', ') });
+  facts.push({ label: 'Receives', value: receives.length ? receives.map((r) => `${r.receive_number} on ${r.date}`).join(', ') : 'None' });
+  facts.push({ label: 'Bills', value: bills.length ? bills.map((b) => `${b.bill_number} (${b.status})`).join(', ') : 'None', tone: bills.length ? '' : 'warn' });
+
+  if (f.finding_type === 'PO_RECEIVED_NO_BILL') {
+    const draft = bills.find((b) => String(b.status).toLowerCase() === 'draft');
+    if (draft) return { conclusion: `Draft bill ${draft.bill_number} exists in Zoho but is not finalized. Accounting should review and approve it in Zoho. Balance Audit stops reporting this purchase order now that it has a bill, so the finding closes on its next run.`, action: { kind: 'FOLLOW_UP', label: 'Record a follow-up', note: `Draft bill ${draft.bill_number} is waiting to be finalized in Zoho.` } };
+    if (bills.length) return { conclusion: `${po.purchaseorder_number} is now billed (${bills.map((b) => b.bill_number).join(', ')}). Nothing is left to do.`, action: { kind: 'RESOLVE', label: 'Resolve the finding', note: `Billed in Zoho: ${bills.map((b) => b.bill_number).join(', ')}.` } };
+    const received = (po.line_items || []).reduce((a, l) => a + num(l.quantity_received), 0);
+    return { conclusion: `${units(received)} received and not billed. Create the draft bill for what was received; accounting finalizes it in Zoho.`, action: { kind: 'DRAFT_BILL', label: 'Create Draft Bill' } };
+  }
+  // PO_NOT_RECEIVED / PREORDER_OVERDUE
+  if (receives.length) return { conclusion: `${po.purchaseorder_number} has now been received (${receives.map((r) => r.receive_number).join(', ')}). Nothing is left to do.`, action: { kind: 'RESOLVE', label: 'Resolve the finding', note: `Received in Zoho: ${receives.map((r) => r.receive_number).join(', ')}.` } };
+  if (['cancelled', 'void'].includes(String(po.status).toLowerCase())) return { conclusion: `${po.purchaseorder_number} was cancelled in Zoho. Nothing is left to do.`, action: { kind: 'RESOLVE', label: 'Resolve the finding', note: 'Purchase order cancelled in Zoho.' } };
+  return { conclusion: `Nothing has been received on ${po.purchaseorder_number} after ${age} days. No correction can be made in the system until the goods arrive: ask ${po.vendor_name || 'the vendor'} for a delivery date and record the answer here.`, action: { kind: 'FOLLOW_UP', label: 'Record a follow-up', note: `Asked ${po.vendor_name || 'the vendor'} for a delivery date for ${po.purchaseorder_number}: ` } };
+}
+
+// ---- Sales Return findings ----
+async function investigateSr(ctx, f, facts) {
+  const sr = await ctx.zoho.getSalesReturn(f.reference_id);
+  const cns = sr.creditnotes || [];
+  facts.push({ label: 'Sales return', value: `${sr.salesreturn_number} · ${sr.customer_name || ''} · dated ${sr.date}` });
+  facts.push({ label: 'Received', value: (sr.salesreturnreceives || []).length ? sr.salesreturnreceives.map((r) => `${r.receive_number} on ${r.date}`).join(', ') : 'Not received yet' });
+  facts.push({ label: 'Returned', value: (sr.line_items || []).map((l) => `${clean(l.sku || l.name)}: ${num(l.quantity)}`).join(', ') });
+  facts.push({ label: 'Credit notes', value: cns.length ? cns.map((c) => `${c.creditnote_number} (${c.status})`).join(', ') : 'None', tone: cns.length ? '' : 'warn' });
+
+  const draft = cns.find((c) => String(c.status).toLowerCase() === 'draft');
+  if (draft) return { conclusion: `Draft credit note ${draft.creditnote_number} exists in Zoho but is not finalized. Accounting should review and approve it in Zoho. Balance Audit stops reporting this return now that it has a credit note, so the finding closes on its next run.`, action: { kind: 'FOLLOW_UP', label: 'Record a follow-up', note: `Draft credit note ${draft.creditnote_number} is waiting to be finalized in Zoho.` } };
+  if (cns.length && f.finding_type === 'SR_NO_CREDIT_NOTE') return { conclusion: `${sr.salesreturn_number} now has a credit note (${cns.map((c) => c.creditnote_number).join(', ')}). Nothing is left to do.`, action: { kind: 'RESOLVE', label: 'Resolve the finding', note: `Credited in Zoho: ${cns.map((c) => c.creditnote_number).join(', ')}.` } };
+  if (f.finding_type === 'CN_QTY_MISMATCH') return { conclusion: 'The credit note quantity differs from the returned quantity. This has to be corrected on the credit note in Zoho by accounting; the system cannot edit a finalized credit note.', action: { kind: 'FOLLOW_UP', label: 'Record a follow-up', note: 'Asked accounting to correct the credit note quantity in Zoho.' } };
+
+  // Zoho only allows a credit note when the sales order of the return has an invoice.
+  let invoiced = true;
+  let soNumber = sr.salesorder_number || '';
+  try {
+    await ctx.zoho.creditNoteFromSalesReturn(sr.salesreturn_id);
+  } catch (e) {
+    if (/invoice/i.test(e.message)) invoiced = false; else throw e;
+  }
+  facts.push({ label: `Invoice on ${soNumber || 'the sales order'}`, value: invoiced ? 'Yes' : 'None', tone: invoiced ? '' : 'bad' });
+  if (!invoiced) return { conclusion: `Zoho cannot create a credit note yet: sales order ${soNumber} has no invoice. Ask accounting to create the invoice in Zoho first, then come back and create the draft credit note.`, action: { kind: 'FOLLOW_UP', label: 'Record a follow-up', note: `Asked accounting to invoice ${soNumber} so the credit note for ${sr.salesreturn_number} can be created.` } };
+  return { conclusion: 'The return was received and has an invoice but no credit note. Create the draft credit note for the returned quantity; accounting finalizes it in Zoho.', action: { kind: 'DRAFT_CREDIT_NOTE', label: 'Create Draft Credit Note' } };
+}
+
+async function investigate(ctx, findingId) {
+  const f = await ctx.db.get('findings', findingId);
+  if (!f) throw notFound('Finding not found.');
+  const facts = [];
+  const out = { checked_at: time.now(), facts, conclusion: '', action: null };
+  if (!OPEN_FINDING.includes(f.status)) return { ...out, conclusion: `This finding is ${f.status.replace(/_/g, ' ').toLowerCase()}. Nothing is left to do.` };
+  try {
+    let r;
+    if (f.reference_type === 'PO' && f.reference_id) r = await investigatePo(ctx, f, facts);
+    else if (f.reference_type === 'SR' && f.reference_id) r = await investigateSr(ctx, f, facts);
+    else if (f.item_id) r = await investigateItem(ctx, f, facts);
+    else r = { conclusion: 'This finding names no item and no purchase order or sales return the system can look up. Review the details below.', action: null };
+    return { ...out, ...r };
+  } catch (e) {
+    return { ...out, conclusion: `The system could not finish the investigation: ${e.message}`, failed: true };
+  }
+}
+
+module.exports = { investigate };

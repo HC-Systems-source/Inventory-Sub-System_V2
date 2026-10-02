@@ -24,7 +24,7 @@
       <td class="nowrap">${f.sku ? `<b>${esc(f.sku)}</b>` : '<span class="muted">—</span>'}</td>
       <td class="nowrap">${f.reference_no || f.reference_id ? `${esc(f.reference_type)} ${esc(f.reference_no || f.reference_id)}` : '<span class="muted">—</span>'}</td>
       <td class="nowrap">${esc(whName(f.warehouse_id) || (f.warehouse_id ? '' : 'org-wide'))}</td>
-      <td>${pill(f.status)}</td><td>${esc(f.suggested_action)}</td><td>${esc(f.assigned_to || '—')}</td><td class="nowrap" title="${dt(f.first_seen)}">${dt(f.first_seen).slice(0, 10)}</td></tr>`);
+      <td>${pill(f.status)}</td><td>${esc(/^investigate$/i.test(f.suggested_action || '') ? 'Open to see what the system recommends' : f.suggested_action)}</td><td>${esc(f.assigned_to || '—')}</td><td class="nowrap" title="${dt(f.first_seen)}">${dt(f.first_seen).slice(0, 10)}</td></tr>`);
     setView(`${head}
       ${table(['#', 'Finding', 'SKU', 'Document', 'Warehouse', 'Status', 'Suggested action', 'Assigned', 'First seen'], body, status === 'open' ? 'No open findings — nothing to fix here.' : 'No findings.', 'Search by SKU, document, type, warehouse…')}`);
     goRows();
@@ -66,12 +66,12 @@
       .map(([m, r]) => `<tr class="clickable" data-go="#/${m}/${r.ROWID}"><td><b>${esc(r.request_no)}</b></td><td>${pill(r.status)}</td><td>${esc(r.submitter_name)}</td></tr>`);
 
     setView(`${pageHead(`Finding ${shortId(f.ROWID)} ${pill(f.status)} ${locked(f) ? '<span class="pill LOCK">SKU LOCKED</span>' : ''}`, { back: [`#/findings/${f.module}/open`, TITLES[f.module] || 'Findings'], actions: btns.join('') })}
+      ${open ? '<div class="card inv" id="investigation"><h2>What to do</h2><p class="muted">The system is checking Zoho and the requests for this item…</p></div>' : ''}
       <div class="card"><dl class="kv">
         <dt>Type</dt><dd><b>${esc(nice(f.finding_type))}</b> · ${esc(f.module)} inbox</dd>
         <dt>SKU</dt><dd>${esc(f.sku || '—')}</dd>
         <dt>Warehouse</dt><dd>${esc(whName(f.warehouse_id) || 'org-wide')}</dd>
         <dt>Document</dt><dd>${esc(f.reference_type)} ${esc(f.reference_no || f.reference_id || '—')}</dd>
-        <dt>Suggested action</dt><dd>${esc(f.suggested_action || '—')}</dd>
         <dt>Assigned to</dt><dd>${esc(f.assigned_to || '—')}</dd>
         <dt>Zoho draft</dt><dd>${esc(f.zoho_draft_id || '—')}</dd>
         <dt>First seen</dt><dd>${dt(f.first_seen)}</dd>
@@ -84,6 +84,39 @@
       <h2>History</h2>${table(['Time', 'Who', 'Action', 'Notes'], actions, 'No actions yet.')}`);
 
     goRows();
+    // The system investigates by itself (reads Zoho and its own requests) and says what to do.
+    if (open) {
+      API.get(`/findings/${id}/investigation`).then((inv) => {
+        const box = $('#investigation');
+        if (!box || !location.hash.endsWith(String(id))) return;
+        const a = inv.action;
+        const can = resolver && a && !inv.failed;
+        box.innerHTML = `<div class="inv-head"><h2>What to do</h2><span class="muted">Checked by the system at ${dt(inv.checked_at)}</span></div>
+          <p class="inv-say ${inv.failed ? 'bad' : ''}">${esc(inv.conclusion)}</p>
+          ${can ? `<div class="actions"><button class="btn" id="invDo" type="button">${esc(a.label)}</button></div>` : ''}
+          ${inv.facts.length ? `<details open><summary>What the system looked at</summary><dl class="tech inv-facts">${inv.facts.map((x) => `<dt>${esc(x.label)}</dt><dd class="${esc(x.tone || '')}">${esc(x.value)}</dd>`).join('')}</dl></details>` : ''}`;
+        const go = $('#invDo');
+        if (!go) return;
+        go.addEventListener('click', () => {
+          if (a.kind === 'CORRECTIVE_IA' || a.kind === 'CORRECTIVE_TO') {
+            // The corrective form opens with what the system worked out already filled in.
+            try { sessionStorage.setItem('is.prefill', JSON.stringify({ finding: String(f.ROWID), ...a.prefill })); } catch (e) { /* storage off: the form opens without the numbers */ }
+            location.hash = `#/${a.prefill.mod}/new/f/${f.ROWID}`;
+          } else if (a.kind === 'DRAFT_BILL') { $('[data-a="draft-bill"]').click();
+          } else if (a.kind === 'DRAFT_CREDIT_NOTE') { $('[data-a="draft-credit-note"]').click();
+          } else if (a.link) { location.hash = a.link;
+          } else if (a.kind === 'RESOLVE') {
+            $('[data-a="resolve"]').click();
+            setTimeout(() => { const t = $('.m-input'); if (t && a.note) t.value = a.note; }, 50);
+          } else if (a.kind === 'FOLLOW_UP') {
+            const t = $('#noteText');
+            t.value = a.note || '';
+            t.scrollIntoView({ block: 'center' });
+            t.focus();
+          }
+        });
+      }).catch((e) => { const box = $('#investigation'); if (box) box.innerHTML = `<h2>What to do</h2><p class="inv-say bad">The system could not investigate this finding: ${esc(e.message)}</p>`; });
+    }
     $$('[data-a]').forEach((b) => b.addEventListener('click', () => act(b, async () => {
       const a = b.dataset.a;
       if (a === 'clear') { $('#noteText').value = ''; return; }

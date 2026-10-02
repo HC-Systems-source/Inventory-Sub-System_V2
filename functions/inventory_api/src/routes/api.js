@@ -3,6 +3,7 @@
 const express = require('express');
 const { wrap, forbidden, badRequest } = require('../lib/errors');
 const { q, bool, newestFirst } = require('../lib/db');
+const { investigate } = require('../services/investigation');
 const { OPEN_FINDING } = require('../guardrails/common');
 const ia = require('../services/ia_service');
 const to = require('../services/to_service');
@@ -110,6 +111,8 @@ r.get('/to/open', wrap(async (req, res) => res.json({ rows: await floatingTransf
 r.get('/findings', wrap(async (req, res) => res.json({ rows: await findings.list(req.ctx, { module: req.query.module, status: req.query.status }) })));
 r.get('/findings/locks', wrap(async (req, res) => res.json({ rows: await findings.locks(req.ctx) })));
 r.get('/findings/:id', wrap(async (req, res) => res.json(await findings.detail(req.ctx, req.params.id))));
+// What the system itself found out about a finding, and the action it recommends (read-only).
+r.get('/findings/:id/investigation', wrap(async (req, res) => res.json(await investigate(req.ctx, req.params.id))));
 r.post('/findings/:id/pickup', wrap(async (req, res) => res.json(await findings.pickUp(req.ctx, req.params.id))));
 r.post('/findings/:id/note', wrap(async (req, res) => res.json(await findings.note(req.ctx, req.params.id, (req.body || {}).notes))));
 r.post('/findings/:id/followup', wrap(async (req, res) => res.json(await findings.note(req.ctx, req.params.id, (req.body || {}).notes, 'FOLLOW_UP'))));
