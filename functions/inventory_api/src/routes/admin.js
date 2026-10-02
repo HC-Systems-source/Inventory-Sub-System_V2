@@ -2,7 +2,7 @@
 // Admin: users & roles, warehouses, reason codes, settings, health checks.
 const express = require('express');
 const { wrap, forbidden, badRequest, notFound } = require('../lib/errors');
-const { q, bool } = require('../lib/db');
+const { q, bool, newestFirst } = require('../lib/db');
 const { ROLES, parseRoles } = require('../lib/context');
 const { DEFAULTS, loadSettings } = require('../lib/settings');
 const { checkSchema, errorText } = require('../schema');
@@ -143,7 +143,7 @@ r.get('/zoho-test', wrap(async (req, res) => {
   res.json(out);
 }));
 
-r.get('/runs', wrap(async (req, res) => res.json({ rows: await req.ctx.db.query('SELECT * FROM balance_audit_runs ORDER BY ROWID DESC') })));
+r.get('/runs', wrap(async (req, res) => res.json({ rows: newestFirst(await req.ctx.db.queryAll('balance_audit_runs', '', 3), 'started_at') })));
 // Sends one email to the logged-in Admin and reports Catalyst's answer, so a
 // missing or unverified sender (guide Step 8) shows up here and not in silence.
 r.post('/email-test', wrap(async (req, res) => {
@@ -163,7 +163,15 @@ r.post('/email-test', wrap(async (req, res) => {
 }));
 
 // CLAIM rows are the push lock (services/requests.js), not writes to Zoho.
-r.get('/push-log', wrap(async (req, res) => res.json({ rows: (await req.ctx.db.query('SELECT * FROM zoho_push_log ORDER BY ROWID DESC')).filter((p) => p.operation !== 'CLAIM') })));
+r.get('/push-log', wrap(async (req, res) => {
+  const rows = newestFirst((await req.ctx.db.queryAll('zoho_push_log', '', 5)).filter((p) => p.operation !== 'CLAIM'), 'logged_at').slice(0, 50);
+  // Show the request number people know, not the row ID.
+  const numbers = new Map();
+  for (const [type, table] of [['IA', 'ia_requests'], ['TO', 'to_requests']]) {
+    for (const x of await req.ctx.db.queryAll(table, '', 10)) numbers.set(`${type}|${x.ROWID}`, x.request_no);
+  }
+  res.json({ rows: rows.map((p) => ({ ...p, request_no: numbers.get(`${p.request_type}|${p.request_id}`) || '' })) });
+}));
 
 // ---- Sample data (rows marked SAMPLE; safe to remove at any time) ----
 r.post('/samples/seed', wrap(async (req, res) => res.json({ added: await samples.seed(req.ctx, req.ctx.user) })));

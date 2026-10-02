@@ -1,6 +1,6 @@
 /* Inventory Adjustment (IA) and Transfer Order (TO) screens. */
 (function () {
-  const { S, esc, $, $$, pill, dt, nice, shortId, evidence, has, setView, toast, modal, closeModal, ask, pageHead, req, act, whName, warehouseOptions, reasonOptions, reason, checkBox, table, attachItemPicker } = UI;
+  const { S, esc, $, $$, pill, dt, nice, shortId, facts, has, setView, toast, modal, closeModal, ask, pageHead, req, act, whName, warehouseOptions, reasonOptions, reason, checkBox, table, attachItemPicker } = UI;
 
   const NAMES = { ia: 'Inventory Adjustment', to: 'Transfer Order' };
 
@@ -31,7 +31,8 @@
     setView(`${head}<p class="muted">Loading…</p>`);
     const { all, rows: overdue } = await API.get('/to/open');
     const overdueIds = new Set(overdue.map((r) => String(r.ROWID)));
-    const body = all.map((r) => {
+    const since = (r) => String(r.pushed_at || r.submitted_at || r.created_at || '');
+    const body = all.slice().sort((a, b) => since(a).localeCompare(since(b))).map((r) => {
       const o = overdue.find((x) => String(x.ROWID) === String(r.ROWID));
       return `<tr class="clickable" data-go="#/to/${r.ROWID}"><td><b>${esc(r.request_no)}</b></td><td>${pill(r.status)}</td>
       <td>${esc(whName(r.source_wh))} → ${esc(whName(r.dest_wh))}</td><td>${esc(r.submitter_name)}</td>
@@ -395,6 +396,93 @@
   }
 
   // ---------- Detail ----------
+  // Oldest first, by the logged time. Row IDs only break ties: Catalyst does not
+  // hand them out in time order, and at 18 digits they are too long for Number().
+  const byRow = (a, b) => String(a.logged_at || '').localeCompare(String(b.logged_at || ''))
+    || (String(a.ROWID).length - String(b.ROWID).length) || String(a.ROWID).localeCompare(String(b.ROWID));
+  const parsed = (raw) => {
+    let v = raw;
+    if (typeof raw === 'string') { try { v = JSON.parse(raw); } catch (e) { v = raw; } }
+    return v && typeof v === 'object' ? v : { message: v ? String(v) : '' };
+  };
+  const tone = (outcome) => (['PASS', 'OK'].includes(outcome) ? 'ok' : ['BLOCK', 'REJECTED', 'FAILED', 'MISMATCH'].includes(outcome) ? 'bad' : 'warn');
+
+  // Checks: one line per rule (its latest result). Anything that needs attention
+  // is shown; passed checks and the full audit log are one click away.
+  function checksSection(rows) {
+    if (!rows.length) return table([], [], 'Not checked yet.');
+    const sorted = rows.slice().sort(byRow);
+    const latest = new Map();
+    sorted.forEach((a) => latest.set(a.rule_id, a));
+    const text = (a) => {
+      const ev = parsed(a.evidence);
+      if (a.rule_id === 'APPROVAL') return a.outcome === 'PASS' ? `Approved by ${ev.approver || 'an Approver'}` : `Rejected${ev.reason ? `: ${ev.reason}` : ''}`;
+      return ev.message || nice(a.outcome);
+    };
+    const line = (a) => `<li class="${tone(a.outcome)}"><span class="step-text">${esc(text(a))}</span><span class="step-tag">${esc(a.rule_id)}</span></li>`;
+    const all = [...latest.values()];
+    const open = all.filter((a) => a.outcome !== 'PASS');
+    const passed = all.filter((a) => a.outcome === 'PASS');
+    const head = open.length
+      ? `${open.length} ${open.length === 1 ? 'check needs' : 'checks need'} attention, ${passed.length} passed`
+      : `All ${passed.length} checks passed`;
+    // Full log: one block per run of the checks (Submit, Pre push, Approval),
+    // each check on one line with the facts it recorded underneath.
+    const runs = [];
+    sorted.forEach((a) => {
+      const key = `${a.phase}|${a.logged_at}`;
+      if (!runs.length || runs[runs.length - 1].key !== key) runs.push({ key, phase: a.phase, at: a.logged_at, rows: [] });
+      runs[runs.length - 1].rows.push(a);
+    });
+    const logLine = (a) => {
+      const { message, ...rest } = parsed(a.evidence);
+      const list = facts(rest);
+      return `<li class="${tone(a.outcome)}"><span class="step-text">${esc(text(a))}${a.outcome === 'PASS' ? '' : ` ${pill(a.outcome)}`}${list ? `<div class="step-facts">${list}</div>` : ''}</span><span class="step-tag">${esc(a.rule_id)}</span></li>`;
+    };
+    const log = runs.map((g) => `<div class="log-run"><div class="log-head"><b>${esc(nice(g.phase))}</b><span>${dt(g.at)}</span><span>${g.rows.length} ${g.rows.length === 1 ? 'check' : 'checks'}</span></div><ul class="steps">${g.rows.map(logLine).join('')}</ul></div>`).join('');
+    return `<div class="card steps-card">
+      <p class="steps-head ${open.length ? 'warn' : 'ok'}"><b>${head}</b><span class="muted">Last checked ${dt(sorted[sorted.length - 1].logged_at)}</span></p>
+      ${open.length ? `<ul class="steps">${open.map(line).join('')}</ul>` : ''}
+      ${passed.length ? `<details><summary>Show the ${passed.length} ${passed.length === 1 ? 'check' : 'checks'} that passed</summary><ul class="steps">${passed.map(line).join('')}</ul></details>` : ''}
+      <details><summary>Full audit log (${sorted.length} entries)</summary>${log}</details>
+    </div>`;
+  }
+
+  function techPanel(title, raw, emptyText) {
+    const body = facts(parsed(raw));
+    return `<div class="tech-panel"><div class="ev-label">${esc(title)}</div>${body || `<span class="muted">${esc(emptyText)}</span>`}</div>`;
+  }
+
+  // Zoho: what happened, in order, one sentence per step. What was sent and
+  // what Zoho answered sit behind "Technical details".
+  function zohoSection(rows) {
+    if (!rows.length) return table([], [], 'Nothing written to Zoho yet.');
+    const story = (p) => {
+      const res = parsed(p.response);
+      const ok = p.status === 'OK';
+      const refused = String(res.message || '').replace(/^Zoho \w+ \S+ failed: /, '');
+      if (/^CREATE_/.test(p.operation) && !ok) return ['Zoho refused the write, nothing was created', refused || (res.error ? String(res.error) : '')];
+      switch (p.operation) {
+        case 'CREATE_ADJUSTMENT': return ['Adjustment created in Zoho', `Zoho status: ${res.status || '—'}${res.adjustment_account_name ? ` · Account: ${res.adjustment_account_name}` : ''}`];
+        case 'CREATE_TRANSFER': return ['Transfer order created in Zoho', `Zoho status: ${String(res.status || '—').replace(/_/g, ' ')}`];
+        case 'ADOPT_EXISTING': return ['Already in Zoho, so nothing was written twice', 'The existing Zoho record was linked to this request.'];
+        case 'MARK_TRANSFERRED': return ok ? ['Receipt confirmed, marked as transferred in Zoho', ''] : ['Zoho refused the receipt', refused];
+        case 'VERIFY':
+          if (ok) return ['Read back from Zoho: it matches this request', ''];
+          return [p.status === 'MISMATCH' ? 'Read back from Zoho: it does NOT match this request' : 'Could not read the record back from Zoho', (res.mismatches || []).join(' ') || refused];
+        case 'ERROR': return ['Zoho refused the write, nothing was created', refused];
+        default: return [nice(p.operation), refused];
+      }
+    };
+    const items = rows.slice().sort(byRow).map((p) => {
+      const [title, sub] = story(p);
+      return `<li class="${tone(p.status)}"><span class="step-text"><b>${esc(title)}</b>${sub ? `<span class="step-sub">${esc(sub)}</span>` : ''}
+        <details><summary>Technical details</summary><div class="tech-pair">${techPanel('Sent to Zoho', p.payload, 'Nothing sent')}${techPanel('Zoho answered', p.response, 'No answer')}</div></details></span>
+        <span class="step-tag">${dt(p.logged_at)}</span></li>`;
+    });
+    return `<div class="card steps-card"><ul class="steps">${items.join('')}</ul></div>`;
+  }
+
   async function detail(mod, id) {
     setView('<p class="muted">Loading…</p>');
     const d = await API.get(`/${mod}/requests/${id}`);
@@ -406,11 +494,6 @@
     const lines = d.lines.map((l, i) => (mod === 'ia'
       ? `<tr><td>${i + 1}</td><td class="nowrap"><b>${esc(l.sku || '—')}</b></td><td>${esc(l.item_name || '—')}</td><td class="num">${esc(l.qty)}</td><td>${esc(l.bin_id || '—')}</td><td class="num">${esc(l.bin_qty === null || l.bin_qty === undefined || l.bin_qty === '' ? '—' : l.bin_qty)}</td></tr>`
       : `<tr><td>${i + 1}</td><td class="nowrap"><b>${esc(l.sku || '—')}</b></td><td>${esc(l.item_name || '—')}</td><td class="num">${esc(l.qty)}</td><td>${esc(l.source_bin || '—')}</td><td>${esc(l.dest_bin || '—')}</td></tr>`));
-    const audit = d.audit.sort((a, b) => Number(a.ROWID) - Number(b.ROWID)).map((a) => {
-      return `<tr><td class="top nowrap">${dt(a.logged_at)}</td><td class="top">${esc(nice(a.phase))}</td><td class="top nowrap"><b>${esc(a.rule_id)}</b></td><td class="top">${pill(a.outcome)}</td><td>${evidence(a.evidence)}</td></tr>`;
-    });
-    const pushes = d.pushes.sort((a, b) => Number(a.ROWID) - Number(b.ROWID)).map((p) => `<tr><td class="top nowrap">${dt(p.logged_at)}</td><td class="top">${esc(nice(p.operation))}</td><td class="top">${pill(p.status)}</td>
-      <td><div class="ev-pair"><div><span class="ev-label">Sent to Zoho</span>${evidence(p.payload, 'Nothing sent')}</div><div><span class="ev-label">Zoho answered</span>${evidence(p.response, 'No answer')}</div></div></td></tr>`);
 
     // Least destructive on the left, the main action on the right.
     const btn = [];
@@ -444,8 +527,8 @@
         ${r.received_by ? `<dt>Received by</dt><dd>${esc(r.received_by)} · ${dt(r.transferred_at)}</dd>` : ''}
       </dl></div>
       <h2>Lines</h2>${table(mod === 'ia' ? [['#', 'col-n'], 'SKU', 'Item name', ['Qty', 'num'], 'Bin', ['Bin qty', 'num']] : [['#', 'col-n'], 'SKU', 'Item name', ['Qty', 'num'], 'Source bin', 'Destination bin'], lines)}
-      <h2>Guardrail results (audit log)</h2>${table(['Time', 'Step', 'Rule', 'Result', 'What was found'], audit, 'Not checked yet.')}
-      <h2>Zoho push log</h2>${table(['Time', 'Action', 'Result', 'Details'], pushes, 'Nothing written to Zoho yet.')}`);
+      <h2>Checks</h2>${checksSection(d.audit)}
+      <h2>What happened in Zoho</h2>${zohoSection(d.pushes)}`);
 
     $$('[data-a]').forEach((b) => b.addEventListener('click', () => act(b, async () => {
       const a = b.dataset.a;

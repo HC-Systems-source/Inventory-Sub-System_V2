@@ -33,6 +33,13 @@ function num(v) {
   return isNaN(n) ? 0 : n;
 }
 
+// Catalyst does not hand out ROWIDs in time order, so lists are sorted by a
+// time column (the first of `fields` that a row has). Newest first.
+function newestFirst(rows, ...fields) {
+  const at = (r) => { for (const f of fields) if (r[f]) return String(r[f]); return ''; };
+  return rows.slice().sort((a, b) => at(b).localeCompare(at(a)));
+}
+
 class Db {
   constructor(capp) {
     this.ds = capp.datastore();
@@ -97,4 +104,4 @@ class Db {
   }
 }
 
-module.exports = { Db, q, inList, id, idList, bool, num };
+module.exports = { Db, q, inList, id, idList, bool, num, newestFirst };

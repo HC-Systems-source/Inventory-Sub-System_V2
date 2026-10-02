@@ -161,16 +161,31 @@
 
   async function settings() {
     const head = pageHead('Settings', {
-      sub: 'Thresholds and module owners. Items marked OPEN ITEM are still undecided in the architecture document (Section 17) — the value shown is the proposed default or a safe fallback.',
+      sub: 'Limits, owners and email. Items marked "To decide" are still open in the architecture document; the value shown is the proposed or safest choice. An empty box uses the grey default.',
       actions: '<button class="btn btn-plain" id="discard" type="button">Discard changes</button><button class="btn" id="save" type="button">Save settings</button>',
     });
     setView(`${head}<p class="muted">Loading…</p>`);
     const d = await API.get('/admin/settings');
-    const rows = Object.keys(d.help).map((k) => `<tr><td class="mono nowrap">${esc(k)}</td>
-      <td style="width:240px"><input data-k="${esc(k)}" value="${esc(d.values[k])}" placeholder="${esc(d.defaults[k])}" aria-label="${esc(k)}"></td>
-      <td class="small">${esc(d.help[k])}${/OPEN-/.test(d.help[k]) ? ' <span class="pill FLAG">OPEN ITEM</span>' : ''}</td></tr>`);
+    // One card per topic; each setting has a plain name, its explanation and the box to change it.
+    const GROUPS = [
+      ['Inventory Adjustment rules', { ia3_qty_threshold: 'Quantity that needs approval', ia4_pending_outcome: 'When another adjustment is pending', ia4_recent_hours: 'Recent adjustment window (hours)', ia1_lookback_days: 'Disguised transfer look-back (days)', ia5_require_equal_qty: 'Repaint: equal quantities required' }],
+      ['Transfer Order rules', { to_create_mode: 'How a transfer is created in Zoho', to5_roundtrip_days: 'Round trip window (days)', to6_floating_days: 'Overdue after (days)' }],
+      ['Approvals and writing to Zoho', { flag_mode: 'What a warning (FLAG) does', push_auto_retries: 'Automatic retries after a failed write', zoho_send_bins: 'Send bins to Zoho', corrective_through_lock: 'Corrections may pass the SKU lock' }],
+      ['Findings and Balance Audit', { po5_bill_days: 'Received PO with no bill (days)', po5_receive_days: 'PO not received (days)', preorder_days: 'Pre-order overdue (days)', sr2_days: 'Sales return with no credit note (days)', draft_bill_qty_basis: 'Draft bill quantity', auto_resolve_on_recheck: 'Close findings no longer detected' }],
+      ['People and email', { owner_ia: 'Adjustment owner (email)', owner_to: 'Transfer owner (email)', owner_po: 'Purchase Order owner (email)', owner_sr: 'Sales Return owner (email)', mail_from: 'Sender email', app_url: 'Link to this app' }],
+    ];
+    const known = new Set(GROUPS.flatMap(([, items]) => Object.keys(items)));
+    const other = Object.fromEntries(Object.keys(d.help).filter((k) => !known.has(k)).map((k) => [k, nice(k)]));
+    if (Object.keys(other).length) GROUPS.push(['Other', other]);
+    // "IA-3 (OPEN-1): quantity above…" -> "Quantity above…".
+    const explain = (k) => {
+      const text = String(d.help[k] || '').replace(/^(?:[A-Z]{2,4}-\d+|OPEN-\d+)(?: \([^)]*\))?: /, '');
+      return text.charAt(0).toUpperCase() + text.slice(1);
+    };
+    const row = (k, label) => `<div class="set-row"><div class="set-text"><label for="set-${esc(k)}">${esc(label)}${/OPEN-/.test(d.help[k]) ? ' <span class="pill FLAG">To decide</span>' : ''}</label><p>${esc(explain(k))}</p></div>
+      <input id="set-${esc(k)}" data-k="${esc(k)}" value="${esc(d.values[k])}" placeholder="${esc(d.defaults[k] || 'not set')}" title="${esc(k)}"></div>`;
     setView(`${head}
-      ${table(['Key', 'Value', 'What it does'], rows, '', 'Search settings')}`);
+      ${GROUPS.map(([title, items]) => `<div class="card set-card"><h2>${esc(title)}</h2>${Object.entries(items).filter(([k]) => k in d.help).map(([k, label]) => row(k, label)).join('')}</div>`).join('')}`);
     let dirty = false;
     $$('[data-k]').forEach((i) => i.addEventListener('input', () => { dirty = true; }));
     $('#discard').addEventListener('click', async () => {
@@ -235,8 +250,10 @@
     }).catch((e) => { $('#runsOut').textContent = e.message; });
     API.get('/admin/push-log').then(({ rows }) => {
       $('#pushOut').classList.remove('muted');
-      $('#pushOut').innerHTML = table(['Time', 'Type', 'Request', 'Operation', 'Status'],
-        rows.slice(0, 50).map((x) => `<tr><td class="nowrap">${dt(x.logged_at)}</td><td>${esc(x.request_type)}</td><td class="mono">#${esc(String(x.request_id).slice(-6))}</td><td>${esc(nice(x.operation))}</td><td>${pill(x.status)}</td></tr>`), 'Nothing written yet.');
+      const WHAT = { CREATE_ADJUSTMENT: 'Adjustment created in Zoho', CREATE_TRANSFER: 'Transfer order created in Zoho', ADOPT_EXISTING: 'Existing Zoho record linked (no double write)', VERIFY: 'Read back from Zoho and compared', MARK_TRANSFERRED: 'Receipt confirmed in Zoho', ERROR: 'Zoho refused the write' };
+      $('#pushOut').innerHTML = table(['Time', 'Request', 'What happened', 'Result'],
+        rows.slice(0, 20).map((x) => `<tr class="clickable" data-go="#/${esc(String(x.request_type).toLowerCase())}/${esc(x.request_id)}"><td class="nowrap">${dt(x.logged_at)}</td><td class="nowrap"><b>${esc(x.request_no || `#${String(x.request_id).slice(-6)}`)}</b></td><td>${esc(/^CREATE_/.test(x.operation) && x.status !== 'OK' ? WHAT.ERROR : WHAT[x.operation] || nice(x.operation))}</td><td>${pill(x.status)}</td></tr>`), 'Nothing written yet.');
+      $$('#pushOut [data-go]').forEach((tr) => tr.addEventListener('click', () => { location.hash = tr.dataset.go; }));
     }).catch((e) => { $('#pushOut').textContent = e.message; });
   }
 

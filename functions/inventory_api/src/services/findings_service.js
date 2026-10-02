@@ -2,7 +2,7 @@
 // Findings from Balance Audit (Section 10) and the PO / SR correction modules
 // (Section 9). Lifecycle: OPEN -> IN_PROGRESS -> DRAFT_CREATED (PO/SR) ->
 // RESOLVED -> RESOLVED_VERIFIED, plus REOPENED.
-const { q, inList, bool } = require('../lib/db');
+const { q, inList, bool, newestFirst } = require('../lib/db');
 const time = require('../lib/time');
 const { boolSetting } = require('../lib/settings');
 const { OPEN_FINDING } = require('../guardrails/common');
@@ -21,7 +21,7 @@ async function list(ctx, { module, status }) {
   if (module) conds.push(`module = ${q(module)}`);
   if (status === 'open' || !status) conds.push(`status IN ${inList(OPEN_FINDING)}`);
   else if (status !== 'all') conds.push(`status = ${q(status)}`);
-  return ctx.db.query(`SELECT * FROM findings${conds.length ? ` WHERE ${conds.join(' AND ')}` : ''} ORDER BY ROWID DESC`);
+  return newestFirst(await ctx.db.queryAll('findings', conds.join(' AND '), 5), 'last_seen', 'first_seen');
 }
 
 async function locks(ctx) {

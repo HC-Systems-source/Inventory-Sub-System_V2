@@ -55,15 +55,37 @@
     if (typeof v === 'object') return Object.entries(v).map(([k, x]) => `${nice(k)}: ${plain(x)}`).join(', ');
     return String(v);
   }
+  // Facts as a tidy two-column list: one field per row, empty fields and
+  // Zoho's housekeeping fields left out, lists (line items, comments) as
+  // their own indented blocks.
+  const NOISE = /^(lock_|locked_|custom_field|tags$|documents$|item_order$|is_restricted_view$)|_formatted$|photo_url$|_hash$/;
+  const blank = (v) => v === null || v === undefined || v === '' || (Array.isArray(v) && !v.length) || (typeof v === 'object' && !Array.isArray(v) && !Object.values(v).some((x) => !blank(x)));
+  const scalar = (v) => (v === true ? 'Yes' : v === false ? 'No' : String(v));
+  function facts(obj) {
+    const rows = [];
+    const blocks = [];
+    for (const [k, v] of Object.entries(obj || {})) {
+      if (blank(v) || NOISE.test(k)) continue;
+      if (Array.isArray(v) && v.some((x) => x && typeof x === 'object')) {
+        v.forEach((item, i) => blocks.push(`<div class="tech-block"><div class="tech-sub">${esc(nice(k))}${v.length > 1 ? ` ${i + 1} of ${v.length}` : ''}</div>${typeof item === 'object' && item ? facts(item) : esc(scalar(item))}</div>`));
+      } else if (typeof v === 'object' && !Array.isArray(v)) {
+        blocks.push(`<div class="tech-block"><div class="tech-sub">${esc(nice(k))}</div>${facts(v)}</div>`);
+      } else {
+        rows.push(`<dt>${esc(nice(k))}</dt><dd>${esc(Array.isArray(v) ? v.map(scalar).join(', ') : scalar(v))}</dd>`);
+      }
+    }
+    return `${rows.length ? `<dl class="tech">${rows.join('')}</dl>` : ''}${blocks.join('')}`;
+  }
   function evidence(raw, emptyText) {
     let data = raw;
     if (typeof raw === 'string') { try { data = JSON.parse(raw); } catch (e) { data = raw; } }
     if (data === null || data === undefined || data === '') return `<span class="muted">${esc(emptyText || '—')}</span>`;
-    if (typeof data !== 'object' || Array.isArray(data)) return `<div class="ev"><p>${esc(plain(data))}</p></div>`;
+    if (typeof data !== 'object') return `<div class="ev"><p>${esc(plain(data))}</p></div>`;
+    if (Array.isArray(data)) return `<div class="ev">${facts({ items: data }) || `<p>${esc(plain(data))}</p>`}</div>`;
     const { message, ...rest } = data;
-    const facts = Object.entries(rest).map(([k, v]) => `<div><dt>${esc(nice(k))}</dt><dd>${esc(plain(v))}</dd></div>`).join('');
-    if (!message && !facts) return `<span class="muted">${esc(emptyText || '—')}</span>`;
-    return `<div class="ev">${message ? `<p>${esc(plain(message))}</p>` : ''}${facts ? `<dl class="ev-facts">${facts}</dl>` : ''}</div>`;
+    const list = facts(rest);
+    if (!message && !list) return `<span class="muted">${esc(emptyText || '—')}</span>`;
+    return `<div class="ev">${message ? `<p>${esc(plain(message))}</p>` : ''}${list}</div>`;
   }
   const has = (role) => !!(S.me && S.me.roles.includes(role));
 
@@ -263,5 +285,5 @@
     input.addEventListener('blur', () => setTimeout(() => box.classList.add('hidden'), 150));
   }
 
-  window.UI = { S, esc, $, $$, icon, pill, dt, nice, shortId, evidence, has, setView, toast, modal, closeModal, formModal, ask, pageHead, req, check, act, whName, warehouseOptions, reasonOptions, reason, checkBox, table, attachItemPicker };
+  window.UI = { S, esc, $, $$, icon, pill, dt, nice, shortId, evidence, facts, has, setView, toast, modal, closeModal, formModal, ask, pageHead, req, check, act, whName, warehouseOptions, reasonOptions, reason, checkBox, table, attachItemPicker };
 })();

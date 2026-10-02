@@ -246,6 +246,58 @@ pre.evidence + pre.evidence { margin-top: 6px; }
 .alert .ev-facts > div { background: rgba(255, 255, 255, .6); border-color: transparent; }
 details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
 
+/* Request page: checks and Zoho steps as short readable lines. */
+.steps-card { padding: 18px 22px; }
+.steps-card > details { margin-top: 12px; }
+.steps-card > details > .table-wrap { margin-top: 12px; }
+.steps-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 16px; margin: 0; font-size: 15.5px; }
+.steps-head.ok b { color: var(--ok); }
+.steps-head.warn b { color: var(--warn); }
+.steps-head .muted { font-size: 13px; }
+.steps { list-style: none; margin: 0; padding: 0; }
+.steps-head + .steps, details > .steps { margin-top: 10px; }
+.steps li { display: flex; align-items: flex-start; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+.steps li:first-child { border-top: 0; }
+.steps li::before { content: ""; flex: none; width: 9px; height: 9px; margin-top: 7px; border-radius: 50%; background: var(--warn); }
+.steps li.ok::before { background: var(--ok); }
+.steps li.bad::before { background: var(--bad); }
+.step-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.step-sub { display: block; margin-top: 2px; color: var(--muted); font-size: 13.5px; }
+.steps li.bad .step-sub { color: var(--bad); }
+.step-text details { margin-top: 6px; font-size: 13.5px; }
+.step-text details .ev-pair { margin-top: 10px; }
+.tech-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 12px; align-items: start; margin-top: 10px; }
+.tech-panel { padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--head); }
+.tech { display: grid; grid-template-columns: minmax(120px, 190px) 1fr; gap: 0 14px; margin: 0; font-size: 13px; }
+.tech dt, .tech dd { margin: 0; padding: 5px 0; border-top: 1px solid var(--line); }
+.tech dt { color: var(--muted); }
+.tech dd { font-weight: 500; overflow-wrap: anywhere; }
+.tech dt:first-of-type, .tech dt:first-of-type + dd { border-top: 0; }
+.tech-block { margin-top: 10px; padding: 8px 12px; border-left: 3px solid var(--line); background: #fff; border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
+.tech-sub { font-size: 12px; font-weight: 600; color: var(--ink); margin-bottom: 2px; }
+/* Settings: one card per topic, one row per setting. */
+.set-card { padding: 18px 22px 8px; }
+.set-card h2 { margin: 0 0 6px; }
+.set-row { display: flex; align-items: center; justify-content: space-between; gap: 12px 28px; padding: 14px 0; border-top: 1px solid var(--line); }
+.set-card h2 + .set-row { border-top: 0; }
+.set-text { flex: 1; min-width: 0; }
+.set-text label { display: block; margin: 0; font-size: 14.5px; font-weight: 600; color: var(--ink); }
+.set-text p { margin: 3px 0 0; color: var(--muted); font-size: 13px; }
+.set-row input { flex: none; width: 320px; max-width: 45%; }
+@media (max-width: 760px) { .set-row { flex-direction: column; align-items: stretch; } .set-row input { width: 100%; max-width: none; } }
+.ev p + .tech, .ev p + .tech-block { margin-top: 8px; }
+.ev .tech, .step-facts .tech { max-width: 640px; }
+.step-facts { margin-top: 6px; padding: 6px 12px; border-left: 3px solid var(--line); }
+.step-facts .tech-block { background: transparent; padding: 4px 0 0 12px; }
+.log-run { margin-top: 14px; border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; }
+.log-head { display: flex; align-items: baseline; gap: 14px; padding: 9px 14px; background: var(--head); border-bottom: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+.log-head b { color: var(--ink); font-size: 14px; }
+.log-run .steps { padding: 0 14px; }
+.alert .tech dt, .alert .tech dd { border-color: rgba(0, 0, 0, .08); }
+.alert .tech dt { color: inherit; opacity: .75; }
+.alert .tech-block { background: rgba(255, 255, 255, .5); }
+.step-tag { flex: none; color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+
 .skeleton { display: grid; gap: 12px; }
 .skeleton i { display: block; height: 46px; border-radius: var(--radius-sm); background: linear-gradient(90deg, #e9edf4 25%, #f4f6fa 37%, #e9edf4 63%); background-size: 400% 100%; animation: shimmer 1.3s ease infinite; }
 .skeleton i:first-child { height: 32px; width: 40%; }

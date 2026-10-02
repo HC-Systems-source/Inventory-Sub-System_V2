@@ -256,6 +256,58 @@ pre.evidence + pre.evidence { margin-top: 6px; }
 .alert .ev-facts > div { background: rgba(255, 255, 255, .6); border-color: transparent; }
 details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
 
+/* Request page: checks and Zoho steps as short readable lines. */
+.steps-card { padding: 18px 22px; }
+.steps-card > details { margin-top: 12px; }
+.steps-card > details > .table-wrap { margin-top: 12px; }
+.steps-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 16px; margin: 0; font-size: 15.5px; }
+.steps-head.ok b { color: var(--ok); }
+.steps-head.warn b { color: var(--warn); }
+.steps-head .muted { font-size: 13px; }
+.steps { list-style: none; margin: 0; padding: 0; }
+.steps-head + .steps, details > .steps { margin-top: 10px; }
+.steps li { display: flex; align-items: flex-start; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+.steps li:first-child { border-top: 0; }
+.steps li::before { content: ""; flex: none; width: 9px; height: 9px; margin-top: 7px; border-radius: 50%; background: var(--warn); }
+.steps li.ok::before { background: var(--ok); }
+.steps li.bad::before { background: var(--bad); }
+.step-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.step-sub { display: block; margin-top: 2px; color: var(--muted); font-size: 13.5px; }
+.steps li.bad .step-sub { color: var(--bad); }
+.step-text details { margin-top: 6px; font-size: 13.5px; }
+.step-text details .ev-pair { margin-top: 10px; }
+.tech-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 12px; align-items: start; margin-top: 10px; }
+.tech-panel { padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--head); }
+.tech { display: grid; grid-template-columns: minmax(120px, 190px) 1fr; gap: 0 14px; margin: 0; font-size: 13px; }
+.tech dt, .tech dd { margin: 0; padding: 5px 0; border-top: 1px solid var(--line); }
+.tech dt { color: var(--muted); }
+.tech dd { font-weight: 500; overflow-wrap: anywhere; }
+.tech dt:first-of-type, .tech dt:first-of-type + dd { border-top: 0; }
+.tech-block { margin-top: 10px; padding: 8px 12px; border-left: 3px solid var(--line); background: #fff; border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
+.tech-sub { font-size: 12px; font-weight: 600; color: var(--ink); margin-bottom: 2px; }
+/* Settings: one card per topic, one row per setting. */
+.set-card { padding: 18px 22px 8px; }
+.set-card h2 { margin: 0 0 6px; }
+.set-row { display: flex; align-items: center; justify-content: space-between; gap: 12px 28px; padding: 14px 0; border-top: 1px solid var(--line); }
+.set-card h2 + .set-row { border-top: 0; }
+.set-text { flex: 1; min-width: 0; }
+.set-text label { display: block; margin: 0; font-size: 14.5px; font-weight: 600; color: var(--ink); }
+.set-text p { margin: 3px 0 0; color: var(--muted); font-size: 13px; }
+.set-row input { flex: none; width: 320px; max-width: 45%; }
+@media (max-width: 760px) { .set-row { flex-direction: column; align-items: stretch; } .set-row input { width: 100%; max-width: none; } }
+.ev p + .tech, .ev p + .tech-block { margin-top: 8px; }
+.ev .tech, .step-facts .tech { max-width: 640px; }
+.step-facts { margin-top: 6px; padding: 6px 12px; border-left: 3px solid var(--line); }
+.step-facts .tech-block { background: transparent; padding: 4px 0 0 12px; }
+.log-run { margin-top: 14px; border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; }
+.log-head { display: flex; align-items: baseline; gap: 14px; padding: 9px 14px; background: var(--head); border-bottom: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+.log-head b { color: var(--ink); font-size: 14px; }
+.log-run .steps { padding: 0 14px; }
+.alert .tech dt, .alert .tech dd { border-color: rgba(0, 0, 0, .08); }
+.alert .tech dt { color: inherit; opacity: .75; }
+.alert .tech-block { background: rgba(255, 255, 255, .5); }
+.step-tag { flex: none; color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+
 .skeleton { display: grid; gap: 12px; }
 .skeleton i { display: block; height: 46px; border-radius: var(--radius-sm); background: linear-gradient(90deg, #e9edf4 25%, #f4f6fa 37%, #e9edf4 63%); background-size: 400% 100%; animation: shimmer 1.3s ease infinite; }
 .skeleton i:first-child { height: 32px; width: 40%; }
@@ -868,15 +920,37 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
     if (typeof v === 'object') return Object.entries(v).map(([k, x]) => `${nice(k)}: ${plain(x)}`).join(', ');
     return String(v);
   }
+  // Facts as a tidy two-column list: one field per row, empty fields and
+  // Zoho's housekeeping fields left out, lists (line items, comments) as
+  // their own indented blocks.
+  const NOISE = /^(lock_|locked_|custom_field|tags$|documents$|item_order$|is_restricted_view$)|_formatted$|photo_url$|_hash$/;
+  const blank = (v) => v === null || v === undefined || v === '' || (Array.isArray(v) && !v.length) || (typeof v === 'object' && !Array.isArray(v) && !Object.values(v).some((x) => !blank(x)));
+  const scalar = (v) => (v === true ? 'Yes' : v === false ? 'No' : String(v));
+  function facts(obj) {
+    const rows = [];
+    const blocks = [];
+    for (const [k, v] of Object.entries(obj || {})) {
+      if (blank(v) || NOISE.test(k)) continue;
+      if (Array.isArray(v) && v.some((x) => x && typeof x === 'object')) {
+        v.forEach((item, i) => blocks.push(`<div class="tech-block"><div class="tech-sub">${esc(nice(k))}${v.length > 1 ? ` ${i + 1} of ${v.length}` : ''}</div>${typeof item === 'object' && item ? facts(item) : esc(scalar(item))}</div>`));
+      } else if (typeof v === 'object' && !Array.isArray(v)) {
+        blocks.push(`<div class="tech-block"><div class="tech-sub">${esc(nice(k))}</div>${facts(v)}</div>`);
+      } else {
+        rows.push(`<dt>${esc(nice(k))}</dt><dd>${esc(Array.isArray(v) ? v.map(scalar).join(', ') : scalar(v))}</dd>`);
+      }
+    }
+    return `${rows.length ? `<dl class="tech">${rows.join('')}</dl>` : ''}${blocks.join('')}`;
+  }
   function evidence(raw, emptyText) {
     let data = raw;
     if (typeof raw === 'string') { try { data = JSON.parse(raw); } catch (e) { data = raw; } }
     if (data === null || data === undefined || data === '') return `<span class="muted">${esc(emptyText || '—')}</span>`;
-    if (typeof data !== 'object' || Array.isArray(data)) return `<div class="ev"><p>${esc(plain(data))}</p></div>`;
+    if (typeof data !== 'object') return `<div class="ev"><p>${esc(plain(data))}</p></div>`;
+    if (Array.isArray(data)) return `<div class="ev">${facts({ items: data }) || `<p>${esc(plain(data))}</p>`}</div>`;
     const { message, ...rest } = data;
-    const facts = Object.entries(rest).map(([k, v]) => `<div><dt>${esc(nice(k))}</dt><dd>${esc(plain(v))}</dd></div>`).join('');
-    if (!message && !facts) return `<span class="muted">${esc(emptyText || '—')}</span>`;
-    return `<div class="ev">${message ? `<p>${esc(plain(message))}</p>` : ''}${facts ? `<dl class="ev-facts">${facts}</dl>` : ''}</div>`;
+    const list = facts(rest);
+    if (!message && !list) return `<span class="muted">${esc(emptyText || '—')}</span>`;
+    return `<div class="ev">${message ? `<p>${esc(plain(message))}</p>` : ''}${list}</div>`;
   }
   const has = (role) => !!(S.me && S.me.roles.includes(role));
 
@@ -1076,14 +1150,14 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
     input.addEventListener('blur', () => setTimeout(() => box.classList.add('hidden'), 150));
   }
 
-  window.UI = { S, esc, $, $$, icon, pill, dt, nice, shortId, evidence, has, setView, toast, modal, closeModal, formModal, ask, pageHead, req, check, act, whName, warehouseOptions, reasonOptions, reason, checkBox, table, attachItemPicker };
+  window.UI = { S, esc, $, $$, icon, pill, dt, nice, shortId, evidence, facts, has, setView, toast, modal, closeModal, formModal, ask, pageHead, req, check, act, whName, warehouseOptions, reasonOptions, reason, checkBox, table, attachItemPicker };
 })();
 
 </script>
   <script>
 /* Inventory Adjustment (IA) and Transfer Order (TO) screens. */
 (function () {
-  const { S, esc, $, $$, pill, dt, nice, shortId, evidence, has, setView, toast, modal, closeModal, ask, pageHead, req, act, whName, warehouseOptions, reasonOptions, reason, checkBox, table, attachItemPicker } = UI;
+  const { S, esc, $, $$, pill, dt, nice, shortId, facts, has, setView, toast, modal, closeModal, ask, pageHead, req, act, whName, warehouseOptions, reasonOptions, reason, checkBox, table, attachItemPicker } = UI;
 
   const NAMES = { ia: 'Inventory Adjustment', to: 'Transfer Order' };
 
@@ -1114,7 +1188,8 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
     setView(`${head}<p class="muted">Loading…</p>`);
     const { all, rows: overdue } = await API.get('/to/open');
     const overdueIds = new Set(overdue.map((r) => String(r.ROWID)));
-    const body = all.map((r) => {
+    const since = (r) => String(r.pushed_at || r.submitted_at || r.created_at || '');
+    const body = all.slice().sort((a, b) => since(a).localeCompare(since(b))).map((r) => {
       const o = overdue.find((x) => String(x.ROWID) === String(r.ROWID));
       return `<tr class="clickable" data-go="#/to/${r.ROWID}"><td><b>${esc(r.request_no)}</b></td><td>${pill(r.status)}</td>
       <td>${esc(whName(r.source_wh))} → ${esc(whName(r.dest_wh))}</td><td>${esc(r.submitter_name)}</td>
@@ -1478,6 +1553,93 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
   }
 
   // ---------- Detail ----------
+  // Oldest first, by the logged time. Row IDs only break ties: Catalyst does not
+  // hand them out in time order, and at 18 digits they are too long for Number().
+  const byRow = (a, b) => String(a.logged_at || '').localeCompare(String(b.logged_at || ''))
+    || (String(a.ROWID).length - String(b.ROWID).length) || String(a.ROWID).localeCompare(String(b.ROWID));
+  const parsed = (raw) => {
+    let v = raw;
+    if (typeof raw === 'string') { try { v = JSON.parse(raw); } catch (e) { v = raw; } }
+    return v && typeof v === 'object' ? v : { message: v ? String(v) : '' };
+  };
+  const tone = (outcome) => (['PASS', 'OK'].includes(outcome) ? 'ok' : ['BLOCK', 'REJECTED', 'FAILED', 'MISMATCH'].includes(outcome) ? 'bad' : 'warn');
+
+  // Checks: one line per rule (its latest result). Anything that needs attention
+  // is shown; passed checks and the full audit log are one click away.
+  function checksSection(rows) {
+    if (!rows.length) return table([], [], 'Not checked yet.');
+    const sorted = rows.slice().sort(byRow);
+    const latest = new Map();
+    sorted.forEach((a) => latest.set(a.rule_id, a));
+    const text = (a) => {
+      const ev = parsed(a.evidence);
+      if (a.rule_id === 'APPROVAL') return a.outcome === 'PASS' ? `Approved by ${ev.approver || 'an Approver'}` : `Rejected${ev.reason ? `: ${ev.reason}` : ''}`;
+      return ev.message || nice(a.outcome);
+    };
+    const line = (a) => `<li class="${tone(a.outcome)}"><span class="step-text">${esc(text(a))}</span><span class="step-tag">${esc(a.rule_id)}</span></li>`;
+    const all = [...latest.values()];
+    const open = all.filter((a) => a.outcome !== 'PASS');
+    const passed = all.filter((a) => a.outcome === 'PASS');
+    const head = open.length
+      ? `${open.length} ${open.length === 1 ? 'check needs' : 'checks need'} attention, ${passed.length} passed`
+      : `All ${passed.length} checks passed`;
+    // Full log: one block per run of the checks (Submit, Pre push, Approval),
+    // each check on one line with the facts it recorded underneath.
+    const runs = [];
+    sorted.forEach((a) => {
+      const key = `${a.phase}|${a.logged_at}`;
+      if (!runs.length || runs[runs.length - 1].key !== key) runs.push({ key, phase: a.phase, at: a.logged_at, rows: [] });
+      runs[runs.length - 1].rows.push(a);
+    });
+    const logLine = (a) => {
+      const { message, ...rest } = parsed(a.evidence);
+      const list = facts(rest);
+      return `<li class="${tone(a.outcome)}"><span class="step-text">${esc(text(a))}${a.outcome === 'PASS' ? '' : ` ${pill(a.outcome)}`}${list ? `<div class="step-facts">${list}</div>` : ''}</span><span class="step-tag">${esc(a.rule_id)}</span></li>`;
+    };
+    const log = runs.map((g) => `<div class="log-run"><div class="log-head"><b>${esc(nice(g.phase))}</b><span>${dt(g.at)}</span><span>${g.rows.length} ${g.rows.length === 1 ? 'check' : 'checks'}</span></div><ul class="steps">${g.rows.map(logLine).join('')}</ul></div>`).join('');
+    return `<div class="card steps-card">
+      <p class="steps-head ${open.length ? 'warn' : 'ok'}"><b>${head}</b><span class="muted">Last checked ${dt(sorted[sorted.length - 1].logged_at)}</span></p>
+      ${open.length ? `<ul class="steps">${open.map(line).join('')}</ul>` : ''}
+      ${passed.length ? `<details><summary>Show the ${passed.length} ${passed.length === 1 ? 'check' : 'checks'} that passed</summary><ul class="steps">${passed.map(line).join('')}</ul></details>` : ''}
+      <details><summary>Full audit log (${sorted.length} entries)</summary>${log}</details>
+    </div>`;
+  }
+
+  function techPanel(title, raw, emptyText) {
+    const body = facts(parsed(raw));
+    return `<div class="tech-panel"><div class="ev-label">${esc(title)}</div>${body || `<span class="muted">${esc(emptyText)}</span>`}</div>`;
+  }
+
+  // Zoho: what happened, in order, one sentence per step. What was sent and
+  // what Zoho answered sit behind "Technical details".
+  function zohoSection(rows) {
+    if (!rows.length) return table([], [], 'Nothing written to Zoho yet.');
+    const story = (p) => {
+      const res = parsed(p.response);
+      const ok = p.status === 'OK';
+      const refused = String(res.message || '').replace(/^Zoho \w+ \S+ failed: /, '');
+      if (/^CREATE_/.test(p.operation) && !ok) return ['Zoho refused the write, nothing was created', refused || (res.error ? String(res.error) : '')];
+      switch (p.operation) {
+        case 'CREATE_ADJUSTMENT': return ['Adjustment created in Zoho', `Zoho status: ${res.status || '—'}${res.adjustment_account_name ? ` · Account: ${res.adjustment_account_name}` : ''}`];
+        case 'CREATE_TRANSFER': return ['Transfer order created in Zoho', `Zoho status: ${String(res.status || '—').replace(/_/g, ' ')}`];
+        case 'ADOPT_EXISTING': return ['Already in Zoho, so nothing was written twice', 'The existing Zoho record was linked to this request.'];
+        case 'MARK_TRANSFERRED': return ok ? ['Receipt confirmed, marked as transferred in Zoho', ''] : ['Zoho refused the receipt', refused];
+        case 'VERIFY':
+          if (ok) return ['Read back from Zoho: it matches this request', ''];
+          return [p.status === 'MISMATCH' ? 'Read back from Zoho: it does NOT match this request' : 'Could not read the record back from Zoho', (res.mismatches || []).join(' ') || refused];
+        case 'ERROR': return ['Zoho refused the write, nothing was created', refused];
+        default: return [nice(p.operation), refused];
+      }
+    };
+    const items = rows.slice().sort(byRow).map((p) => {
+      const [title, sub] = story(p);
+      return `<li class="${tone(p.status)}"><span class="step-text"><b>${esc(title)}</b>${sub ? `<span class="step-sub">${esc(sub)}</span>` : ''}
+        <details><summary>Technical details</summary><div class="tech-pair">${techPanel('Sent to Zoho', p.payload, 'Nothing sent')}${techPanel('Zoho answered', p.response, 'No answer')}</div></details></span>
+        <span class="step-tag">${dt(p.logged_at)}</span></li>`;
+    });
+    return `<div class="card steps-card"><ul class="steps">${items.join('')}</ul></div>`;
+  }
+
   async function detail(mod, id) {
     setView('<p class="muted">Loading…</p>');
     const d = await API.get(`/${mod}/requests/${id}`);
@@ -1489,11 +1651,6 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
     const lines = d.lines.map((l, i) => (mod === 'ia'
       ? `<tr><td>${i + 1}</td><td class="nowrap"><b>${esc(l.sku || '—')}</b></td><td>${esc(l.item_name || '—')}</td><td class="num">${esc(l.qty)}</td><td>${esc(l.bin_id || '—')}</td><td class="num">${esc(l.bin_qty === null || l.bin_qty === undefined || l.bin_qty === '' ? '—' : l.bin_qty)}</td></tr>`
       : `<tr><td>${i + 1}</td><td class="nowrap"><b>${esc(l.sku || '—')}</b></td><td>${esc(l.item_name || '—')}</td><td class="num">${esc(l.qty)}</td><td>${esc(l.source_bin || '—')}</td><td>${esc(l.dest_bin || '—')}</td></tr>`));
-    const audit = d.audit.sort((a, b) => Number(a.ROWID) - Number(b.ROWID)).map((a) => {
-      return `<tr><td class="top nowrap">${dt(a.logged_at)}</td><td class="top">${esc(nice(a.phase))}</td><td class="top nowrap"><b>${esc(a.rule_id)}</b></td><td class="top">${pill(a.outcome)}</td><td>${evidence(a.evidence)}</td></tr>`;
-    });
-    const pushes = d.pushes.sort((a, b) => Number(a.ROWID) - Number(b.ROWID)).map((p) => `<tr><td class="top nowrap">${dt(p.logged_at)}</td><td class="top">${esc(nice(p.operation))}</td><td class="top">${pill(p.status)}</td>
-      <td><div class="ev-pair"><div><span class="ev-label">Sent to Zoho</span>${evidence(p.payload, 'Nothing sent')}</div><div><span class="ev-label">Zoho answered</span>${evidence(p.response, 'No answer')}</div></div></td></tr>`);
 
     // Least destructive on the left, the main action on the right.
     const btn = [];
@@ -1527,8 +1684,8 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
         ${r.received_by ? `<dt>Received by</dt><dd>${esc(r.received_by)} · ${dt(r.transferred_at)}</dd>` : ''}
       </dl></div>
       <h2>Lines</h2>${table(mod === 'ia' ? [['#', 'col-n'], 'SKU', 'Item name', ['Qty', 'num'], 'Bin', ['Bin qty', 'num']] : [['#', 'col-n'], 'SKU', 'Item name', ['Qty', 'num'], 'Source bin', 'Destination bin'], lines)}
-      <h2>Guardrail results (audit log)</h2>${table(['Time', 'Step', 'Rule', 'Result', 'What was found'], audit, 'Not checked yet.')}
-      <h2>Zoho push log</h2>${table(['Time', 'Action', 'Result', 'Details'], pushes, 'Nothing written to Zoho yet.')}`);
+      <h2>Checks</h2>${checksSection(d.audit)}
+      <h2>What happened in Zoho</h2>${zohoSection(d.pushes)}`);
 
     $$('[data-a]').forEach((b) => b.addEventListener('click', () => act(b, async () => {
       const a = b.dataset.a;
@@ -1639,7 +1796,7 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
       if (f.finding_type === 'SR_NO_CREDIT_NOTE' && !f.zoho_draft_id) btns.push('<button class="btn" data-a="draft-credit-note">Create Draft Credit Note</button>');
       btns.push('<button class="btn btn-ok" data-a="resolve">Resolve…</button>');
     }
-    const actions = d.actions.sort((a, b) => Number(a.ROWID) - Number(b.ROWID))
+    const actions = d.actions.sort((a, b) => String(b.action_at || '').localeCompare(String(a.action_at || ''))) // newest first
       .map((a) => `<tr><td class="top nowrap">${dt(a.action_at)}</td><td class="top">${esc(a.user_name)}</td><td class="top nowrap"><b>${esc(nice(a.action))}</b></td><td>${esc(a.notes)}</td></tr>`);
     const corr = [...d.corrective.ia.map((r) => ['ia', r]), ...d.corrective.to.map((r) => ['to', r])]
       .map(([m, r]) => `<tr class="clickable" data-go="#/${m}/${r.ROWID}"><td><b>${esc(r.request_no)}</b></td><td>${pill(r.status)}</td><td>${esc(r.submitter_name)}</td></tr>`);
@@ -1854,16 +2011,31 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
 
   async function settings() {
     const head = pageHead('Settings', {
-      sub: 'Thresholds and module owners. Items marked OPEN ITEM are still undecided in the architecture document (Section 17) — the value shown is the proposed default or a safe fallback.',
+      sub: 'Limits, owners and email. Items marked "To decide" are still open in the architecture document; the value shown is the proposed or safest choice. An empty box uses the grey default.',
       actions: '<button class="btn btn-plain" id="discard" type="button">Discard changes</button><button class="btn" id="save" type="button">Save settings</button>',
     });
     setView(`${head}<p class="muted">Loading…</p>`);
     const d = await API.get('/admin/settings');
-    const rows = Object.keys(d.help).map((k) => `<tr><td class="mono nowrap">${esc(k)}</td>
-      <td style="width:240px"><input data-k="${esc(k)}" value="${esc(d.values[k])}" placeholder="${esc(d.defaults[k])}" aria-label="${esc(k)}"></td>
-      <td class="small">${esc(d.help[k])}${/OPEN-/.test(d.help[k]) ? ' <span class="pill FLAG">OPEN ITEM</span>' : ''}</td></tr>`);
+    // One card per topic; each setting has a plain name, its explanation and the box to change it.
+    const GROUPS = [
+      ['Inventory Adjustment rules', { ia3_qty_threshold: 'Quantity that needs approval', ia4_pending_outcome: 'When another adjustment is pending', ia4_recent_hours: 'Recent adjustment window (hours)', ia1_lookback_days: 'Disguised transfer look-back (days)', ia5_require_equal_qty: 'Repaint: equal quantities required' }],
+      ['Transfer Order rules', { to_create_mode: 'How a transfer is created in Zoho', to5_roundtrip_days: 'Round trip window (days)', to6_floating_days: 'Overdue after (days)' }],
+      ['Approvals and writing to Zoho', { flag_mode: 'What a warning (FLAG) does', push_auto_retries: 'Automatic retries after a failed write', zoho_send_bins: 'Send bins to Zoho', corrective_through_lock: 'Corrections may pass the SKU lock' }],
+      ['Findings and Balance Audit', { po5_bill_days: 'Received PO with no bill (days)', po5_receive_days: 'PO not received (days)', preorder_days: 'Pre-order overdue (days)', sr2_days: 'Sales return with no credit note (days)', draft_bill_qty_basis: 'Draft bill quantity', auto_resolve_on_recheck: 'Close findings no longer detected' }],
+      ['People and email', { owner_ia: 'Adjustment owner (email)', owner_to: 'Transfer owner (email)', owner_po: 'Purchase Order owner (email)', owner_sr: 'Sales Return owner (email)', mail_from: 'Sender email', app_url: 'Link to this app' }],
+    ];
+    const known = new Set(GROUPS.flatMap(([, items]) => Object.keys(items)));
+    const other = Object.fromEntries(Object.keys(d.help).filter((k) => !known.has(k)).map((k) => [k, nice(k)]));
+    if (Object.keys(other).length) GROUPS.push(['Other', other]);
+    // "IA-3 (OPEN-1): quantity above…" -> "Quantity above…".
+    const explain = (k) => {
+      const text = String(d.help[k] || '').replace(/^(?:[A-Z]{2,4}-\d+|OPEN-\d+)(?: \([^)]*\))?: /, '');
+      return text.charAt(0).toUpperCase() + text.slice(1);
+    };
+    const row = (k, label) => `<div class="set-row"><div class="set-text"><label for="set-${esc(k)}">${esc(label)}${/OPEN-/.test(d.help[k]) ? ' <span class="pill FLAG">To decide</span>' : ''}</label><p>${esc(explain(k))}</p></div>
+      <input id="set-${esc(k)}" data-k="${esc(k)}" value="${esc(d.values[k])}" placeholder="${esc(d.defaults[k] || 'not set')}" title="${esc(k)}"></div>`;
     setView(`${head}
-      ${table(['Key', 'Value', 'What it does'], rows, '', 'Search settings')}`);
+      ${GROUPS.map(([title, items]) => `<div class="card set-card"><h2>${esc(title)}</h2>${Object.entries(items).filter(([k]) => k in d.help).map(([k, label]) => row(k, label)).join('')}</div>`).join('')}`);
     let dirty = false;
     $$('[data-k]').forEach((i) => i.addEventListener('input', () => { dirty = true; }));
     $('#discard').addEventListener('click', async () => {
@@ -1928,8 +2100,10 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
     }).catch((e) => { $('#runsOut').textContent = e.message; });
     API.get('/admin/push-log').then(({ rows }) => {
       $('#pushOut').classList.remove('muted');
-      $('#pushOut').innerHTML = table(['Time', 'Type', 'Request', 'Operation', 'Status'],
-        rows.slice(0, 50).map((x) => `<tr><td class="nowrap">${dt(x.logged_at)}</td><td>${esc(x.request_type)}</td><td class="mono">#${esc(String(x.request_id).slice(-6))}</td><td>${esc(nice(x.operation))}</td><td>${pill(x.status)}</td></tr>`), 'Nothing written yet.');
+      const WHAT = { CREATE_ADJUSTMENT: 'Adjustment created in Zoho', CREATE_TRANSFER: 'Transfer order created in Zoho', ADOPT_EXISTING: 'Existing Zoho record linked (no double write)', VERIFY: 'Read back from Zoho and compared', MARK_TRANSFERRED: 'Receipt confirmed in Zoho', ERROR: 'Zoho refused the write' };
+      $('#pushOut').innerHTML = table(['Time', 'Request', 'What happened', 'Result'],
+        rows.slice(0, 20).map((x) => `<tr class="clickable" data-go="#/${esc(String(x.request_type).toLowerCase())}/${esc(x.request_id)}"><td class="nowrap">${dt(x.logged_at)}</td><td class="nowrap"><b>${esc(x.request_no || `#${String(x.request_id).slice(-6)}`)}</b></td><td>${esc(/^CREATE_/.test(x.operation) && x.status !== 'OK' ? WHAT.ERROR : WHAT[x.operation] || nice(x.operation))}</td><td>${pill(x.status)}</td></tr>`), 'Nothing written yet.');
+      $$('#pushOut [data-go]').forEach((tr) => tr.addEventListener('click', () => { location.hash = tr.dataset.go; }));
     }).catch((e) => { $('#pushOut').textContent = e.message; });
   }
 
@@ -1940,7 +2114,7 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
   <script>
 /* Router, sidebar, dashboard and notifications. */
 (function () {
-  const { S, esc, $, $$, icon, pill, dt, has, setView, toast, pageHead, table } = UI;
+  const { S, esc, $, $$, icon, pill, dt, nice, has, setView, toast, pageHead, table } = UI;
 
   function sidebar() {
     // `badge` names a counter filled in by refreshBell(); "hot" counters are red.
@@ -2044,11 +2218,17 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
   async function notifications() {
     setView(`${pageHead('Notifications')}<p class="muted">Loading…</p>`);
     const { rows } = await API.get('/notifications');
-    const body = rows.slice(0, 200).map((n) => `<tr class="clickable ${n.is_read === true || n.is_read === 'true' ? 'read' : 'unread'}" data-id="${esc(n.ROWID)}" data-ref="${esc(n.reference)}" title="Open">
-      <td class="nowrap">${dt(n.created_at)}</td><td>${pill(n.type)}</td><td>${esc(n.message)}</td><td class="small">${esc(n.reference)}</td></tr>`);
+    // "IA_PUSH_FAILED" reads as a red "Push failed"; the module prefix is already in the message.
+    const kind = (type) => {
+      const t = String(type || '').replace(/^(SAMPLE|IA|TO|PO|SR)_/, '');
+      const tone = /FAIL|REJECT|BLOCK|LOCK|OVER|INTERRUPT/.test(t) ? 'FAILED' : /APPROVAL|NEED|DIGEST/.test(t) ? 'FLAG' : /VERIFIED|APPROVED|RECEIVED/.test(t) ? 'OK' : '';
+      return `<span class="pill ${tone}">${esc(nice(t))}</span>`;
+    };
+    const body = rows.slice(0, 200).map((n) => `<tr class="clickable ${n.is_read === true || n.is_read === 'true' ? 'read' : 'unread'}" data-id="${esc(n.ROWID)}" data-ref="${esc(n.reference)}" title="Open ${esc(n.reference)}">
+      <td class="nowrap">${dt(n.created_at)}</td><td>${kind(n.type)}</td><td>${esc(n.message)}</td></tr>`);
     const unread = rows.some((n) => !(n.is_read === true || n.is_read === 'true'));
     setView(`${pageHead('Notifications', { actions: `<button class="btn btn-ghost" id="readAll" type="button"${unread ? '' : ' disabled'}>Mark all as read</button>` })}
-      ${table(['When', 'Type', 'Message', 'Reference'], body, 'You are all caught up — no notifications.', 'Search notifications')}`);
+      ${table(['When', 'About', 'Message'], body, 'You are all caught up — no notifications.', 'Search notifications')}`);
     $('#readAll').addEventListener('click', async () => { await API.post('/notifications/read-all'); refreshBell(); notifications(); });
     // Opening a notification marks it read and goes to the request or finding it is about.
     $$('#view tr[data-id]').forEach((tr) => tr.addEventListener('click', async () => {

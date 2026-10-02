@@ -2,7 +2,7 @@
 // Shared request lifecycle for Inventory Adjustments and Transfer Orders:
 // save -> submit (guardrails) -> approve/reject -> pre-push re-check -> push -> verify.
 // Module-specific parts (fields, rules, Zoho push/verify) come from `def`.
-const { q, id, inList } = require('../lib/db');
+const { q, id, inList, newestFirst } = require('../lib/db');
 const time = require('../lib/time');
 const { numSetting } = require('../lib/settings');
 const { runGuardrails } = require('../guardrails/engine');
@@ -49,7 +49,7 @@ function makeService(def) {
       where = `submitter_id = ${me}`;
     }
     // A single ZCQL query stops at 300 rows, so page through and show newest first.
-    return (await ctx.db.queryAll(T, where, 10)).reverse();
+    return newestFirst(await ctx.db.queryAll(T, where, 10), 'submitted_at', 'created_at');
   }
 
   // Creates or updates a DRAFT/BLOCKED request. Only the submitter may edit.

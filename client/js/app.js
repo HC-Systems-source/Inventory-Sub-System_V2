@@ -1,6 +1,6 @@
 /* Router, sidebar, dashboard and notifications. */
 (function () {
-  const { S, esc, $, $$, icon, pill, dt, has, setView, toast, pageHead, table } = UI;
+  const { S, esc, $, $$, icon, pill, dt, nice, has, setView, toast, pageHead, table } = UI;
 
   function sidebar() {
     // `badge` names a counter filled in by refreshBell(); "hot" counters are red.
@@ -104,11 +104,17 @@
   async function notifications() {
     setView(`${pageHead('Notifications')}<p class="muted">Loading…</p>`);
     const { rows } = await API.get('/notifications');
-    const body = rows.slice(0, 200).map((n) => `<tr class="clickable ${n.is_read === true || n.is_read === 'true' ? 'read' : 'unread'}" data-id="${esc(n.ROWID)}" data-ref="${esc(n.reference)}" title="Open">
-      <td class="nowrap">${dt(n.created_at)}</td><td>${pill(n.type)}</td><td>${esc(n.message)}</td><td class="small">${esc(n.reference)}</td></tr>`);
+    // "IA_PUSH_FAILED" reads as a red "Push failed"; the module prefix is already in the message.
+    const kind = (type) => {
+      const t = String(type || '').replace(/^(SAMPLE|IA|TO|PO|SR)_/, '');
+      const tone = /FAIL|REJECT|BLOCK|LOCK|OVER|INTERRUPT/.test(t) ? 'FAILED' : /APPROVAL|NEED|DIGEST/.test(t) ? 'FLAG' : /VERIFIED|APPROVED|RECEIVED/.test(t) ? 'OK' : '';
+      return `<span class="pill ${tone}">${esc(nice(t))}</span>`;
+    };
+    const body = rows.slice(0, 200).map((n) => `<tr class="clickable ${n.is_read === true || n.is_read === 'true' ? 'read' : 'unread'}" data-id="${esc(n.ROWID)}" data-ref="${esc(n.reference)}" title="Open ${esc(n.reference)}">
+      <td class="nowrap">${dt(n.created_at)}</td><td>${kind(n.type)}</td><td>${esc(n.message)}</td></tr>`);
     const unread = rows.some((n) => !(n.is_read === true || n.is_read === 'true'));
     setView(`${pageHead('Notifications', { actions: `<button class="btn btn-ghost" id="readAll" type="button"${unread ? '' : ' disabled'}>Mark all as read</button>` })}
-      ${table(['When', 'Type', 'Message', 'Reference'], body, 'You are all caught up — no notifications.', 'Search notifications')}`);
+      ${table(['When', 'About', 'Message'], body, 'You are all caught up — no notifications.', 'Search notifications')}`);
     $('#readAll').addEventListener('click', async () => { await API.post('/notifications/read-all'); refreshBell(); notifications(); });
     // Opening a notification marks it read and goes to the request or finding it is about.
     $$('#view tr[data-id]').forEach((tr) => tr.addEventListener('click', async () => {

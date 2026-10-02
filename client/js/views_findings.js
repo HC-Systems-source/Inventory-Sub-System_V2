@@ -60,7 +60,7 @@
       if (f.finding_type === 'SR_NO_CREDIT_NOTE' && !f.zoho_draft_id) btns.push('<button class="btn" data-a="draft-credit-note">Create Draft Credit Note</button>');
       btns.push('<button class="btn btn-ok" data-a="resolve">Resolve…</button>');
     }
-    const actions = d.actions.sort((a, b) => Number(a.ROWID) - Number(b.ROWID))
+    const actions = d.actions.sort((a, b) => String(b.action_at || '').localeCompare(String(a.action_at || ''))) // newest first
       .map((a) => `<tr><td class="top nowrap">${dt(a.action_at)}</td><td class="top">${esc(a.user_name)}</td><td class="top nowrap"><b>${esc(nice(a.action))}</b></td><td>${esc(a.notes)}</td></tr>`);
     const corr = [...d.corrective.ia.map((r) => ['ia', r]), ...d.corrective.to.map((r) => ['to', r])]
       .map(([m, r]) => `<tr class="clickable" data-go="#/${m}/${r.ROWID}"><td><b>${esc(r.request_no)}</b></td><td>${pill(r.status)}</td><td>${esc(r.submitter_name)}</td></tr>`);

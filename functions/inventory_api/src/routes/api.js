@@ -2,7 +2,7 @@
 // Staff-facing API (logged-in Catalyst users only).
 const express = require('express');
 const { wrap, forbidden, badRequest } = require('../lib/errors');
-const { q, bool } = require('../lib/db');
+const { q, bool, newestFirst } = require('../lib/db');
 const { OPEN_FINDING } = require('../guardrails/common');
 const ia = require('../services/ia_service');
 const to = require('../services/to_service');
@@ -117,8 +117,8 @@ r.get('/lookup', wrap(async (req, res) => {
 
 // ---- Notifications ----
 r.get('/notifications', wrap(async (req, res) => {
-  const rows = await req.ctx.db.query(`SELECT * FROM notifications WHERE user_id = ${q(req.ctx.user.id)} ORDER BY ROWID DESC`);
-  res.json({ rows });
+  const rows = await req.ctx.db.queryAll('notifications', `user_id = ${q(req.ctx.user.id)}`, 3);
+  res.json({ rows: newestFirst(rows, 'created_at') });
 }));
 r.post('/notifications/:id/read', wrap(async (req, res) => {
   const n = await req.ctx.db.get('notifications', req.params.id);
