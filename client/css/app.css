@@ -178,6 +178,13 @@ tr.unread td { font-weight: 600; }
 tr.unread td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 tr.read td { color: var(--muted); }
 tr.filtered-out { display: none; }
+/* Status summary above a list: counts per status, click to filter. */
+.status-bar { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; }
+.status-chip { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px 0 6px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); color: var(--ink); font: inherit; font-size: 13px; cursor: pointer; transition: border-color .12s, box-shadow .12s, background .12s; }
+.status-chip:first-child { padding-left: 14px; font-weight: 600; }
+.status-chip b { font-weight: 700; }
+.status-chip:hover { border-color: #c7cfdd; }
+.status-chip.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-bg); background: var(--accent-bg); }
 .no-match { padding: 28px 16px; text-align: center; color: var(--muted); }
 /* The item search list drops below its row, so this table must not clip. */
 .lines-wrap { overflow: visible; }

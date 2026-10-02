@@ -3,6 +3,7 @@
 A running log of what changed and why. Newest first.
 
 ## 2026-10-02
+- **Status summary on the request lists (user: "hard to check if all the status is in the report"):** My Requests, All Adjustments, My / All Transfer Orders and Open Transfers show a row of buttons above the list, one per status with its count, in the order a request moves through them (Draft → Blocked → Pending approval → … → Cancelled). Clicking one shows only those rows; "All" shows everything. It works together with the search box, and the row count reads "4 of 12" while a filter is on (`UI.statusBar`).
 - **Bins built and verified — Phase 0 test 3 PASSED (transfers):** `TO-20261002-034130`, 1 × DVW-1617 from Warehouse QC "Default Area" to Head Office "Package Area", went Pending approval (round-trip rule) → approved by the second preview user → PUSHED → TRANSFERRED; Zoho shows the unit in Head Office / Package Area.
   - The bin boxes in both forms are now **dropdowns of the warehouse's real Zoho bins**, each showing how many of the item it holds. When there is one obvious bin (the only bin holding the item, for stock going out) it is filled in.
   - A line stores the bin's Zoho `storage_id`. Transfers send `from_storages: [{storage_id, out_quantity}]` and `to_storages: [{storage_id, in_quantity}]`; adjustments send `storages: [{storage_id, in_quantity | out_quantity}]` (the adjustment form of this is **not yet tried against Zoho**). The setting `zoho_send_bins` is no longer used: a chosen bin is always sent.

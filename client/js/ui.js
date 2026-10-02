@@ -106,11 +106,12 @@
     const rows = $$('tbody tr:not(.no-match-row)', wrap);
     let shown = 0;
     rows.forEach((tr) => {
-      const hit = !text || tr.textContent.toLowerCase().includes(text) || $$('input:not([type="checkbox"])', tr).some((i) => i.value.toLowerCase().includes(text));
+      // A row hidden by the status filter (see statusBar) stays hidden whatever is typed.
+      const hit = !tr.classList.contains('status-out') && (!text || tr.textContent.toLowerCase().includes(text) || $$('input:not([type="checkbox"])', tr).some((i) => i.value.toLowerCase().includes(text)));
       tr.classList.toggle('filtered-out', !hit);
       if (hit) shown += 1;
     });
-    $('.table-count', tools).textContent = text ? `${shown} of ${rows.length}` : `${rows.length} ${rows.length === 1 ? 'row' : 'rows'}`;
+    $('.table-count', tools).textContent = shown < rows.length ? `${shown} of ${rows.length}` : `${rows.length} ${rows.length === 1 ? 'row' : 'rows'}`;
     $('.no-match-row', wrap).classList.toggle('hidden', shown > 0);
   });
 
@@ -242,6 +243,29 @@
       + part('warn', 'Warnings (FLAG):', s.flags);
   }
 
+  // Status summary above a list: one button per status with its count, in the
+  // order a request moves through them. Clicking one shows only those rows.
+  // Rows need data-status; the list must use table(..., search).
+  const STATUS_ORDER = ['DRAFT', 'BLOCKED', 'PENDING_APPROVAL', 'APPROVED', 'PUSHED', 'VERIFIED', 'TRANSFERRED', 'PUSH_FAILED', 'VERIFY_FAILED', 'REJECTED', 'CANCELLED'];
+  function statusBar(statuses) {
+    const count = {};
+    statuses.forEach((s) => { count[s] = (count[s] || 0) + 1; });
+    const keys = Object.keys(count).sort((a, b) => ((STATUS_ORDER.indexOf(a) + 1) || 99) - ((STATUS_ORDER.indexOf(b) + 1) || 99));
+    if (keys.length < 2) return '';
+    return `<div class="status-bar" role="group" aria-label="Filter by status"><button type="button" class="status-chip active" data-status="">All <b>${statuses.length}</b></button>${
+      keys.map((k) => `<button type="button" class="status-chip" data-status="${esc(k)}"><span class="pill ${esc(k)}">${esc(pillText(k))}</span> <b>${count[k]}</b></button>`).join('')}</div>`;
+  }
+  document.addEventListener('click', (e) => {
+    const chip = e.target.closest ? e.target.closest('.status-chip') : null;
+    if (!chip) return;
+    const bar = chip.parentNode;
+    $$('.status-chip', bar).forEach((c) => c.classList.toggle('active', c === chip));
+    const want = chip.dataset.status;
+    $$('#view tbody tr[data-status]').forEach((tr) => tr.classList.toggle('status-out', !!want && tr.dataset.status !== want));
+    const box = $('#view .table-filter');
+    if (box) box.dispatchEvent(new Event('input', { bubbles: true })); // recount, and keep any typed search
+  });
+
   function table(headers, rows, emptyText, search) {
     if (!rows.length) return `<div class="card empty"><span class="empty-ic">${icon('inbox')}</span>${esc(emptyText || 'Nothing here.')}</div>`;
     // A header may be [text, className] to align its column.
@@ -285,5 +309,5 @@
     input.addEventListener('blur', () => setTimeout(() => box.classList.add('hidden'), 150));
   }
 
-  window.UI = { S, esc, $, $$, icon, pill, dt, nice, shortId, evidence, facts, has, setView, toast, modal, closeModal, formModal, ask, pageHead, req, check, act, whName, warehouseOptions, reasonOptions, reason, checkBox, table, attachItemPicker };
+  window.UI = { S, esc, $, $$, icon, pill, dt, nice, shortId, evidence, facts, statusBar, has, setView, toast, modal, closeModal, formModal, ask, pageHead, req, check, act, whName, warehouseOptions, reasonOptions, reason, checkBox, table, attachItemPicker };
 })();

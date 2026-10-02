@@ -188,6 +188,13 @@ tr.unread td { font-weight: 600; }
 tr.unread td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 tr.read td { color: var(--muted); }
 tr.filtered-out { display: none; }
+/* Status summary above a list: counts per status, click to filter. */
+.status-bar { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; }
+.status-chip { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px 0 6px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); color: var(--ink); font: inherit; font-size: 13px; cursor: pointer; transition: border-color .12s, box-shadow .12s, background .12s; }
+.status-chip:first-child { padding-left: 14px; font-weight: 600; }
+.status-chip b { font-weight: 700; }
+.status-chip:hover { border-color: #c7cfdd; }
+.status-chip.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-bg); background: var(--accent-bg); }
 .no-match { padding: 28px 16px; text-align: center; color: var(--muted); }
 /* The item search list drops below its row, so this table must not clip. */
 .lines-wrap { overflow: visible; }
@@ -972,11 +979,12 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
     const rows = $$('tbody tr:not(.no-match-row)', wrap);
     let shown = 0;
     rows.forEach((tr) => {
-      const hit = !text || tr.textContent.toLowerCase().includes(text) || $$('input:not([type="checkbox"])', tr).some((i) => i.value.toLowerCase().includes(text));
+      // A row hidden by the status filter (see statusBar) stays hidden whatever is typed.
+      const hit = !tr.classList.contains('status-out') && (!text || tr.textContent.toLowerCase().includes(text) || $$('input:not([type="checkbox"])', tr).some((i) => i.value.toLowerCase().includes(text)));
       tr.classList.toggle('filtered-out', !hit);
       if (hit) shown += 1;
     });
-    $('.table-count', tools).textContent = text ? `${shown} of ${rows.length}` : `${rows.length} ${rows.length === 1 ? 'row' : 'rows'}`;
+    $('.table-count', tools).textContent = shown < rows.length ? `${shown} of ${rows.length}` : `${rows.length} ${rows.length === 1 ? 'row' : 'rows'}`;
     $('.no-match-row', wrap).classList.toggle('hidden', shown > 0);
   });
 
@@ -1108,6 +1116,29 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
       + part('warn', 'Warnings (FLAG):', s.flags);
   }
 
+  // Status summary above a list: one button per status with its count, in the
+  // order a request moves through them. Clicking one shows only those rows.
+  // Rows need data-status; the list must use table(..., search).
+  const STATUS_ORDER = ['DRAFT', 'BLOCKED', 'PENDING_APPROVAL', 'APPROVED', 'PUSHED', 'VERIFIED', 'TRANSFERRED', 'PUSH_FAILED', 'VERIFY_FAILED', 'REJECTED', 'CANCELLED'];
+  function statusBar(statuses) {
+    const count = {};
+    statuses.forEach((s) => { count[s] = (count[s] || 0) + 1; });
+    const keys = Object.keys(count).sort((a, b) => ((STATUS_ORDER.indexOf(a) + 1) || 99) - ((STATUS_ORDER.indexOf(b) + 1) || 99));
+    if (keys.length < 2) return '';
+    return `<div class="status-bar" role="group" aria-label="Filter by status"><button type="button" class="status-chip active" data-status="">All <b>${statuses.length}</b></button>${
+      keys.map((k) => `<button type="button" class="status-chip" data-status="${esc(k)}"><span class="pill ${esc(k)}">${esc(pillText(k))}</span> <b>${count[k]}</b></button>`).join('')}</div>`;
+  }
+  document.addEventListener('click', (e) => {
+    const chip = e.target.closest ? e.target.closest('.status-chip') : null;
+    if (!chip) return;
+    const bar = chip.parentNode;
+    $$('.status-chip', bar).forEach((c) => c.classList.toggle('active', c === chip));
+    const want = chip.dataset.status;
+    $$('#view tbody tr[data-status]').forEach((tr) => tr.classList.toggle('status-out', !!want && tr.dataset.status !== want));
+    const box = $('#view .table-filter');
+    if (box) box.dispatchEvent(new Event('input', { bubbles: true })); // recount, and keep any typed search
+  });
+
   function table(headers, rows, emptyText, search) {
     if (!rows.length) return `<div class="card empty"><span class="empty-ic">${icon('inbox')}</span>${esc(emptyText || 'Nothing here.')}</div>`;
     // A header may be [text, className] to align its column.
@@ -1151,14 +1182,14 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
     input.addEventListener('blur', () => setTimeout(() => box.classList.add('hidden'), 150));
   }
 
-  window.UI = { S, esc, $, $$, icon, pill, dt, nice, shortId, evidence, facts, has, setView, toast, modal, closeModal, formModal, ask, pageHead, req, check, act, whName, warehouseOptions, reasonOptions, reason, checkBox, table, attachItemPicker };
+  window.UI = { S, esc, $, $$, icon, pill, dt, nice, shortId, evidence, facts, statusBar, has, setView, toast, modal, closeModal, formModal, ask, pageHead, req, check, act, whName, warehouseOptions, reasonOptions, reason, checkBox, table, attachItemPicker };
 })();
 
 </script>
   <script>
 /* Inventory Adjustment (IA) and Transfer Order (TO) screens. */
 (function () {
-  const { S, esc, $, $$, pill, dt, nice, shortId, facts, has, setView, toast, modal, closeModal, ask, pageHead, req, act, whName, warehouseOptions, reasonOptions, reason, checkBox, table, attachItemPicker } = UI;
+  const { S, esc, $, $$, pill, dt, nice, shortId, facts, statusBar, has, setView, toast, modal, closeModal, ask, pageHead, req, act, whName, warehouseOptions, reasonOptions, reason, checkBox, table, attachItemPicker } = UI;
 
   const NAMES = { ia: 'Inventory Adjustment', to: 'Transfer Order' };
 
@@ -1172,12 +1203,12 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
     });
     setView(`${head}<p class="muted">Loading…</p>`);
     const { rows } = await API.get(`/${mod}/requests?scope=${scope}`);
-    const body = rows.map((r) => `<tr class="clickable" data-go="#/${mod}/${r.ROWID}">
+    const body = rows.map((r) => `<tr class="clickable" data-go="#/${mod}/${r.ROWID}" data-status="${esc(r.status)}">
       <td><b>${esc(r.request_no)}</b></td><td>${pill(r.status)}</td>
       <td>${mod === 'ia' ? esc(whName(r.warehouse_id)) : `${esc(whName(r.source_wh))} → ${esc(whName(r.dest_wh))}`}</td>
       <td>${esc((reason(mod.toUpperCase(), r.reason_code) || {}).label || r.reason_code)}</td>
       <td>${esc(r.submitter_name)}</td><td class="nowrap">${dt(r.submitted_at || r.created_at)}</td></tr>`);
-    setView(`${head}
+    setView(`${head}${statusBar(rows.map((r) => r.status))}
       ${table(['Request', 'Status', mod === 'ia' ? 'Warehouse' : 'Route', 'Reason', 'Submitted by', 'Submitted'], body, scope === 'approval' ? 'Nothing is waiting for your approval.' : 'No requests yet.', 'Search by number, status, warehouse, person…')}`);
     $$('[data-go]').forEach((tr) => tr.addEventListener('click', () => { location.hash = tr.dataset.go; }));
     const newBtn = $('#newReq');
@@ -1192,11 +1223,11 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
     const since = (r) => String(r.pushed_at || r.submitted_at || r.created_at || '');
     const body = all.slice().sort((a, b) => since(a).localeCompare(since(b))).map((r) => {
       const o = overdue.find((x) => String(x.ROWID) === String(r.ROWID));
-      return `<tr class="clickable" data-go="#/to/${r.ROWID}"><td><b>${esc(r.request_no)}</b></td><td>${pill(r.status)}</td>
+      return `<tr class="clickable" data-go="#/to/${r.ROWID}" data-status="${esc(r.status)}"><td><b>${esc(r.request_no)}</b></td><td>${pill(r.status)}</td>
       <td>${esc(whName(r.source_wh))} → ${esc(whName(r.dest_wh))}</td><td>${esc(r.submitter_name)}</td>
       <td class="nowrap">${dt(r.pushed_at || r.submitted_at)}</td><td>${overdueIds.has(String(r.ROWID)) ? `<span class="pill LOCK">${Math.floor(o.age_days)} days — overdue (TO-6)</span>` : ''}</td></tr>`;
     });
-    setView(`${head}
+    setView(`${head}${statusBar(all.map((r) => r.status))}
       ${table(['Transfer', 'Status', 'Route', 'Requester', 'Since', 'Age'], body, 'No open transfers.', 'Search transfers')}`);
     $$('[data-go]').forEach((tr) => tr.addEventListener('click', () => { location.hash = tr.dataset.go; }));
   }

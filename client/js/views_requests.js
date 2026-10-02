@@ -1,6 +1,6 @@
 /* Inventory Adjustment (IA) and Transfer Order (TO) screens. */
 (function () {
-  const { S, esc, $, $$, pill, dt, nice, shortId, facts, has, setView, toast, modal, closeModal, ask, pageHead, req, act, whName, warehouseOptions, reasonOptions, reason, checkBox, table, attachItemPicker } = UI;
+  const { S, esc, $, $$, pill, dt, nice, shortId, facts, statusBar, has, setView, toast, modal, closeModal, ask, pageHead, req, act, whName, warehouseOptions, reasonOptions, reason, checkBox, table, attachItemPicker } = UI;
 
   const NAMES = { ia: 'Inventory Adjustment', to: 'Transfer Order' };
 
@@ -14,12 +14,12 @@
     });
     setView(`${head}<p class="muted">Loading…</p>`);
     const { rows } = await API.get(`/${mod}/requests?scope=${scope}`);
-    const body = rows.map((r) => `<tr class="clickable" data-go="#/${mod}/${r.ROWID}">
+    const body = rows.map((r) => `<tr class="clickable" data-go="#/${mod}/${r.ROWID}" data-status="${esc(r.status)}">
       <td><b>${esc(r.request_no)}</b></td><td>${pill(r.status)}</td>
       <td>${mod === 'ia' ? esc(whName(r.warehouse_id)) : `${esc(whName(r.source_wh))} → ${esc(whName(r.dest_wh))}`}</td>
       <td>${esc((reason(mod.toUpperCase(), r.reason_code) || {}).label || r.reason_code)}</td>
       <td>${esc(r.submitter_name)}</td><td class="nowrap">${dt(r.submitted_at || r.created_at)}</td></tr>`);
-    setView(`${head}
+    setView(`${head}${statusBar(rows.map((r) => r.status))}
       ${table(['Request', 'Status', mod === 'ia' ? 'Warehouse' : 'Route', 'Reason', 'Submitted by', 'Submitted'], body, scope === 'approval' ? 'Nothing is waiting for your approval.' : 'No requests yet.', 'Search by number, status, warehouse, person…')}`);
     $$('[data-go]').forEach((tr) => tr.addEventListener('click', () => { location.hash = tr.dataset.go; }));
     const newBtn = $('#newReq');
@@ -34,11 +34,11 @@
     const since = (r) => String(r.pushed_at || r.submitted_at || r.created_at || '');
     const body = all.slice().sort((a, b) => since(a).localeCompare(since(b))).map((r) => {
       const o = overdue.find((x) => String(x.ROWID) === String(r.ROWID));
-      return `<tr class="clickable" data-go="#/to/${r.ROWID}"><td><b>${esc(r.request_no)}</b></td><td>${pill(r.status)}</td>
+      return `<tr class="clickable" data-go="#/to/${r.ROWID}" data-status="${esc(r.status)}"><td><b>${esc(r.request_no)}</b></td><td>${pill(r.status)}</td>
       <td>${esc(whName(r.source_wh))} → ${esc(whName(r.dest_wh))}</td><td>${esc(r.submitter_name)}</td>
       <td class="nowrap">${dt(r.pushed_at || r.submitted_at)}</td><td>${overdueIds.has(String(r.ROWID)) ? `<span class="pill LOCK">${Math.floor(o.age_days)} days — overdue (TO-6)</span>` : ''}</td></tr>`;
     });
-    setView(`${head}
+    setView(`${head}${statusBar(all.map((r) => r.status))}
       ${table(['Transfer', 'Status', 'Route', 'Requester', 'Since', 'Age'], body, 'No open transfers.', 'Search transfers')}`);
     $$('[data-go]').forEach((tr) => tr.addEventListener('click', () => { location.hash = tr.dataset.go; }));
   }
