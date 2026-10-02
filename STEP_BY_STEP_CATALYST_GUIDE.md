@@ -117,6 +117,7 @@ The subsystem needs a **refresh token** so it can call Zoho Inventory on the ser
 
 > **Done on 2026-10-02 for the TEST org** (Testing Company, 941121209): both `secrets.json` files hold the Self Client ID and Secret; `inventory_api` has the read + write refresh token and `balance_audit` the read-only one. **Test Zoho connection** passes.
 > **Easier way for steps 4–5 and Step 6:** run `node setup/zoho_keys.js` in a terminal. It asks for the Client ID, Client Secret and the two generated codes, shows the scope to paste for each, and writes the refresh tokens into both `secrets.json` files. Nothing has to be pasted into a command or a chat.
+> **Bins need a wider scope.** The bin dropdowns read `GET /storagelocations`, which the scope list below does not allow. The test org now uses `ZohoInventory.FullAccess.all` for `inventory_api`. Find the narrow scope for bins before the live org.
 > Before using the **live** org, create a new Self Client (or regenerate the secret): the test secret was shared in a chat.
 
 1. Open https://api-console.zoho.com → **Add Client** → **Self Client** → **Create** → **OK**.
@@ -276,7 +277,7 @@ The Zoho API field names below are the best-known names but **must be confirmed*
 > |---|---|
 > | 1 | **Passed.** `IA-20261002-027224` (+1 DVW-1617, Head Office) reached VERIFIED. Zoho creates the reason itself when the label is new, and posts to **Cost of Goods Sold** by default — accounting to confirm the account |
 > | 2 | **Passed.** Adjustment found by reference number; transfer found by transfer order number |
-> | 3 | Not run — needs a bin-tracked warehouse in Zoho |
+> | 3 | **Passed for transfers.** `TO-20261002-034130` moved 1 × DVW-1617 from Warehouse QC / Default Area to Head Office / Package Area. Bins are sent as `from_storages` / `to_storages` with the bin's `storage_id`. The adjustment form (`storages`) is built the same way but not yet tried |
 > | 4 | **Passed.** `TO-20261002-026125` went PUSHED (in transit) → TRANSFERRED. Zoho needs `transfer_order_number` (the TO-… number is sent) and a `date` on `markastransferred` |
 > | 5, 6, 7 | Not run — the test org has no purchase orders and no sales returns. Create the bad cases first. The Balance Audit dry run itself works (`py -3.9 run_local.py`, 0 findings) |
 >

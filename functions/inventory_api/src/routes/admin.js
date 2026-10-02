@@ -50,7 +50,9 @@ r.post('/users', wrap(async (req, res) => {
 // ---- Warehouses ----
 r.get('/warehouses', wrap(async (req, res) => res.json({ rows: await req.ctx.db.queryAll('warehouses') })));
 
-// Pulls warehouses/locations from Zoho; keeps the Admin's bin_tracked choice.
+// Pulls warehouses/locations from Zoho. A warehouse that has bins in Zoho is
+// marked bin-tracked (Zoho refuses writes without a bin there); where Zoho has
+// none, the Admin's own choice is kept.
 r.post('/warehouses/sync', wrap(async (req, res) => {
   const zohoList = await req.ctx.zoho.listWarehouses();
   const rows = await req.ctx.db.queryAll('warehouses');
@@ -58,12 +60,14 @@ r.post('/warehouses/sync', wrap(async (req, res) => {
   let created = 0;
   let updated = 0;
   for (const w of zohoList) {
+    let hasBins = false;
+    try { hasBins = (await req.ctx.zoho.listBins(w.zoho_warehouse_id)).length > 0; } catch (e) { /* key cannot read bins: leave as is */ }
     const cur = byId.get(w.zoho_warehouse_id);
     if (cur) {
-      await req.ctx.db.update('warehouses', cur.ROWID, { name: w.name, active: w.active });
+      await req.ctx.db.update('warehouses', cur.ROWID, { name: w.name, active: w.active, ...(hasBins ? { bin_tracked: true } : {}) });
       updated++;
     } else {
-      await req.ctx.db.insert('warehouses', { zoho_warehouse_id: w.zoho_warehouse_id, name: w.name, active: w.active, bin_tracked: false });
+      await req.ctx.db.insert('warehouses', { zoho_warehouse_id: w.zoho_warehouse_id, name: w.name, active: w.active, bin_tracked: hasBins });
       created++;
     }
   }

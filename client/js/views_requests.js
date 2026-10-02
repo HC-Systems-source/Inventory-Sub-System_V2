@@ -127,10 +127,56 @@
     if (wanted.length) refreshHints(st);
   }
 
+  // ---- Bins: the warehouse's real bins, read from Zoho, with how many of the item each holds ----
+  // A line stores the bin's Zoho ID; that is what Zoho needs when the request is written.
+  function binOptions(st, l, wh, val) {
+    const cur = val === undefined || val === null ? '' : String(val);
+    if (!l.item_id || !wh) return `<option value="${esc(cur)}">—</option>`;
+    const list = st.bins[stockKey(l.item_id, wh)];
+    if (list === undefined) return `<option value="${esc(cur)}">Loading bins…</option>`;
+    if (!list.length) return '<option value="">No bins here</option>';
+    return `<option value="">— choose —</option>${list.map((b) => `<option value="${esc(b.id)}"${b.id === cur ? ' selected' : ''}>${esc(b.name)}${b.qty === null ? '' : ` (${b.qty})`}</option>`).join('')}`;
+  }
+  function refreshBins(st) {
+    if (!st.root) return;
+    const h = st.header;
+    // When there is one obvious bin it is filled in: the only bin, or for stock going out the only bin that holds the item.
+    const obvious = (list, out) => { const c = list.filter((b) => !out || b.qty > 0); return c.length === 1 ? c[0].id : ''; };
+    $$('tr[data-i]', st.root).forEach((tr) => {
+      const l = st.lines[Number(tr.dataset.i)];
+      if (!l || !l.item_id) return;
+      const fill = (sel, key, wh, out) => {
+        const el = $(sel, tr);
+        const list = wh ? st.bins[stockKey(l.item_id, wh)] : undefined;
+        if (!el || list === undefined) return;
+        if (!list.some((b) => b.id === String(l[key] || ''))) l[key] = obvious(list, out);
+        el.innerHTML = binOptions(st, l, wh, l[key]);
+        el.value = l[key] || '';
+      };
+      if (st.mod === 'ia') fill('.f-bin', 'bin_id', h.warehouse_id, Number(l.qty) < 0);
+      else { fill('.f-sbin', 'source_bin', h.source_wh, true); fill('.f-dbin', 'dest_bin', h.dest_wh, false); }
+    });
+  }
+  async function loadBins(st) {
+    const h = st.header;
+    const whs = (st.mod === 'ia' ? [h.warehouse_id] : [h.source_wh, h.dest_wh]).filter(Boolean);
+    const wanted = [];
+    st.lines.forEach((l) => { if (l.item_id) whs.forEach((wh) => { const k = stockKey(l.item_id, wh); if (st.bins[k] === undefined && !wanted.includes(k)) wanted.push(k); }); });
+    await Promise.all(wanted.map(async (k) => {
+      const [itemId, wh] = k.split('|');
+      try {
+        st.bins[k] = (await API.get(`/zoho/bins?item_id=${encodeURIComponent(itemId)}&warehouse_id=${encodeURIComponent(wh)}`)).bins || [];
+      } catch (e) {
+        st.bins[k] = [];
+      }
+    }));
+    if (wanted.length) refreshBins(st);
+  }
+
   // `popup` shows the form in a dialog over the current page (used for new requests).
   // `seed` = { header, lines } starts the form as a copy of an earlier request.
   async function form(mod, id, findingId, popup, seed) {
-    const st = { mod, id: id || null, finding: null, header: {}, lines: [blankLine(mod)], check: null, popup: !!popup, stock: {} };
+    const st = { mod, id: id || null, finding: null, header: {}, lines: [blankLine(mod)], check: null, popup: !!popup, stock: {}, bins: {} };
     if (id) {
       const d = await API.get(`/${mod}/requests/${id}`);
       if (!['DRAFT', 'BLOCKED'].includes(d.request.status)) { location.hash = `#/${mod}/${id}`; return; }
@@ -186,8 +232,8 @@
       <td><div class="item-picker"><input class="f-item" value="${esc(l.item_id ? (l.item_name || l.sku || '') : '')}" placeholder="Search by SKU or name (2+ letters)"></div><div class="stock">${stockHint(st, l)}</div></td>
       <td><input class="f-qty num" type="number" step="any"${isPair || mod === 'to' ? ' min="0"' : ''} value="${esc(isPair && l.qty !== '' ? Math.abs(l.qty) : l.qty)}"></td>
       ${mod === 'ia'
-        ? `<td><input class="f-bin" value="${esc(l.bin_id)}"></td><td><input class="f-binqty num" type="number" step="any" value="${esc(l.bin_qty === null ? '' : l.bin_qty)}"${l.autoBin ? ' data-auto="1"' : ''}></td>`
-        : `<td><input class="f-sbin" value="${esc(l.source_bin)}"></td><td><input class="f-dbin" value="${esc(l.dest_bin)}"></td>`}
+        ? `<td><select class="f-bin">${binOptions(st, l, h.warehouse_id, l.bin_id)}</select></td><td><input class="f-binqty num" type="number" step="any" value="${esc(l.bin_qty === null ? '' : l.bin_qty)}"${l.autoBin ? ' data-auto="1"' : ''}></td>`
+        : `<td><select class="f-sbin">${binOptions(st, l, h.source_wh, l.source_bin)}</select></td><td><select class="f-dbin">${binOptions(st, l, h.dest_wh, l.dest_bin)}</select></td>`}
       <td class="cell-actions">${isPair ? '' : `<button class="btn btn-plain btn-sm btn-icon f-del" type="button" title="Remove this line" aria-label="Remove line ${i + 1}">✕</button>`}</td></tr>`).join('');
 
     const sameWh = mod === 'to' && h.source_wh && String(h.source_wh) === String(h.dest_wh);
@@ -314,6 +360,7 @@
     const add = $('#f-add');
     if (add) add.addEventListener('click', () => { sync(); st.lines.push(blankLine(mod)); renderForm(st); focusRow(st.lines.length - 1, '.f-item'); });
     loadStock(st);
+    loadBins(st);
     $('#f-save').addEventListener('click', (e) => act(e.target, () => save(st, false)));
     $('#f-submit').addEventListener('click', (e) => act(e.target, () => (mod === 'to' ? confirmTransfer(st) : save(st, true))));
   }
@@ -493,9 +540,10 @@
     let lastCheck = null;
     try { lastCheck = r.last_check ? JSON.parse(r.last_check) : null; } catch (e) { /* ignore */ }
 
+    const bin = (v) => esc((d.bins || {})[v] || v || '—');
     const lines = d.lines.map((l, i) => (mod === 'ia'
-      ? `<tr><td>${i + 1}</td><td class="nowrap"><b>${esc(l.sku || '—')}</b></td><td>${esc(l.item_name || '—')}</td><td class="num">${esc(l.qty)}</td><td>${esc(l.bin_id || '—')}</td><td class="num">${esc(l.bin_qty === null || l.bin_qty === undefined || l.bin_qty === '' ? '—' : l.bin_qty)}</td></tr>`
-      : `<tr><td>${i + 1}</td><td class="nowrap"><b>${esc(l.sku || '—')}</b></td><td>${esc(l.item_name || '—')}</td><td class="num">${esc(l.qty)}</td><td>${esc(l.source_bin || '—')}</td><td>${esc(l.dest_bin || '—')}</td></tr>`));
+      ? `<tr><td>${i + 1}</td><td class="nowrap"><b>${esc(l.sku || '—')}</b></td><td>${esc(l.item_name || '—')}</td><td class="num">${esc(l.qty)}</td><td>${bin(l.bin_id)}</td><td class="num">${esc(l.bin_qty === null || l.bin_qty === undefined || l.bin_qty === '' ? '—' : l.bin_qty)}</td></tr>`
+      : `<tr><td>${i + 1}</td><td class="nowrap"><b>${esc(l.sku || '—')}</b></td><td>${esc(l.item_name || '—')}</td><td class="num">${esc(l.qty)}</td><td>${bin(l.source_bin)}</td><td>${bin(l.dest_bin)}</td></tr>`));
 
     // Least destructive on the left, the main action on the right.
     const btn = [];

@@ -3,7 +3,6 @@
 const { makeService } = require('./requests');
 const { rules } = require('../guardrails/ia_rules');
 const { q } = require('../lib/db');
-const { boolSetting } = require('../lib/settings');
 
 const str = (v, max = 255) => String(v === undefined || v === null ? '' : v).trim().slice(0, max);
 
@@ -56,14 +55,13 @@ const service = makeService({
   }),
 
   async pushToZoho(ctx, request, lines, { isRetry, log }) {
-    const s = await ctx.settings();
     // Duplicate guard: the request number is the Zoho reference number.
     const existing = await ctx.zoho.findAdjustmentByReference(request.request_no);
     if (existing) {
       await log('ADOPT_EXISTING', { reference_number: request.request_no, is_retry: isRetry }, existing, 'OK');
       return { fields: { zoho_adjustment_id: String(existing.inventory_adjustment_id) } };
     }
-    const payload = ctx.zoho.buildAdjustmentPayload(request, lines, await reasonLabel(ctx, request.reason_code), boolSetting(s, 'zoho_send_bins'));
+    const payload = ctx.zoho.buildAdjustmentPayload(request, lines, await reasonLabel(ctx, request.reason_code));
     const adj = await ctx.zoho.createAdjustment(payload);
     await log('CREATE_ADJUSTMENT', payload, adj, 'OK');
     return { fields: { zoho_adjustment_id: String(adj.inventory_adjustment_id) } };

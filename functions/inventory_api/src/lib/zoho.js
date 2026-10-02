@@ -39,6 +39,11 @@ function fields() {
 // ---- OAuth access token --------------------------------------------------
 // Preferred: Catalyst Connections SDK (token cached in Catalyst Cache so every
 // function instance shares one token). Fallback: in-memory cache.
+// Bins of a warehouse change rarely; keep them for ten minutes per function instance.
+const binCache = new Map();
+// A bin chosen in the form is a Zoho storage_id (all digits). Older rows hold free text.
+const isBinId = (v) => /^\d+$/.test(String(v || ''));
+
 let memToken = null;
 let memExpiry = 0;
 
@@ -127,6 +132,24 @@ class Zoho {
     }));
   }
 
+  // ---- Bins (Zoho calls them storage locations) ----
+  // Verified on the test org: GET /storagelocations?location_id= lists a
+  // warehouse's bins; adding item_id returns only the bins that hold the item,
+  // with its quantity. Needs a scope wider than settings.READ.
+  async listBins(warehouseId, itemId) {
+    const key = String(warehouseId);
+    if (!itemId) {
+      const hit = binCache.get(key);
+      if (hit && Date.now() - hit.at < 600000) return hit.bins;
+    }
+    const r = await this.call('GET', '/storagelocations', { query: { location_id: warehouseId, item_id: itemId } });
+    const bins = (r.storage_locations || [])
+      .filter((b) => String(b.location_id) === key && Number(b.status) !== 0)
+      .map((b) => ({ id: String(b.storage_id), name: b.name, qty: Number(b.balance_quantity || 0) }));
+    if (!itemId) binCache.set(key, { at: Date.now(), bins });
+    return bins;
+  }
+
   // ---- Items ----
   async searchItems(text) {
     const r = await this.call('GET', '/items', { query: { search_text: text, per_page: 25 } });
@@ -162,9 +185,9 @@ class Zoho {
   }
 
   // ---- Inventory Adjustments (IA push + IA-7 verify) ----
-  // VERIFY: line field names (quantity_adjusted + location_id/warehouse_id) and
-  // the bin payload. Bins are only sent when the setting zoho_send_bins = true.
-  buildAdjustmentPayload(reqRow, lines, reasonLabel, sendBins) {
+  // Verified on the test org: quantity_adjusted + location_id per line. A line's
+  // bin goes in `storages` with in_quantity (stock added) or out_quantity (removed).
+  buildAdjustmentPayload(reqRow, lines, reasonLabel) {
     return {
       date: String(reqRow.submitted_at || '').slice(0, 10) || undefined,
       reason: reasonLabel,
@@ -173,7 +196,10 @@ class Zoho {
       adjustment_type: 'quantity',
       line_items: lines.map((l) => {
         const li = { item_id: l.item_id, quantity_adjusted: Number(l.qty), [this.f.id]: reqRow.warehouse_id };
-        if (sendBins && l.bin_id) li.storages = [{ storage_id: l.bin_id, quantity: Math.abs(Number(l.qty)) }]; // VERIFY
+        if (isBinId(l.bin_id)) {
+          const n = Math.abs(Number(l.bin_qty === null || l.bin_qty === undefined || l.bin_qty === '' ? l.qty : l.bin_qty));
+          li.storages = [{ storage_id: String(l.bin_id), [Number(l.qty) < 0 ? 'out_quantity' : 'in_quantity']: n }];
+        }
         return li;
       }),
     };
@@ -207,7 +233,13 @@ class Zoho {
       [this.f.toTo]: reqRow.dest_wh,
       description: `${reqRow.request_no} — Inventory Subsystem${reqRow.so_number ? ` — SO ${reqRow.so_number}` : ''}`,
       is_intransit_order: !!inTransit,
-      line_items: lines.map((l) => ({ item_id: l.item_id, name: l.item_name || undefined, quantity_transfer: Number(l.qty) })),
+      // Where bins are on, Zoho refuses the transfer ("Associate bin details")
+      // unless each line says which bin the stock leaves and which it enters.
+      line_items: lines.map((l) => ({
+        item_id: l.item_id, name: l.item_name || undefined, quantity_transfer: Number(l.qty),
+        ...(isBinId(l.source_bin) ? { from_storages: [{ storage_id: String(l.source_bin), out_quantity: Number(l.qty) }] } : {}),
+        ...(isBinId(l.dest_bin) ? { to_storages: [{ storage_id: String(l.dest_bin), in_quantity: Number(l.qty) }] } : {}),
+      })),
     };
   }
 
@@ -284,4 +316,4 @@ class Zoho {
   }
 }
 
-module.exports = { Zoho, ZohoError, fields };
+module.exports = { Zoho, ZohoError, fields, isBinId };

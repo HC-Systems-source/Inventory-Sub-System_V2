@@ -8,6 +8,7 @@ const { numSetting } = require('../lib/settings');
 const { runGuardrails } = require('../guardrails/engine');
 const { OPEN_FINDING } = require('../guardrails/common');
 const { notify } = require('../lib/notify');
+const { isBinId } = require('../lib/zoho');
 const { badRequest, forbidden, notFound, conflict } = require('../lib/errors');
 
 const EDITABLE = ['DRAFT', 'BLOCKED'];
@@ -31,7 +32,14 @@ function makeService(def) {
     const rid = q(request.ROWID);
     const audit = await ctx.db.queryAll('guardrail_audit_log', `request_type = ${q(def.type)} AND request_id = ${rid}`);
     const pushes = (await ctx.db.queryAll('zoho_push_log', `request_type = ${q(def.type)} AND request_id = ${rid}`)).filter((p) => p.operation !== 'CLAIM');
-    return { request, lines, audit, pushes };
+    // Lines store a bin as its Zoho ID; send the names along so the page can show them.
+    const bins = {};
+    if (lines.some((l) => [l.bin_id, l.source_bin, l.dest_bin].some(isBinId))) {
+      for (const wh of new Set([request.warehouse_id, request.source_wh, request.dest_wh].filter(Boolean))) {
+        try { for (const b of await ctx.zoho.listBins(wh)) bins[b.id] = b.name; } catch (e) { /* names are a nicety */ }
+      }
+    }
+    return { request, lines, audit, pushes, bins };
   }
 
   async function list(ctx, scope) {

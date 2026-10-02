@@ -264,8 +264,13 @@ async function expectOk(res, label) {
   assert.ok(r.check.results.some((x) => x.rule_id === 'TO-3' && x.outcome === 'BLOCK'));
 
   // Good TO -> PUSHED (in transit) -> receive -> TRANSFERRED
-  r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', lines: [{ item_id: 'I1', sku: 'SOFA-GRY', qty: 3 }], confirmed: true, balances_shown: [{ item_id: 'I1', stock_on_hand: 10 }], submit: true }), 'to ok');
+  r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', lines: [{ item_id: 'I1', sku: 'SOFA-GRY', qty: 3, source_bin: '9001', dest_bin: '9002' }], confirmed: true, balances_shown: [{ item_id: 'I1', stock_on_hand: 10 }], submit: true }), 'to ok');
   assert.strictEqual(r.request.status, 'PUSHED', JSON.stringify(r.check && r.check.summary));
+  // Bins chosen in the form (Zoho storage IDs) go to Zoho on each line
+  const sentLine = zoho.transfers[zoho.transfers.length - 1].line_items[0];
+  assert.deepStrictEqual(sentLine.from_storages, [{ storage_id: '9001', out_quantity: 3 }]);
+  assert.deepStrictEqual(sentLine.to_storages, [{ storage_id: '9002', in_quantity: 3 }]);
+  assert.strictEqual(zoho.adjustments[0].line_items[0].storages, undefined, 'no bin chosen, none sent');
   const toId = r.request.ROWID;
   r = await expectOk(await call('POST', `/api/to/requests/${toId}/receive`), 'receive');
   assert.strictEqual(r.request.status, 'TRANSFERRED');
