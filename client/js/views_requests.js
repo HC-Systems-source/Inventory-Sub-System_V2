@@ -56,22 +56,16 @@
   const activeWarehouses = () => S.meta.warehouses.filter((w) => w.active);
   const hasContent = (st) => !!(st.header.reason_code || st.header.reference_no || st.header.notes || st.lines.some((l) => l.item_id));
 
-  // New form: start from the warehouses used last time; pick the only choice when there is just one.
+
   // The reason is never guessed from history — it is part of the audit trail (IA-2 / TO-3).
+  // A new form starts with "— choose —" in every dropdown. The warehouse is not
+  // carried over from the last request (the user asked for this on 2026-10-02):
+  // an adjustment or transfer must never land in a warehouse nobody picked.
   function applyDefaults(st) {
-    const h = st.header;
-    const last = store.get(`last.${st.mod}`) || {};
-    const active = activeWarehouses();
-    const ok = (id) => (active.some((w) => String(w.id) === String(id)) ? id : '');
-    if (st.mod === 'ia') h.warehouse_id = ok(last.warehouse_id) || (active.length === 1 ? active[0].id : '');
-    else { h.source_wh = ok(last.source_wh); h.dest_wh = ok(last.dest_wh); }
-    const reasons = S.meta.reasons.filter((r) => r.module === st.mod.toUpperCase());
-    if (reasons.length === 1) h.reason_code = reasons[0].code;
-    st.prefilled = !!(h.warehouse_id || h.source_wh || h.dest_wh);
+    st.prefilled = false;
   }
   function rememberChoices(st) {
-    const h = st.header;
-    store.set(`last.${st.mod}`, st.mod === 'ia' ? { warehouse_id: h.warehouse_id } : { source_wh: h.source_wh, dest_wh: h.dest_wh });
+    store.set(`last.${st.mod}`, null); // clears what earlier versions remembered
     store.set(`unsaved.${st.mod}`, null);
   }
   // A new request that was typed but never saved is kept here, so a closed tab does not lose it.
