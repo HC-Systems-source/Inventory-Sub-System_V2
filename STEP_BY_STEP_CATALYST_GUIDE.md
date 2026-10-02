@@ -202,6 +202,7 @@ Now:
 Open the web client URL from Step 7 and log in as the **BOOTSTRAP_ADMIN_EMAIL** user. That user automatically gets the **ADMIN** role on first login.
 
 > **State on 2026-10-01:** `BOOTSTRAP_ADMIN_EMAIL` is `hcmerchandisingasst@gmail.com`. The Development app holds **sample data** in every module (rows marked SAMPLE). Remove it before the first real sync: **Admin → System Health → Remove sample data**.
+> **State on 2026-10-02 (evening):** sample data has been removed; the app shows the Zoho test company's records. The only reason codes are `TEST_COUNT` (IA) and `TEST_REBALANCE` (TO) — add the real ones from Guardrails V3 in **Admin → Reason Codes**, and in **Settings → Findings and Balance Audit** choose which reason a system-recommended correction uses. In preview, the top bar has **Switch user** to act as a second person for approvals.
 > **State on 2026-10-02:** all Var Char columns are now 255 (schema check shows no short columns). Warehouses are synced from Zoho (Head Office, Warehouse QC); the two sample warehouses are inactive. Login is still open for the preview (`PREVIEW_LOGIN=open`) **while live Zoho keys are in place** — set it to `off` and redeploy before anyone else gets the link.
 > To show the screens to someone without Catalyst or Zoho, open `demo/Inventory_Subsystem_Demo.html` (rebuild with `node demo/build.js`).
 
@@ -241,6 +242,8 @@ Steps (console as of October 2026 — **Job Scheduling** is its own service in t
 ## Step 11 — Plug in the existing Balance Audit code (Phase 3)
 
 Already built and tested: **PO received no Bill, PO not received, Pre-order overdue, Sales Return no Credit Note, Credit Note quantity mismatch, Unposted/Draft Adjustment**.
+
+> **State on 2026-10-02:** the six checks listed as "Already built" are verified on the test org, and every finding page now opens with the system's own **What to do** recommendation. The physical-process checks below are still missing. The old code is not on this PC; the open decision is whether the user supplies it or the checks are written new from agreed definitions.
 
 Still to connect: the existing physical-process checks (Stages 0–3: Negative Stock, Wrong-Warehouse SO, Receiving Warehouse mismatch, Transfer From Negative Source, Phantom Adjustment, Duplicate Early-Receipt). That code is not in this folder.
 
