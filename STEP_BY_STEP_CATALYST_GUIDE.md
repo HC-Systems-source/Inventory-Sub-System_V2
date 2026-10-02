@@ -279,7 +279,10 @@ The Zoho API field names below are the best-known names but **must be confirmed*
 > | 2 | **Passed.** Adjustment found by reference number; transfer found by transfer order number |
 > | 3 | **Passed for transfers.** `TO-20261002-034130` moved 1 × DVW-1617 from Warehouse QC / Default Area to Head Office / Package Area. Bins are sent as `from_storages` / `to_storages` with the bin's `storage_id`. The adjustment form (`storages`) is built the same way but not yet tried |
 > | 4 | **Passed.** `TO-20261002-026125` went PUSHED (in transit) → TRANSFERRED. Zoho needs `transfer_order_number` (the TO-… number is sent) and a `date` on `markastransferred` |
-> | 5, 6, 7 | Not run — the test org has no purchase orders and no sales returns. Create the bad cases first. The Balance Audit dry run itself works (`py -3.9 run_local.py`, 0 findings) |
+> | 5 | **Passed.** Draft bill `PO-00003-DRAFT` created from a finding, status draft. Lines come from Zoho's pre-filled bill so they carry the receive IDs; `is_draft: true` is required |
+> | 6 | **Passed.** Draft credit note `CN-00003` created from the `RMA-SUBSYS-001` finding and linked to it. The sales order must have an invoice; `salesreturn_id` goes in the query; the body is Zoho's pre-filled credit note plus `is_draft: true` |
+> | 7 | **Passed.** Balance Audit detected a PO received with no bill, a PO never received and a sales return with no credit note (sample documents PO-00001…3, RMA-SUBSYS-001) |
+> | Bins on adjustments | **Passed.** +1 into a bin (`in_quantity`) and −1 out of a bin (`out_quantity`) both VERIFIED |
 >
 > The approval step by a second person is still untested: the preview login has a single user, so test 1 used `ia3_qty_threshold = 5` (now blank again). Test it once login is on with two users.
 > Test reason codes `TEST_COUNT` (IA) and `TEST_REBALANCE` (TO) were added for these tests; deactivate them before go-live.

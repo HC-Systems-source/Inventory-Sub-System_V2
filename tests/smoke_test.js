@@ -107,6 +107,9 @@ global.fetch = async (url, opts = {}) => {
   const p = u.pathname.replace('/inventory/v1', '');
   const body = opts.body ? JSON.parse(opts.body) : null;
   const ok = (j) => ({ ok: true, status: 200, text: async () => JSON.stringify({ code: 0, ...j }), json: async () => ({ code: 0, ...j }) });
+  if (p === '/oauth/v2/token') return ok({ access_token: 'fresh-token', expires_in: 3600 });
+  // Zoho answers code 57 for a token it has dropped; the client must fetch a new one and retry
+  if (zoho.dropTokenOnce) { zoho.dropTokenOnce = false; zoho.dropped = (zoho.dropped || 0) + 1; return { ok: false, status: 401, text: async () => JSON.stringify({ code: 57, message: 'You are not authorized to perform this operation' }) }; }
   if (p === '/locations') return ok({ locations: zoho.locations });
   if (p === '/items') return ok({ items: Object.values(zoho.items).filter((i) => i.name.toLowerCase().includes((u.searchParams.get('search_text') || '').toLowerCase())) });
   if (p.startsWith('/items/')) return ok({ item: zoho.items[p.split('/')[2]] });
@@ -129,6 +132,11 @@ global.fetch = async (url, opts = {}) => {
   if (p.startsWith('/purchaseorders/')) {
     return ok({ purchaseorder: { purchaseorder_id: 'PO1', purchaseorder_number: 'PO-0001', vendor_id: 'V1', line_items: [{ line_item_id: 'L1', item_id: 'I1', quantity: 5, quantity_received: 3, quantity_billed: 0, rate: 100, account_id: 'A1' }] } });
   }
+  // Zoho's pre-filled bill: the unreceived remainder (2) and the received part (3) with its receive IDs
+  if (p === '/bills/editpage/frompurchaseorders') return ok({ bill: { line_items: [
+    { purchaseorder_item_id: 'L1', receive_id: '', receive_item_id: '', item_id: 'I1', quantity: 2, rate: 100, account_id: 'A1' },
+    { purchaseorder_item_id: 'L1', receive_id: 'R1', receive_item_id: 'RL1', item_id: 'I1', quantity: 3, rate: 100, account_id: 'A1' },
+  ] } });
   if (p === '/bills') { const b = { ...body, bill_id: 'B1', status: 'draft' }; zoho.bills.push(b); return ok({ bill: b }); }
   return { ok: false, status: 404, text: async () => JSON.stringify({ code: 1, message: `fake zoho: no route ${p}` }) };
 };
@@ -191,6 +199,12 @@ async function expectOk(res, label) {
   r = await expectOk(await call('POST', '/api/admin/email-test'), 'email test');
   assert.strictEqual(r.ok, true);
   assert.deepStrictEqual(sentMails[sentMails.length - 1].to_email, ['admin@test.local']);
+
+  // A token Zoho dropped is replaced and the call repeated, without the user seeing an error
+  zoho.dropTokenOnce = true;
+  r = await expectOk(await call('GET', '/api/zoho/stock?item_id=I1&warehouse_id=W1'), 'stock after a dropped token');
+  assert.strictEqual(r.stock_on_hand, 10);
+  assert.strictEqual(zoho.dropped, 1);
 
   // Role gate: user with no role
   as({ user_id: '9', email_id: 'nobody@test.local', first_name: 'No' });
@@ -320,6 +334,8 @@ async function expectOk(res, label) {
   r = await expectOk(await call('POST', `/api/findings/${poF.ROWID}/draft-bill`), 'draft bill');
   assert.strictEqual(r.finding.status, 'DRAFT_CREATED');
   assert.strictEqual(zoho.bills[0].line_items[0].quantity, 3);
+  assert.strictEqual(zoho.bills[0].line_items.length, 1, 'only what was received is billed');
+  assert.strictEqual(zoho.bills[0].line_items[0].receive_item_id, 'RL1', 'bill line is tied to the receive');
   r = await expectOk(await call('POST', `/api/findings/${phantom.ROWID}/resolve`, { notes: 'Counted, fixed' }), 'resolve');
   assert.strictEqual(r.finding.status, 'RESOLVED');
 

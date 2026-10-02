@@ -95,12 +95,16 @@ async function createDraftBill(ctx, findingId) {
   const s = await ctx.settings();
   const po = await ctx.zoho.getPurchaseOrder(f.reference_id);
   const basis = String(s.draft_bill_qty_basis || 'received').toLowerCase();
-  const lines = (po.line_items || []).map((li) => {
-    const received = Number(li.quantity_received || 0);
-    const billed = Number(li.quantity_billed || 0);
-    const qty = (basis === 'ordered' ? Number(li.quantity || 0) : received) - billed;
-    return { item_id: li.item_id, purchaseorder_item_id: li.line_item_id, quantity: qty, rate: li.rate, account_id: li.account_id, description: li.description };
-  }).filter((l) => l.quantity > 0);
+  // Zoho pre-fills the lines: one per un-billed receive (with its receive IDs)
+  // plus one for whatever was ordered but not received yet.
+  const unbilled = (po.purchasereceives || []).filter((x) => !(x.bills || []).length).map((x) => x.receive_id);
+  const lines = (await ctx.zoho.billLinesFromPurchaseOrder(po.purchaseorder_id, unbilled))
+    .filter((li) => basis === 'ordered' || li.receive_id) // "received" bills only what has arrived
+    .map((li) => ({
+      item_id: li.item_id, purchaseorder_item_id: li.purchaseorder_item_id, quantity: Number(li.quantity || 0), rate: li.rate,
+      account_id: li.account_id, description: li.description, location_id: li.location_id || undefined,
+      ...(li.receive_id ? { receive_id: li.receive_id, receive_item_id: li.receive_item_id } : {}),
+    })).filter((l) => l.quantity > 0);
   if (!lines.length) throw conflict(`Nothing left to bill on ${po.purchaseorder_number} using the "${basis}" quantity.`);
   const payload = {
     vendor_id: po.vendor_id,
@@ -108,6 +112,7 @@ async function createDraftBill(ctx, findingId) {
     bill_number: `${po.purchaseorder_number}-DRAFT`,
     reference_number: po.purchaseorder_number,
     date: time.today(),
+    is_draft: true, // verified on the test org: without it Zoho saves the bill as open
     line_items: lines,
     notes: `Draft created by the Inventory Subsystem from finding #${f.ROWID}. Quantity basis: ${basis}.`,
   };
@@ -129,27 +134,15 @@ async function createDraftCreditNote(ctx, findingId) {
   if (f.finding_type !== 'SR_NO_CREDIT_NOTE') throw badRequest('Create Draft Credit Note is only available for "Sales Return, no Credit Note" findings.');
   if (f.zoho_draft_id) throw conflict(`A draft Credit Note was already created (${f.zoho_draft_id}).`);
   const sr = await ctx.zoho.getSalesReturn(f.reference_id);
-  const lines = (sr.line_items || []).map((li) => ({
-    item_id: li.item_id, quantity: Number(li.quantity || 0), rate: li.rate, salesreturn_item_id: li.line_item_id, description: li.description,
-  })).filter((l) => l.quantity > 0);
-  if (!lines.length) throw conflict('The Sales Return has no returned quantities.');
-  const payload = {
-    customer_id: sr.customer_id,
+  // Zoho pre-fills the credit note from the return and its invoice, with the
+  // returned quantities (so SR-1 is satisfied automatically). Without an invoice
+  // on the sales order Zoho refuses, and its message is shown as it is.
+  const { creditnote: cn, payload } = await ctx.zoho.createDraftCreditNote(sr.salesreturn_id, {
     date: time.today(),
     reference_number: sr.salesreturn_number,
-    line_items: lines, // quantity = returned quantity, so SR-1 is satisfied automatically
     notes: `Draft created by the Inventory Subsystem from finding #${f.ROWID}.`,
-  };
-  const cn = await ctx.zoho.createCreditNote(payload, sr.salesreturn_id);
-  let status = String(cn.status || '').toLowerCase();
-  if (status && status !== 'draft') {
-    try {
-      await ctx.zoho.markCreditNoteDraft(cn.creditnote_id);
-      status = 'draft';
-    } catch (e) {
-      console.error('Could not mark credit note as draft:', e.message);
-    }
-  }
+  });
+  const status = String(cn.status || '').toLowerCase();
   await ctx.db.insert('zoho_push_log', {
     request_type: 'FINDING', request_id: String(f.ROWID), operation: 'CREATE_CREDIT_NOTE',
     payload: JSON.stringify(payload).slice(0, 30000), response: JSON.stringify(cn).slice(0, 30000), attempt: 1, status: 'OK', logged_at: time.now(),

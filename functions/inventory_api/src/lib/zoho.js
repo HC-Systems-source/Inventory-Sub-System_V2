@@ -46,9 +46,19 @@ const isBinId = (v) => /^\d+$/.test(String(v || ''));
 
 let memToken = null;
 let memExpiry = 0;
+// Zoho keeps only a limited number of access tokens alive per refresh token:
+// when others are issued, the one Catalyst cached can stop working while
+// Catalyst still believes it is valid. After Zoho refuses a token, this
+// instance uses its own freshly issued one for the rest of the hour.
+let directUntil = 0;
+let lastForced = 0;
 
-async function accessToken(capp) {
-  if (capp && typeof capp.connection === 'function') {
+async function accessToken(capp, force) {
+  if (force) {
+    memToken = null;
+    directUntil = Date.now() + 55 * 60 * 1000;
+  }
+  if (Date.now() >= directUntil && capp && typeof capp.connection === 'function') {
     try {
       // Catalyst caches the access token under the connector name. The name
       // carries a fingerprint of the refresh token, so replacing the refresh
@@ -93,7 +103,7 @@ class Zoho {
 
   async call(method, path, { query = {}, body } = {}) {
     if (!config.zohoOrgId()) throw new ZohoError('ZOHO_ORG_ID is not set (secrets.json).', 0, null);
-    const token = await accessToken(this.capp);
+    let token = await accessToken(this.capp);
     const params = new URLSearchParams({ organization_id: config.zohoOrgId() });
     for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== null && v !== '') params.set(k, v);
     const url = `${config.zohoBase()}${path}?${params}`;
@@ -112,9 +122,19 @@ class Zoho {
       await new Promise((r) => setTimeout(r, 2000));
       res = await send();
     }
-    const text = await res.text();
+    let text = await res.text();
     let json;
     try { json = JSON.parse(text); } catch (e) { json = { raw: text }; }
+    // "Not authorized" (code 57) is also what Zoho answers for a token it has
+    // dropped. Nothing was done, so get a fresh token and send once more — at
+    // most once every five minutes, since a real permission problem looks the same.
+    if ((res.status === 401 || json.code === 57) && Date.now() - lastForced > 5 * 60 * 1000) {
+      lastForced = Date.now();
+      token = await accessToken(this.capp, true);
+      res = await send();
+      text = await res.text();
+      try { json = JSON.parse(text); } catch (e) { json = { raw: text }; }
+    }
     if (!res.ok || (json.code !== undefined && json.code !== 0)) {
       throw new ZohoError(`Zoho ${method} ${path} failed: ${json.message || res.status}`, res.status, json);
     }
@@ -292,8 +312,15 @@ class Zoho {
     return (r.purchaseorders || []).filter((p) => open.includes(String(p.status || p.order_status || '').toLowerCase()));
   }
 
-  // VERIFY: whether a created bill lands as draft. The finding records the
-  // status Zoho actually returned so nobody assumes "draft" blindly.
+  // Zoho's own pre-filled bill for a purchase order. With receive_ids, the lines
+  // for received goods carry receive_id + receive_item_id; Zoho refuses a bill
+  // on a received PO without them ("un-billed receive(s)"). Verified on the test org.
+  async billLinesFromPurchaseOrder(poId, receiveIds) {
+    const r = await this.call('GET', '/bills/editpage/frompurchaseorders', { query: { purchaseorder_ids: poId, receive_ids: (receiveIds || []).join(',') } });
+    return (r.bill && r.bill.line_items) || [];
+  }
+
+  // The finding records the status Zoho actually returned, so nobody assumes "draft" blindly.
   async createBill(payload) {
     const r = await this.call('POST', '/bills', { body: payload });
     return r.bill;
@@ -305,14 +332,43 @@ class Zoho {
     return r.salesreturn;
   }
 
-  // VERIFY: salesreturn_id query param and the draft conversion endpoint.
-  async createCreditNote(payload, salesReturnId) {
-    const r = await this.call('POST', '/creditnotes', { body: payload, query: { salesreturn_id: salesReturnId } });
+  // Zoho's own pre-filled credit note for a sales return: customer, invoice and
+  // lines with invoice_item_id + salesreturn_item_id. Zoho answers "You must
+  // create an invoice for the corresponding sales order" when there is none.
+  // Verified on the test org.
+  async creditNoteFromSalesReturn(salesReturnId) {
+    const r = await this.call('GET', '/creditnotes/editpage/fromsalesreturn', { query: { salesreturn_id: salesReturnId } });
     return r.creditnote;
   }
 
-  async markCreditNoteDraft(id) {
-    return this.call('POST', `/creditnotes/${id}/status/draft`);
+  // Draft credit note for a sales return. Verified on the test org:
+  //  - the return is named in the query (salesreturn_id), and the body is Zoho's
+  //    own pre-filled credit note: with hand-picked fields Zoho answers
+  //    "Invalid values are given for creation";
+  //  - is_draft: true saves it as a draft (an open credit note cannot be turned
+  //    back into a draft afterwards).
+  // Display-only fields are left out; if Zoho still names a field it does not
+  // accept, that field is dropped and the request sent again (nothing is
+  // created by a refused request).
+  async createDraftCreditNote(salesReturnId, extra) {
+    const tpl = await this.creditNoteFromSalesReturn(salesReturnId);
+    const HEAD_DROP = /^(status|current_sub_status|sales_channel|created_by_name|currency_code|currency_symbol|currency_name_formatted|branch_name|location_name|page_width|page_height|orientation|price_precision|tax_on_discount_preference|is_emailed|is_viewed_by_client|sub_total.*|tax_total|total.*|balance|roundoff_value|.*_formatted)$/;
+    const LINE_DROP = /^(account_name|name|sku|unit|location_name|item_total|bcy_rate|sales_rate|purchase_rate|item_type|item_order)$/;
+    const plain = (o, drop) => Object.fromEntries(Object.entries(o).filter(([k, v]) => v !== '' && v !== null && typeof v !== 'object' && !drop.test(k)));
+    const body = { ...plain(tpl, HEAD_DROP), ...extra, is_draft: true, line_items: (tpl.line_items || []).map((l) => plain(l, LINE_DROP)) };
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const r = await this.call('POST', '/creditnotes', { body, query: { salesreturn_id: salesReturnId } });
+        return { creditnote: r.creditnote, payload: body };
+      } catch (e) {
+        const m = /Invalid (?:value passed for|Element) (\w+)/.exec(e.message);
+        const key = m && m[1];
+        const inLines = key && body.line_items.some((l) => key in l);
+        if (attempt >= 5 || !key || (!(key in body) && !inLines)) throw e;
+        delete body[key];
+        body.line_items.forEach((l) => { delete l[key]; });
+      }
+    }
   }
 }
 
