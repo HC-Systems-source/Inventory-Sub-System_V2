@@ -350,6 +350,16 @@ async function expectOk(res, label) {
   assert.strictEqual(r.action.kind, 'CORRECTIVE_IA', r.conclusion);
   assert.strictEqual(r.action.prefill.lines[0].qty, 2, 'count 2, Zoho 0: correct by +2');
   assert.strictEqual(r.action.prefill.header.warehouse_id, 'W1');
+  assert.strictEqual(r.action.prefill.lines[0].bin_qty, 2, 'bin quantity follows the correction');
+  assert.ok(/^FINDING-\d+$/.test(r.action.prefill.header.reference_no), 'reference names the finding');
+  assert.strictEqual(r.action.prefill.lines[0].sku, 'SOFA-BLU', 'SKU text is kept as it is');
+  assert.strictEqual(r.action.prefill.lines[0].item_name, 'Sofa Blue');
+  assert.strictEqual(r.action.prefill.header.reason_code, '', 'two IA reasons and none set as the corrective reason: the person chooses');
+  as(ADMIN);
+  await expectOk(await call('PUT', '/api/admin/settings', { values: { corrective_reason_ia: 'COUNT' } }), 'set corrective reason');
+  as(APP);
+  r = await expectOk(await call('GET', `/api/findings/${counted.ROWID}/investigation`), 'investigate with reason');
+  assert.strictEqual(r.action.prefill.header.reason_code, 'COUNT');
   zoho.items.I2.locations[0].location_stock_on_hand = 2; // Zoho now matches the count
   r = await expectOk(await call('GET', `/api/findings/${counted.ROWID}/investigation`), 'investigate matched');
   assert.strictEqual(r.action.kind, 'RESOLVE', r.conclusion);

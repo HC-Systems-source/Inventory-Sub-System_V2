@@ -23,6 +23,8 @@ const DEFAULTS = {
   preorder_days: { value: '150', help: 'Balance Audit pre-order overdue window (days)' },
   auto_resolve_on_recheck: { value: 'true', help: 'OPEN-14: a finding no longer detected on the next run is marked RESOLVED_VERIFIED automatically' },
   corrective_through_lock: { value: 'true', help: 'OPEN-13: a corrective IA/TO started from a finding may pass that finding\'s SKU lock' },
+  corrective_reason_ia: { value: '', help: 'Reason code filled in on a corrective adjustment the system recommends from a finding. BLANK = filled in only when there is a single adjustment reason' },
+  corrective_reason_to: { value: '', help: 'Reason code filled in on a corrective transfer the system recommends from a finding. BLANK = filled in only when there is a single transfer reason' },
   zoho_send_bins: { value: 'false', help: 'Send bin data in the Zoho payload. Turn on only after the bin payload is verified on the test org' },
   owner_ia: { value: '', help: 'OPEN-16: email of the IA module owner (receives IA findings)' },
   owner_to: { value: '', help: 'OPEN-16: email of the TO module owner' },

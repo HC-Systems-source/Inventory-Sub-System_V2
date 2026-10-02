@@ -13,10 +13,20 @@ const num = (v) => { const n = Number(v); return isNaN(n) ? 0 : n; };
 const units = (n) => `${n} ${Math.abs(n) === 1 ? 'unit' : 'units'}`;
 const signed = (n) => (n > 0 ? `+${n}` : String(n));
 // SKUs typed into Zoho sometimes carry a stray tab or double space.
-const clean = (v) => String(v === undefined || v === null ? '' : v).replace(/s+/g, ' ').trim();
+const clean = (v) => String(v === undefined || v === null ? '' : v).replace(/\s+/g, ' ').trim();
 
 function parseEvidence(raw) {
   try { const v = JSON.parse(raw); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; }
+}
+
+// The reason for a correction the system recommends: the one named in Settings,
+// or the only active reason of that module. Otherwise the person chooses.
+async function correctiveReason(ctx, module) {
+  const s = await ctx.settings();
+  const active = (await ctx.db.queryAll('reason_codes', `module = ${q(module)}`)).filter((r) => r.active === true || String(r.active) === 'true');
+  const wanted = String(s[`corrective_reason_${module.toLowerCase()}`] || '').trim();
+  if (wanted && active.some((r) => r.code === wanted)) return wanted;
+  return active.length === 1 ? active[0].code : '';
 }
 
 // Requests of this subsystem that touch the item: [{ type, request, qty, line }].
@@ -72,6 +82,14 @@ async function investigateItem(ctx, f, facts) {
   facts.push({ label: 'Requests still waiting', value: [...waitingIa, ...waitingTo].length ? [...waitingIa, ...waitingTo].map((t) => `${t.request.request_no} ${t.request.status.replace(/_/g, ' ').toLowerCase()} (${t.type === 'IA' ? signed(t.qty) : t.qty})`).join(', ') : 'None' });
   facts.push({ label: 'Adjustments in the last 7 days', value: recentIa.length ? list(recentIa) : 'None' });
 
+  // What the corrective form opens with, so the resolver only has to check and submit.
+  const ref = `FINDING-${String(f.ROWID).slice(-6)}`;
+  const mainBin = bins.length ? bins.slice().sort((a, b) => b.qty - a.qty)[0] : null; // where most of the item sits
+  const iaPrefill = async (qty) => ({
+    mod: 'ia',
+    header: { warehouse_id: here, reason_code: await correctiveReason(ctx, 'IA'), reference_no: ref },
+    lines: [line(qty, qty === '' ? {} : { bin_qty: Math.abs(qty), ...(mainBin ? { bin_id: mainBin.id } : {}) })],
+  });
   const open = (t) => ({ kind: 'OPEN_REQUEST', label: `Open ${t.request.request_no}`, link: `#/${t.type.toLowerCase()}/${t.request.ROWID}` });
   const ev = parseEvidence(f.evidence);
   const counted = [ev.counted, ev.physical_count, ev.expected].map((v) => (v === undefined || v === null || v === '' ? NaN : Number(v))).find((v) => !isNaN(v));
@@ -88,10 +106,9 @@ async function investigateItem(ctx, f, facts) {
     }
     const match = waitingIa.find((t) => t.qty === gap);
     if (match) return { conclusion: `${match.request.request_no} already asks for exactly this correction (${signed(gap)}) and is ${match.request.status.replace(/_/g, ' ').toLowerCase()}. A second correction would double it.`, action: { ...open(match), label: `Open ${match.request.request_no} to finish it` } };
-    const from = gap < 0 && bins.length ? bins.slice().sort((a, b) => b.qty - a.qty)[0] : null;
     return {
-      conclusion: `Nothing in transit or waiting explains the difference. Zoho should be corrected by ${signed(gap)} in ${whName(here)}${from ? `, taken from ${from.name}` : ''}.${recentIa.length ? ` Note the recent adjustments (${list(recentIa)}): check they were not the cause before submitting.` : ''}`,
-      action: { kind: 'CORRECTIVE_IA', label: `Start corrective adjustment (${signed(gap)})`, prefill: { mod: 'ia', header: { warehouse_id: here }, lines: [line(gap, from ? { bin_id: from.id, bin_qty: Math.abs(gap) } : {})] } },
+      conclusion: `Nothing in transit or waiting explains the difference. Zoho should be corrected by ${signed(gap)} in ${whName(here)}${mainBin ? `, ${gap < 0 ? 'taken from' : 'added to'} ${mainBin.name}, where most of this item is kept` : ''}.${recentIa.length ? ` Note the recent adjustments (${list(recentIa)}): check they were not the cause before submitting.` : ''}`,
+      action: { kind: 'CORRECTIVE_IA', label: `Start corrective adjustment (${signed(gap)})`, prefill: await iaPrefill(gap) },
     };
   }
 
@@ -102,12 +119,12 @@ async function investigateItem(ctx, f, facts) {
     if (donor) {
       return {
         conclusion: `${whName(here)} is ${units(need)} below zero while ${donor.name} holds ${donor.stock}. The stock was most likely issued from the wrong warehouse: move ${units(need)} from ${donor.name}.`,
-        action: { kind: 'CORRECTIVE_TO', label: `Start corrective transfer (${need} from ${donor.name})`, prefill: { mod: 'to', header: { source_wh: donor.id, dest_wh: here }, lines: [line(need)] } },
+        action: { kind: 'CORRECTIVE_TO', label: `Start corrective transfer (${need} from ${donor.name})`, prefill: { mod: 'to', header: { source_wh: donor.id, dest_wh: here, reason_code: await correctiveReason(ctx, 'TO'), reference_no: ref }, lines: [line(need)] } },
       };
     }
     return {
       conclusion: `${whName(here)} is ${units(need)} below zero and no other warehouse holds enough to cover it. After a count confirms it, add ${units(need)} back.`,
-      action: { kind: 'CORRECTIVE_IA', label: `Start corrective adjustment (+${need})`, prefill: { mod: 'ia', header: { warehouse_id: here }, lines: [line(need)] } },
+      action: { kind: 'CORRECTIVE_IA', label: `Start corrective adjustment (+${need})`, prefill: await iaPrefill(need) },
     };
   }
 
@@ -119,7 +136,7 @@ async function investigateItem(ctx, f, facts) {
   // 4. No number to work from.
   return {
     conclusion: 'The system found nothing in transit, waiting or recently adjusted that explains this finding, and the finding carries no counted quantity to compare with Zoho. Count the item, then start a corrective adjustment for the difference.',
-    action: { kind: 'CORRECTIVE_IA', label: 'Start corrective adjustment', prefill: { mod: 'ia', header: { warehouse_id: here }, lines: [line('')] } },
+    action: { kind: 'CORRECTIVE_IA', label: 'Start corrective adjustment', prefill: await iaPrefill('') },
   };
 }
 
