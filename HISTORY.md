@@ -3,6 +3,7 @@
 A running log of what changed and why. Newest first.
 
 ## 2026-10-02
+- **Sample data removed (user request).** `Admin → System Health → Remove sample data` was run: 10 adjustments, 9 transfers, 18 findings, 2 warehouses, 5 reason codes, 3 audit runs, 8 notifications and their lines/logs. Checked before and after: the real records from the Zoho test company are unchanged — 5 adjustments, 6 transfers, 4 findings, the 2 synced warehouses, the 2 Balance Audit runs. Nothing in Zoho was touched. The only reason codes left are `TEST_COUNT` (IA) and `TEST_REBALANCE` (TO); the real reasons from Guardrails V3 still have to be added in Admin → Reason Codes. Login is still open (`PREVIEW_LOGIN=open`).
 - **Phase 0 finished on the test org — tests 5, 6, 7 and bins on adjustments all PASSED.** Sample documents were created in the Zoho test company through the API (vendor "Subsystem Test Vendor", customer "Subsystem Test Customer"):
   - `PO-00001` ordered 20 days ago, 3 of 5 received 10 days ago, no bill; `PO-00002` ordered 20 days ago, never received; `PO-00003` received in full 9 days ago, no bill.
   - `SO-00001` → package → shipment (delivered) → invoice `INV-SUBSYS-001` → sales return `RMA-SUBSYS-001` received 10 days ago, no credit note.
