@@ -3,6 +3,7 @@
 A running log of what changed and why. Newest first.
 
 ## 2026-10-02
+- **Fixed: every transfer submitted from the pop-up form was blocked with "Source warehouse is required".** The confirmation screen (TO-7) replaces the pop-up form, and on "I confirm" the form was read again from a page that no longer had it, which wiped the warehouses, reason, reference and notes. `collect()` now reads a field only while it is on screen. Found by the user on `TO-20261002-033898`; checked in the live app with a transfer that the stock rule then blocked correctly (`TO-20261002-032159`, cancelled). The earlier Phase 0 transfer test went through the API, so it did not catch this.
 - **Preview "Switch user":** while `PREVIEW_LOGIN` is on, the top bar has a **Switch user** button that acts as a second person ("Preview Approver", id `preview-2`), so approvals can be tried without real accounts — nobody can approve their own request, not even in preview. It sends the header `X-Preview-As: 2`, which is ignored once login is on.
 - **All screens reviewed for clutter and order (user: "check all module, be organized"):**
   - *Every list is now in time order, newest first:* requests, notifications, findings, Balance Audit runs, recent Zoho writes, finding history. They were sorted by row ID, which Catalyst does not hand out in time order (`newestFirst` in `db.js`). Open Transfers shows the longest-waiting first.

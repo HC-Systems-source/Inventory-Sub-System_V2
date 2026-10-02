@@ -320,12 +320,14 @@
 
   function collect(st) {
     const h = st.header;
-    const v = (sel) => { const el = $(sel); return el ? el.value : undefined; };
-    if (st.mod === 'ia') h.warehouse_id = v('#f-wh');
-    else { h.source_wh = v('#f-src'); h.dest_wh = v('#f-dst'); h.so_number = v('#f-so'); }
-    h.reason_code = v('#f-reason');
-    h.reference_no = v('#f-ref');
-    h.notes = v('#f-notes');
+    // Read a field only while it is on screen. The transfer confirmation
+    // replaces the pop-up form, and submitting from there must keep what was entered.
+    const take = (key, sel) => { const el = $(sel); if (el) h[key] = el.value; };
+    if (st.mod === 'ia') take('warehouse_id', '#f-wh');
+    else { take('source_wh', '#f-src'); take('dest_wh', '#f-dst'); take('so_number', '#f-so'); }
+    take('reason_code', '#f-reason');
+    take('reference_no', '#f-ref');
+    take('notes', '#f-notes');
     const isPair = pairMode(st);
     $$('tr[data-i]').forEach((tr) => {
       const l = st.lines[Number(tr.dataset.i)];
