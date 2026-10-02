@@ -192,9 +192,10 @@
     setView(`${pageHead('System Health', { sub: 'Checks to run after every deploy and before go-live.' })}
       ${section('1. DataStore tables', 'Checks that every table and column from the setup guide exists.', '<button class="btn" id="schema" type="button">Run schema check</button>', '<div id="schemaOut"></div>')}
       ${section('2. Zoho connection', 'Reads warehouses, searches items and reads Stock on Hand (read-only).', '<button class="btn" id="zoho" type="button">Test Zoho connection</button>', '<div id="zohoOut"></div>')}
-      ${section('3. Balance Audit runs', '', '', '<div id="runsOut" class="muted">Loading…</div>')}
-      ${section('4. Recent Zoho writes', '', '', '<div id="pushOut" class="muted">Loading…</div>')}
-      ${section('5. Sample data', 'Fills every module with example records (marked SAMPLE) so the screens can be reviewed before Zoho is connected. Remove them before real use.',
+      ${section('3. Email', 'Sends one test email to your own address, from the sender set in Settings (mail_from).', '<button class="btn" id="mail" type="button">Send test email</button>', '<div id="mailOut"></div>')}
+      ${section('4. Balance Audit runs', '', '', '<div id="runsOut" class="muted">Loading…</div>')}
+      ${section('5. Recent Zoho writes', '', '', '<div id="pushOut" class="muted">Loading…</div>')}
+      ${section('6. Sample data', 'Fills every module with example records (marked SAMPLE) so the screens can be reviewed before Zoho is connected. Remove them before real use.',
         '<div class="page-actions"><button class="btn btn-plain" id="sampleClear" type="button">Remove sample data</button><button class="btn" id="sampleSeed" type="button">Add sample data</button></div>', '')}`);
     const total = (o) => Object.values(o).reduce((a, b) => a + b, 0);
     $('#sampleSeed').addEventListener('click', (e) => act(e.target, async () => {
@@ -221,6 +222,10 @@
       const r = await API.get('/admin/zoho-test');
       $('#zohoOut').innerHTML = `<p class="small">Org ID set: <b>${r.org_id_set ? 'yes' : 'NO'}</b> · Mode: <b>${esc(r.location_mode)}</b></p>
         ${r.steps.map((s) => `<div class="alert ${s.ok ? 'ok' : 'bad'}"><b>${esc(s.step)}</b>${s.note ? ` — ${esc(s.note)}` : ''}${(({ step, ok, note, ...more }) => (Object.keys(more).length ? evidence(more) : ''))(s)}</div>`).join('')}`;
+    }));
+    $('#mail').addEventListener('click', (e) => act(e.target, async () => {
+      const r = await API.post('/admin/email-test');
+      $('#mailOut').innerHTML = `<div class="alert ${r.ok ? 'ok' : 'bad'}">${r.ok ? `Sent from <b>${esc(r.from)}</b> to <b>${esc(r.to)}</b>. Check that inbox (and Spam).` : `<b>Not sent.</b> ${esc(r.message)}`}</div>`;
     }));
     API.get('/admin/runs').then(({ rows }) => {
       $('#runsOut').classList.remove('muted');

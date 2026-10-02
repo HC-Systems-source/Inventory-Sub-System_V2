@@ -12,6 +12,8 @@ const { badRequest, forbidden, notFound, conflict } = require('../lib/errors');
 
 const EDITABLE = ['DRAFT', 'BLOCKED'];
 const CANCELLABLE = ['DRAFT', 'BLOCKED', 'PENDING_APPROVAL', 'APPROVED', 'PUSH_FAILED'];
+// A claim left behind by a crashed function stops counting after this long.
+const CLAIM_STALE_MS = 2 * 60 * 1000;
 
 function makeService(def) {
   const T = def.table;
@@ -28,7 +30,7 @@ function makeService(def) {
     const { request, lines } = await load(ctx, requestId);
     const rid = q(request.ROWID);
     const audit = await ctx.db.queryAll('guardrail_audit_log', `request_type = ${q(def.type)} AND request_id = ${rid}`);
-    const pushes = await ctx.db.queryAll('zoho_push_log', `request_type = ${q(def.type)} AND request_id = ${rid}`);
+    const pushes = (await ctx.db.queryAll('zoho_push_log', `request_type = ${q(def.type)} AND request_id = ${rid}`)).filter((p) => p.operation !== 'CLAIM');
     return { request, lines, audit, pushes };
   }
 
@@ -46,8 +48,8 @@ function makeService(def) {
     } else {
       where = `submitter_id = ${me}`;
     }
-    const rows = await ctx.db.query(`SELECT * FROM ${T}${where ? ` WHERE ${where}` : ''} ORDER BY ROWID DESC`);
-    return rows;
+    // A single ZCQL query stops at 300 rows, so page through and show newest first.
+    return (await ctx.db.queryAll(T, where, 10)).reverse();
   }
 
   // Creates or updates a DRAFT/BLOCKED request. Only the submitter may edit.
@@ -73,8 +75,18 @@ function makeService(def) {
       const cur = await load(ctx, requestId);
       if (String(cur.request.submitter_id) !== String(ctx.user.id)) throw forbidden('Only the submitter can edit this request.');
       if (!EDITABLE.includes(cur.request.status)) throw conflict(`A ${cur.request.status} request cannot be edited.`);
-      row = await ctx.db.update(T, cur.request.ROWID, { ...header, status: 'DRAFT' });
+      // DataStore has no transactions: write the new lines first and remove the
+      // old ones last, so a failure half-way never leaves the request without lines.
+      const added = await ctx.db.insertMany(L, lines.map((l) => ({ ...l, request_id: String(cur.request.ROWID) })));
+      try {
+        row = await ctx.db.update(T, cur.request.ROWID, { ...header, status: 'DRAFT' });
+      } catch (e) {
+        await ctx.db.deleteMany(L, added.map((l) => l.ROWID)).catch(() => {});
+        throw e;
+      }
       await ctx.db.deleteMany(L, cur.lines.map((l) => l.ROWID));
+      if (body.submit) return submit(ctx, row.ROWID);
+      return detail(ctx, row.ROWID);
     } else {
       row = await ctx.db.insert(T, {
         ...header, status: 'DRAFT', submitter_id: ctx.user.id, submitter_name: ctx.user.name, created_at: time.now(),
@@ -174,8 +186,33 @@ function makeService(def) {
     });
   }
 
-  // Pre-push re-check, then write to Zoho (with retries), then verify.
+  // Only one caller at a time may write a request to Zoho. DataStore has no
+  // locks, so every caller logs a CLAIM row and the lowest live ROWID wins; the
+  // others step back. Returns false when someone else holds the claim.
+  async function withClaim(ctx, request, fn) {
+    const mine = await ctx.db.insert('zoho_push_log', {
+      request_type: def.type, request_id: String(request.ROWID), operation: 'CLAIM', payload: String(Date.now()), attempt: 0, status: 'ACTIVE', logged_at: time.now(),
+    });
+    try {
+      const claims = await ctx.db.queryAll('zoho_push_log', `request_type = ${q(def.type)} AND request_id = ${q(request.ROWID)} AND operation = 'CLAIM' AND status = 'ACTIVE'`);
+      const ahead = claims.some((c) => BigInt(c.ROWID) < BigInt(mine.ROWID) && Date.now() - Number(c.payload) < CLAIM_STALE_MS);
+      if (ahead) return false;
+      await fn(String(mine.ROWID));
+      return true;
+    } finally {
+      await ctx.db.update('zoho_push_log', mine.ROWID, { status: 'RELEASED' }).catch(() => {});
+    }
+  }
+
   async function push(ctx, requestId) {
+    const { request } = await load(ctx, requestId);
+    if (request.status !== 'APPROVED' && request.status !== 'PUSH_FAILED') return;
+    await withClaim(ctx, request, (claimId) => pushClaimed(ctx, requestId, claimId));
+  }
+
+  // Pre-push re-check, then write to Zoho (with retries), then verify.
+  async function pushClaimed(ctx, requestId, claimId) {
+    // Re-read after winning the claim: another caller may have finished already.
     const { request, lines } = await load(ctx, requestId);
     if (request.status !== 'APPROVED' && request.status !== 'PUSH_FAILED') return;
 
@@ -191,12 +228,15 @@ function makeService(def) {
 
     const s = await ctx.settings();
     const tries = 1 + Math.max(0, Math.min(5, numSetting(s, 'push_auto_retries') || 0));
-    const prior = await ctx.db.query(`SELECT ROWID FROM zoho_push_log WHERE request_type = ${q(def.type)} AND request_id = ${q(request.ROWID)}`);
+    // Any earlier row (even a claim from a run that crashed) means Zoho may
+    // already hold this request, so the duplicate guard must look first.
+    const log = (await ctx.db.queryAll('zoho_push_log', `request_type = ${q(def.type)} AND request_id = ${q(request.ROWID)}`)).filter((p) => String(p.ROWID) !== claimId);
+    const prior = log.filter((p) => p.operation !== 'CLAIM');
     let lastError = null;
     for (let attempt = 1; attempt <= tries; attempt++) {
       try {
         const res = await def.pushToZoho(ctx, request, lines, {
-          isRetry: prior.length > 0 || attempt > 1,
+          isRetry: log.length > 0 || attempt > 1,
           log: (op, payload, response, status) => logPush(ctx, request, op, payload, response, prior.length + attempt, status),
         });
         await ctx.db.update(T, request.ROWID, { ...res.fields, status: 'PUSHED', pushed_at: time.now(), last_error: '' });
@@ -240,17 +280,18 @@ function makeService(def) {
     });
   }
 
-  // PUSH_FAILED -> push again (duplicate guard applies). VERIFY_FAILED -> re-verify only.
+  // PUSH_FAILED, or APPROVED left behind by an interrupted push -> push again
+  // (duplicate guard applies). VERIFY_FAILED -> re-verify only.
   async function retry(ctx, requestId) {
     const { request } = await load(ctx, requestId);
     if (String(request.submitter_id) !== String(ctx.user.id) && !ctx.has('ADMIN')) throw forbidden();
-    if (request.status === 'PUSH_FAILED') await push(ctx, request.ROWID);
+    if (request.status === 'PUSH_FAILED' || request.status === 'APPROVED') await push(ctx, request.ROWID);
     else if (request.status === 'VERIFY_FAILED') await verify(ctx, request.ROWID);
     else throw conflict(`Nothing to retry for a ${request.status} request.`);
     return detail(ctx, request.ROWID);
   }
 
-  return { load, detail, list, save, submit, approve, reject, cancel, push, verify, retry, logPush };
+  return { load, detail, list, save, submit, approve, reject, cancel, push, verify, retry, logPush, withClaim };
 }
 
 module.exports = { makeService, EDITABLE, id };

@@ -1,7 +1,7 @@
 'use strict';
 // Module 2 — Transfer Order (architecture Section 8).
 const { makeService } = require('./requests');
-const { rules, sourceBalances } = require('../guardrails/to_rules');
+const { rules, sourceBalances, mapLimit } = require('../guardrails/to_rules');
 const time = require('../lib/time');
 const { notify } = require('../lib/notify');
 const { forbidden, conflict, badRequest } = require('../lib/errors');
@@ -89,32 +89,45 @@ async function preview(ctx, body) {
   const lines = (body.lines || []).filter((l) => l.item_id && Number(l.qty) > 0);
   if (!body.source_wh || !body.dest_wh || !lines.length) throw badRequest('Choose both warehouses and at least one line first.');
   const src = await sourceBalances(ctx.zoho, body.source_wh, lines);
-  const out = [];
-  for (const b of src) {
+  // The item was just read for the source balance, so this comes from the short cache.
+  const out = await mapLimit(src, 4, async (b) => {
     const d = await ctx.zoho.stockOnHand(b.item_id, body.dest_wh);
-    out.push({ ...b, dest_stock_on_hand: d.stock_on_hand, source_after: b.stock_on_hand - b.requested, dest_after: d.stock_on_hand + b.requested });
-  }
+    return { ...b, dest_stock_on_hand: d.stock_on_hand, source_after: b.stock_on_hand - b.requested, dest_after: d.stock_on_hand + b.requested };
+  });
   return { balances: out, checked_at: time.now(), mode: (await inTransitMode(ctx)) ? 'in_transit' : 'transferred' };
 }
 
 // Destination confirms receipt inside the subsystem (proposed answer to OPEN-5).
 async function receive(ctx, requestId) {
   if (!ctx.has('REQUESTER') && !ctx.has('RESOLVER') && !ctx.has('ADMIN')) throw forbidden();
-  const { request } = await service.load(ctx, requestId);
-  if (request.status !== 'PUSHED') throw conflict(`Only in-transit (PUSHED) transfers can be received (this one is ${request.status}).`);
-  const res = await ctx.zoho.markTransferred(request.zoho_to_id);
-  await service.logPush(ctx, request, 'MARK_TRANSFERRED', { zoho_to_id: request.zoho_to_id, received_by: ctx.user.name }, res, 0, 'OK');
-  const t = await ctx.zoho.getTransfer(request.zoho_to_id);
-  const ok = String(t.status || '').toLowerCase() === 'transferred';
-  await ctx.db.update('to_requests', request.ROWID, {
-    status: ok ? 'TRANSFERRED' : 'VERIFY_FAILED', zoho_status: t.status || '', transferred_at: time.now(), received_by: ctx.user.name,
-    last_error: ok ? '' : `After receipt Zoho status is ${t.status}`,
+  const first = (await service.load(ctx, requestId)).request;
+  if (first.status !== 'PUSHED') throw conflict(`Only in-transit (PUSHED) transfers can be received (this one is ${first.status}).`);
+  // Two people confirming at once must not mark it transferred twice.
+  await service.withClaim(ctx, first, async () => {
+    const { request } = await service.load(ctx, requestId);
+    if (request.status !== 'PUSHED') return;
+    const sent = { zoho_to_id: request.zoho_to_id, date: time.today(), received_by: ctx.user.name };
+    let res;
+    try {
+      res = await ctx.zoho.markTransferred(request.zoho_to_id, sent.date);
+    } catch (e) {
+      // Keep Zoho's refusal on the request page; the transfer stays in transit.
+      await service.logPush(ctx, request, 'MARK_TRANSFERRED', sent, { message: e.message, body: e.body }, 0, 'FAILED');
+      throw e;
+    }
+    await service.logPush(ctx, request, 'MARK_TRANSFERRED', sent, res, 0, 'OK');
+    const t = await ctx.zoho.getTransfer(request.zoho_to_id);
+    const ok = String(t.status || '').toLowerCase() === 'transferred';
+    await ctx.db.update('to_requests', request.ROWID, {
+      status: ok ? 'TRANSFERRED' : 'VERIFY_FAILED', zoho_status: t.status || '', transferred_at: time.now(), received_by: ctx.user.name,
+      last_error: ok ? '' : `After receipt Zoho status is ${t.status}`,
+    });
+    await notify(ctx, {
+      userIds: [request.submitter_id], type: 'TO_RECEIVED', reference: request.request_no,
+      message: `${request.request_no} was received at the destination by ${ctx.user.name}.`,
+    });
   });
-  await notify(ctx, {
-    userIds: [request.submitter_id], type: 'TO_RECEIVED', reference: request.request_no,
-    message: `${request.request_no} was received at the destination by ${ctx.user.name}.`,
-  });
-  return service.detail(ctx, request.ROWID);
+  return service.detail(ctx, first.ROWID);
 }
 
 module.exports = { ...service, preview, receive };

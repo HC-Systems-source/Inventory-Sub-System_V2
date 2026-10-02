@@ -6,6 +6,7 @@
 // Items marked "VERIFY" are best-known field names that must be confirmed with
 // the test organization (Admin > Zoho Test page, and a real test push) before
 // going live.
+const crypto = require('crypto');
 const config = require('./config');
 
 class ZohoError extends Error {
@@ -44,8 +45,12 @@ let memExpiry = 0;
 async function accessToken(capp) {
   if (capp && typeof capp.connection === 'function') {
     try {
+      // Catalyst caches the access token under the connector name. The name
+      // carries a fingerprint of the refresh token, so replacing the refresh
+      // token (new scopes) never reuses an access token made from the old one.
+      const name = `zoho_inventory_${crypto.createHash('sha256').update(config.zohoRefreshToken() || '').digest('hex').slice(0, 10)}`;
       const conn = capp.connection({
-        zoho_inventory: {
+        [name]: {
           client_id: config.zohoClientId(),
           client_secret: config.zohoClientSecret(),
           auth_url: `${config.zohoAccountsUrl()}/oauth/v2/token`,
@@ -54,7 +59,7 @@ async function accessToken(capp) {
           expires_in: '3600',
         },
       });
-      return await conn.getConnector('zoho_inventory').getAccessToken();
+      return await conn.getConnector(name).getAccessToken();
     } catch (e) {
       console.error('Catalyst connector token failed, using direct refresh:', e.message);
     }
@@ -78,6 +83,7 @@ class Zoho {
   constructor(capp) {
     this.capp = capp;
     this.f = fields();
+    this.itemCache = new Map();
   }
 
   async call(method, path, { query = {}, body } = {}) {
@@ -86,7 +92,7 @@ class Zoho {
     const params = new URLSearchParams({ organization_id: config.zohoOrgId() });
     for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== null && v !== '') params.set(k, v);
     const url = `${config.zohoBase()}${path}?${params}`;
-    const res = await fetch(url, {
+    const send = () => fetch(url, {
       method,
       headers: {
         Authorization: `Zoho-oauthtoken ${token}`,
@@ -94,6 +100,13 @@ class Zoho {
       },
       body: body ? JSON.stringify(body) : undefined,
     });
+    let res = await send();
+    // Rate limited: wait once and try again. Reads only — a write is never
+    // repeated blindly (the push retry and its duplicate guard handle those).
+    if (res.status === 429 && method === 'GET') {
+      await new Promise((r) => setTimeout(r, 2000));
+      res = await send();
+    }
     const text = await res.text();
     let json;
     try { json = JSON.parse(text); } catch (e) { json = { raw: text }; }
@@ -120,9 +133,16 @@ class Zoho {
     return (r.items || []).map((i) => ({ item_id: String(i.item_id), name: i.name, sku: i.sku || '', unit: i.unit || '', status: i.status }));
   }
 
-  async getItem(itemId) {
-    const r = await this.call('GET', `/items/${itemId}`);
-    return r.item;
+  // Kept for a few seconds within one web request, so the submit check, the
+  // pre-push re-check and both sides of a transfer read each item once.
+  getItem(itemId) {
+    const key = String(itemId);
+    const hit = this.itemCache.get(key);
+    if (hit && Date.now() - hit.at < 15000) return hit.item;
+    const item = this.call('GET', `/items/${itemId}`).then((r) => r.item);
+    this.itemCache.set(key, { at: Date.now(), item });
+    item.catch(() => this.itemCache.delete(key));
+    return item;
   }
 
   // Stock on Hand for one item in one warehouse (TO-1, TO-7). Architecture
@@ -179,6 +199,9 @@ class Zoho {
   // VERIFY: quantity_transfer, is_intransit_order, markastransferred.
   buildTransferPayload(reqRow, lines, inTransit) {
     return {
+      // Zoho refuses a transfer without a number (verified on the test org).
+      // The request number is used, so the two systems share one reference.
+      transfer_order_number: reqRow.request_no,
       date: String(reqRow.submitted_at || '').slice(0, 10) || undefined,
       [this.f.toFrom]: reqRow.source_wh,
       [this.f.toTo]: reqRow.dest_wh,
@@ -189,7 +212,8 @@ class Zoho {
   }
 
   async createTransfer(payload) {
-    const r = await this.call('POST', '/transferorders', { body: payload });
+    // Our own number is sent, so Zoho's automatic numbering is switched off for this call.
+    const r = await this.call('POST', '/transferorders', { body: payload, query: { ignore_auto_number_generation: true } });
     return r.transfer_order;
   }
 
@@ -198,15 +222,26 @@ class Zoho {
     return r.transfer_order;
   }
 
-  async markTransferred(id) {
-    return this.call('POST', `/transferorders/${id}/markastransferred`);
+  // Zoho needs the receipt date ("Invalid value passed for date" without it).
+  async markTransferred(id, date) {
+    return this.call('POST', `/transferorders/${id}/markastransferred`, { query: { date } });
   }
 
   // Transfer orders have no reference field, so the duplicate guard looks at
-  // today's transfers between the same pair and checks the description.
+  // that day's transfers between the same pair and checks the description
+  // (which always carries the request number). VERIFY: the date filter and
+  // whether the list rows already include the description and warehouses.
   async findTransferByRequestNo(reqRow) {
-    const r = await this.call('GET', '/transferorders', { query: { date: String(reqRow.submitted_at || '').slice(0, 10), sort_column: 'created_time', sort_order: 'D' } });
-    for (const t of (r.transfer_orders || []).slice(0, 25)) {
+    // The transfer carries the request number as its own number, so look for that first.
+    const byNo = await this.call('GET', '/transferorders', { query: { transfer_order_number: reqRow.request_no, search_text: reqRow.request_no } });
+    const hit = (byNo.transfer_orders || []).find((t) => String(t.transfer_order_number) === String(reqRow.request_no));
+    if (hit) return this.getTransfer(hit.transfer_order_id);
+    const r = await this.call('GET', '/transferorders', { query: { date: String(reqRow.submitted_at || '').slice(0, 10), sort_column: 'created_time', sort_order: 'D', per_page: 200 } });
+    const samePair = (t) => (!t[this.f.toFrom] || String(t[this.f.toFrom]) === String(reqRow.source_wh))
+      && (!t[this.f.toTo] || String(t[this.f.toTo]) === String(reqRow.dest_wh));
+    for (const t of (r.transfer_orders || []).filter(samePair)) {
+      // Skip the detail call when the list row already shows another description.
+      if (t.description !== undefined && !String(t.description || '').includes(reqRow.request_no)) continue;
       const d = await this.getTransfer(t.transfer_order_id);
       if (String(d.description || '').includes(reqRow.request_no)) return d;
     }

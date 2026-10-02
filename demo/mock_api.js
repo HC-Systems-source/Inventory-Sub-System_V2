@@ -357,6 +357,7 @@
     }
     if (path === '/settings') { Object.entries(b.values || {}).forEach(([k, v]) => { if (db.settings[k]) db.settings[k][0] = v; }); return { saved: Object.keys(b.values || {}).length }; }
     if (path === '/schema-check') return { ok: true, results: ['users_roles', 'warehouses', 'reason_codes', 'settings', 'ia_requests', 'ia_lines', 'to_requests', 'to_lines', 'findings', 'finding_actions', 'guardrail_audit_log', 'zoho_push_log', 'notifications', 'balance_audit_runs'].map((t) => ({ table: t, ok: true })) };
+    if (path === '/email-test') return { ok: true, from: 'inventory@example.com', to: 'you@example.com' };
     if (path === '/zoho-test') return { org_id_set: true, location_mode: 'locations', steps: [{ step: 'List warehouses', ok: true, note: '2 active locations' }, { step: 'Search items', ok: true, note: '3 items found' }, { step: 'Stock on Hand', ok: true, note: 'Field names OK' }] };
     if (path === '/samples/seed' || path === '/samples/clear') throw fail(400, 'The demo already runs on sample data.');
     if (path === '/runs') return { rows: clone(db.runs) };

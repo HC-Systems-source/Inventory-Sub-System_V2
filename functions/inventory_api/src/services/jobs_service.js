@@ -18,7 +18,29 @@ async function floatingTransfers(ctx) {
     .filter((r) => r.age_days !== null && r.age_days >= days);
 }
 
+// APPROVED should last seconds. A request still APPROVED after 15 minutes had
+// its write to Zoho interrupted (timeout, closed browser) and nobody was told.
+async function stuckPushes(ctx) {
+  const out = [];
+  for (const [table, mod] of [['ia_requests', 'IA'], ['to_requests', 'TO']]) {
+    const rows = await ctx.db.queryAll(table, "status = 'APPROVED'");
+    for (const r of rows) {
+      const age = time.ageDays(r.approved_at || r.submitted_at || r.created_at);
+      if (age !== null && age * 24 * 60 >= 15) out.push({ ...r, module: mod });
+    }
+  }
+  return out;
+}
+
 async function toMonitor(ctx) {
+  const stuck = await stuckPushes(ctx);
+  for (const r of stuck) {
+    await notify(ctx, {
+      userIds: [r.submitter_id], roles: ['ADMIN'], type: `${r.module}_PUSH_INTERRUPTED`, reference: r.request_no, email: true,
+      subject: `[Not written to Zoho] ${r.request_no}`,
+      message: `${r.request_no} was approved but was never written to Zoho. Open it and press "Write to Zoho now".`,
+    });
+  }
   const overdue = await floatingTransfers(ctx);
   const owner = await ownerEmail(ctx, 'TO');
   for (const r of overdue) {
@@ -28,7 +50,7 @@ async function toMonitor(ctx) {
       message: `${r.request_no} has been ${r.status} for ${Math.floor(r.age_days)} days. Confirm receipt or follow up.`,
     });
   }
-  return { overdue: overdue.length };
+  return { overdue: overdue.length, stuck: stuck.length };
 }
 
 // Morning email to each module owner: open findings and overdue items.

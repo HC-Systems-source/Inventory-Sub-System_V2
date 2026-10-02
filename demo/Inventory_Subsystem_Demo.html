@@ -695,6 +695,7 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
     }
     if (path === '/settings') { Object.entries(b.values || {}).forEach(([k, v]) => { if (db.settings[k]) db.settings[k][0] = v; }); return { saved: Object.keys(b.values || {}).length }; }
     if (path === '/schema-check') return { ok: true, results: ['users_roles', 'warehouses', 'reason_codes', 'settings', 'ia_requests', 'ia_lines', 'to_requests', 'to_lines', 'findings', 'finding_actions', 'guardrail_audit_log', 'zoho_push_log', 'notifications', 'balance_audit_runs'].map((t) => ({ table: t, ok: true })) };
+    if (path === '/email-test') return { ok: true, from: 'inventory@example.com', to: 'you@example.com' };
     if (path === '/zoho-test') return { org_id_set: true, location_mode: 'locations', steps: [{ step: 'List warehouses', ok: true, note: '2 active locations' }, { step: 'Search items', ok: true, note: '3 items found' }, { step: 'Stock on Hand', ok: true, note: 'Field names OK' }] };
     if (path === '/samples/seed' || path === '/samples/clear') throw fail(400, 'The demo already runs on sample data.');
     if (path === '/runs') return { rows: clone(db.runs) };
@@ -1499,7 +1500,8 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
     if ((mine || has('ADMIN')) && ['DRAFT', 'BLOCKED', 'PENDING_APPROVAL', 'APPROVED', 'PUSH_FAILED'].includes(r.status)) btn.push('<button class="btn btn-plain" data-a="cancel">Cancel request</button>');
     if (has('APPROVER') && !mine && r.status === 'PENDING_APPROVAL') btn.push('<button class="btn btn-danger" data-a="reject">Reject…</button>', '<button class="btn btn-ok" data-a="approve">Approve</button>');
     if (mine && ['DRAFT', 'BLOCKED'].includes(r.status)) btn.push(`<a class="btn" href="#/${mod}/edit/${r.ROWID}">Edit &amp; resubmit</a>`);
-    if ((mine || has('ADMIN')) && ['PUSH_FAILED', 'VERIFY_FAILED'].includes(r.status)) btn.push(`<button class="btn" data-a="retry">${r.status === 'PUSH_FAILED' ? 'Retry push' : 'Re-verify'}</button>`);
+    // APPROVED normally lasts a moment; if a push was interrupted it stays, and this sends it again safely.
+    if ((mine || has('ADMIN')) && ['PUSH_FAILED', 'VERIFY_FAILED', 'APPROVED'].includes(r.status)) btn.push(`<button class="btn" data-a="retry">${r.status === 'VERIFY_FAILED' ? 'Re-verify' : r.status === 'APPROVED' ? 'Write to Zoho now' : 'Retry push'}</button>`);
     if (mod === 'to' && r.status === 'PUSHED') btn.push('<button class="btn btn-ok" data-a="receive">Confirm receipt at destination</button>');
     // Start a new request with the same warehouse, reason and lines (a rejected one can be fixed this way).
     if ((has('REQUESTER') || has('RESOLVER')) && ['REJECTED', 'CANCELLED', 'VERIFIED', 'TRANSFERRED'].includes(r.status)) {
@@ -1883,9 +1885,10 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
     setView(`${pageHead('System Health', { sub: 'Checks to run after every deploy and before go-live.' })}
       ${section('1. DataStore tables', 'Checks that every table and column from the setup guide exists.', '<button class="btn" id="schema" type="button">Run schema check</button>', '<div id="schemaOut"></div>')}
       ${section('2. Zoho connection', 'Reads warehouses, searches items and reads Stock on Hand (read-only).', '<button class="btn" id="zoho" type="button">Test Zoho connection</button>', '<div id="zohoOut"></div>')}
-      ${section('3. Balance Audit runs', '', '', '<div id="runsOut" class="muted">Loading…</div>')}
-      ${section('4. Recent Zoho writes', '', '', '<div id="pushOut" class="muted">Loading…</div>')}
-      ${section('5. Sample data', 'Fills every module with example records (marked SAMPLE) so the screens can be reviewed before Zoho is connected. Remove them before real use.',
+      ${section('3. Email', 'Sends one test email to your own address, from the sender set in Settings (mail_from).', '<button class="btn" id="mail" type="button">Send test email</button>', '<div id="mailOut"></div>')}
+      ${section('4. Balance Audit runs', '', '', '<div id="runsOut" class="muted">Loading…</div>')}
+      ${section('5. Recent Zoho writes', '', '', '<div id="pushOut" class="muted">Loading…</div>')}
+      ${section('6. Sample data', 'Fills every module with example records (marked SAMPLE) so the screens can be reviewed before Zoho is connected. Remove them before real use.',
         '<div class="page-actions"><button class="btn btn-plain" id="sampleClear" type="button">Remove sample data</button><button class="btn" id="sampleSeed" type="button">Add sample data</button></div>', '')}`);
     const total = (o) => Object.values(o).reduce((a, b) => a + b, 0);
     $('#sampleSeed').addEventListener('click', (e) => act(e.target, async () => {
@@ -1912,6 +1915,10 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
       const r = await API.get('/admin/zoho-test');
       $('#zohoOut').innerHTML = `<p class="small">Org ID set: <b>${r.org_id_set ? 'yes' : 'NO'}</b> · Mode: <b>${esc(r.location_mode)}</b></p>
         ${r.steps.map((s) => `<div class="alert ${s.ok ? 'ok' : 'bad'}"><b>${esc(s.step)}</b>${s.note ? ` — ${esc(s.note)}` : ''}${(({ step, ok, note, ...more }) => (Object.keys(more).length ? evidence(more) : ''))(s)}</div>`).join('')}`;
+    }));
+    $('#mail').addEventListener('click', (e) => act(e.target, async () => {
+      const r = await API.post('/admin/email-test');
+      $('#mailOut').innerHTML = `<div class="alert ${r.ok ? 'ok' : 'bad'}">${r.ok ? `Sent from <b>${esc(r.from)}</b> to <b>${esc(r.to)}</b>. Check that inbox (and Spam).` : `<b>Not sent.</b> ${esc(r.message)}`}</div>`;
     }));
     API.get('/admin/runs').then(({ rows }) => {
       $('#runsOut').classList.remove('muted');

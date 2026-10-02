@@ -5,7 +5,7 @@ const { wrap, forbidden, badRequest, notFound } = require('../lib/errors');
 const { q, bool } = require('../lib/db');
 const { ROLES, parseRoles } = require('../lib/context');
 const { DEFAULTS, loadSettings } = require('../lib/settings');
-const { checkSchema } = require('../schema');
+const { checkSchema, errorText } = require('../schema');
 const config = require('../lib/config');
 const samples = require('../services/samples_service');
 
@@ -144,7 +144,26 @@ r.get('/zoho-test', wrap(async (req, res) => {
 }));
 
 r.get('/runs', wrap(async (req, res) => res.json({ rows: await req.ctx.db.query('SELECT * FROM balance_audit_runs ORDER BY ROWID DESC') })));
-r.get('/push-log', wrap(async (req, res) => res.json({ rows: await req.ctx.db.query('SELECT * FROM zoho_push_log ORDER BY ROWID DESC') })));
+// Sends one email to the logged-in Admin and reports Catalyst's answer, so a
+// missing or unverified sender (guide Step 8) shows up here and not in silence.
+r.post('/email-test', wrap(async (req, res) => {
+  const s = await req.ctx.settings();
+  const to = req.ctx.user.email;
+  if (!s.mail_from) return res.json({ ok: false, message: 'Setting mail_from is empty (Admin → Settings).' });
+  if (!to) return res.json({ ok: false, from: s.mail_from, message: 'Your account has no email address.' });
+  try {
+    await req.ctx.capp.email().sendMail({
+      from_email: s.mail_from, to_email: [to], subject: '[Inventory Subsystem] Test email', html_mode: true,
+      content: `<p>This is a test email from the Inventory Subsystem. If you can read it, email notifications work.</p>${s.app_url ? `<p><a href="${s.app_url}">Open the Inventory Subsystem</a></p>` : ''}`,
+    });
+    res.json({ ok: true, from: s.mail_from, to });
+  } catch (e) {
+    res.json({ ok: false, from: s.mail_from, to, message: errorText(e) });
+  }
+}));
+
+// CLAIM rows are the push lock (services/requests.js), not writes to Zoho.
+r.get('/push-log', wrap(async (req, res) => res.json({ rows: (await req.ctx.db.query('SELECT * FROM zoho_push_log ORDER BY ROWID DESC')).filter((p) => p.operation !== 'CLAIM') })));
 
 // ---- Sample data (rows marked SAMPLE; safe to remove at any time) ----
 r.post('/samples/seed', wrap(async (req, res) => res.json({ added: await samples.seed(req.ctx, req.ctx.user) })));

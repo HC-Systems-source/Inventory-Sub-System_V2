@@ -115,6 +115,10 @@ Pick **InventorySubsystem** from the list. This creates a small `.catalystrc` fi
 
 The subsystem needs a **refresh token** so it can call Zoho Inventory on the server. It is never sent to the browser.
 
+> **Done on 2026-10-02 for the TEST org** (Testing Company, 941121209): both `secrets.json` files hold the Self Client ID and Secret; `inventory_api` has the read + write refresh token and `balance_audit` the read-only one. **Test Zoho connection** passes.
+> **Easier way for steps 4–5 and Step 6:** run `node setup/zoho_keys.js` in a terminal. It asks for the Client ID, Client Secret and the two generated codes, shows the scope to paste for each, and writes the refresh tokens into both `secrets.json` files. Nothing has to be pasted into a command or a chat.
+> Before using the **live** org, create a new Self Client (or regenerate the secret): the test secret was shared in a chat.
+
 1. Open https://api-console.zoho.com → **Add Client** → **Self Client** → **Create** → **OK**.
 2. Copy the **Client ID** and **Client Secret** (tab *Client Secret*).
 3. Tab **Generate Code**:
@@ -184,6 +188,11 @@ Now:
 
 1. **Cloud Scale → Mail** (sometimes called **Email**) → add and **verify** a sender address (e.g. `inventory@yourdomain`). Catalyst sends a verification email to it.
 2. You will enter this address as `mail_from` in Step 9. Until it is set, the app still works — it only sends in-app notifications.
+3. Check it with **Admin → System Health → Send test email**. It shows Catalyst's exact answer.
+
+> **State on 2026-10-02 — not working yet, on hold.** `hcmerchandisingasst@gmail.com` is added and confirmed, and `mail_from` / `app_url` are set, but the test email is refused: `403 VERIFICATION_NEEDED — You need to verify the email domain :: gmail.com`. A public address such as Gmail needs one of these:
+> - **Mail → SMTP Configuration → Add SMTP:** sender and username = the Gmail address, host `smtp.gmail.com`, port `465`, security `SSL`, password = a **Google App Password** (Google Account → Security → 2-Step Verification on → `myaccount.google.com/apppasswords`). Not the normal Gmail password.
+> - **Mail → Domain → Add Domain:** the company domain (the website is `homecartel.net`) with the DKIM and SPF records added by whoever manages its DNS, then a sender on that domain.
 
 ---
 
@@ -192,7 +201,7 @@ Now:
 Open the web client URL from Step 7 and log in as the **BOOTSTRAP_ADMIN_EMAIL** user. That user automatically gets the **ADMIN** role on first login.
 
 > **State on 2026-10-01:** `BOOTSTRAP_ADMIN_EMAIL` is `hcmerchandisingasst@gmail.com`. The Development app holds **sample data** in every module (rows marked SAMPLE). Remove it before the first real sync: **Admin → System Health → Remove sample data**.
-> In the Catalyst console, raise the max length to 255 on the name columns that were created short (they cut text at 20–30 characters): `warehouses.name`, `submitter_name`, `approver_name`, `item_name`, `findings.assigned_to`, `finding_actions.user_name`.
+> **State on 2026-10-02:** all Var Char columns are now 255 (schema check shows no short columns). Warehouses are synced from Zoho (Head Office, Warehouse QC); the two sample warehouses are inactive. Login is still open for the preview (`PREVIEW_LOGIN=open`) **while live Zoho keys are in place** — set it to `off` and redeploy before anyone else gets the link.
 > To show the screens to someone without Catalyst or Zoho, open `demo/Inventory_Subsystem_Demo.html` (rebuild with `node demo/build.js`).
 
 Go through the **Admin** menu in this order:
@@ -216,7 +225,11 @@ All times are **Asia/Manila** (architecture Section 13). Set the project/job tim
 | **TO-6 floating transfer monitor** | Job Pool of type **Webhook** → URL `…/server/inventory_api/api/system/jobs/to-monitor`, method POST, header `x-subsystem-secret: <your secret>` | Daily 08:00 |
 | **Daily digest** | Webhook → `…/server/inventory_api/api/system/jobs/daily-digest`, POST, same header | Daily 07:00 |
 
-Steps: **Job Pools → Create Job Pool** (one Function pool, one Webhook pool) → **Jobs → Create Job** → choose the pool, target, and a **Recurring / Cron** schedule.
+Steps (console as of October 2026 — **Job Scheduling** is its own service in the dark left bar, not under Cloud Scale): **Job Pool → Create Job Pool** (one of type Function with 512MB, one of type Webhook with max count 1) → **Cron → Create Cron** → Recursive, Daily, the time, time zone Asia/Manila → **Next** → job name, the pool, then the target function or the POST URL and header. Pool, cron and job names cannot contain spaces or underscores.
+
+> **Done on 2026-10-02 (Development):** pools `FunctionPool` and `WebhookPool`; crons `BalanceAuditNightly` (01:00), `DailyDigestMorning` (07:00) and `ToMonitorDaily` (08:00).
+> **Still to do:** the two webhook crons have the header `x-subsystem-secret` with an **empty value**, so the API answers 401. Open each cron → `...` → **Edit** and paste the `SUBSYSTEM_SECRET` from `functions/inventory_api/secrets.json`.
+> The TO-6 monitor also reports requests left in APPROVED for more than 15 minutes (a write to Zoho that was interrupted).
 
 > If the webhook screen cannot send a custom header, add `?secret=<your secret>` to the end of the URL instead — the API accepts either.
 >
@@ -256,6 +269,19 @@ The Zoho API field names below are the best-known names but **must be confirmed*
 | 5 | Draft Bill really lands as **Draft** | Create one from a PO finding. The finding history says the status Zoho returned and warns if it is not draft |
 | 6 | Draft Credit Note and the `salesreturn_id` link | Create one from an SR finding; check it is linked to the Sales Return in Zoho |
 | 7 | Balance Audit list/detail field names (`received_status`, `billed_status`, `purchasereceives`, `bills`, `salesreturnreceives`, `creditnotes`) | Make one bad case of each type on the test org, run `python run_local.py`, confirm each is detected |
+
+> **Results on 2026-10-02 (test org):**
+>
+> | # | Result |
+> |---|---|
+> | 1 | **Passed.** `IA-20261002-027224` (+1 DVW-1617, Head Office) reached VERIFIED. Zoho creates the reason itself when the label is new, and posts to **Cost of Goods Sold** by default — accounting to confirm the account |
+> | 2 | **Passed.** Adjustment found by reference number; transfer found by transfer order number |
+> | 3 | Not run — needs a bin-tracked warehouse in Zoho |
+> | 4 | **Passed.** `TO-20261002-026125` went PUSHED (in transit) → TRANSFERRED. Zoho needs `transfer_order_number` (the TO-… number is sent) and a `date` on `markastransferred` |
+> | 5, 6, 7 | Not run — the test org has no purchase orders and no sales returns. Create the bad cases first. The Balance Audit dry run itself works (`py -3.9 run_local.py`, 0 findings) |
+>
+> The approval step by a second person is still untested: the preview login has a single user, so test 1 used `ia3_qty_threshold = 5` (now blank again). Test it once login is on with two users.
+> Test reason codes `TEST_COUNT` (IA) and `TEST_REBALANCE` (TO) were added for these tests; deactivate them before go-live.
 
 ---
 

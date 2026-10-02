@@ -19,6 +19,7 @@ process.env.PREVIEW_LOGIN = 'off'; // the test exercises real role checks
 // ---------------- Fake DataStore + ZCQL ----------------
 const tables = {};
 let nextId = 1000;
+let failInsertInto = null; // table whose next insertRows() call throws
 const tbl = (n) => (tables[n] = tables[n] || []);
 
 function tokenize(s) {
@@ -67,7 +68,7 @@ function zcql(sql) {
 }
 const fakeTable = (name) => ({
   insertRow: async (row) => { const r = { ...row, ROWID: nextId++ }; tbl(name).push(r); return { ...r, ROWID: String(r.ROWID) }; },
-  insertRows: async (rows) => Promise.all(rows.map((row) => fakeTable(name).insertRow(row))),
+  insertRows: async (rows) => { if (failInsertInto === name) { failInsertInto = null; throw new Error('fake DataStore insert failure'); } return Promise.all(rows.map((row) => fakeTable(name).insertRow(row))); },
   updateRow: async (row) => { const r = tbl(name).find((x) => String(x.ROWID) === String(row.ROWID)); if (!r) throw new Error('no row'); Object.assign(r, row, { ROWID: r.ROWID }); return { ...r, ROWID: String(r.ROWID) }; },
   updateRows: async (rows) => Promise.all(rows.map((row) => fakeTable(name).updateRow(row))),
   deleteRow: async (id) => { const a = tbl(name); const i = a.findIndex((x) => String(x.ROWID) === String(id)); if (i >= 0) a.splice(i, 1); return true; },
@@ -122,6 +123,7 @@ global.fetch = async (url, opts = {}) => {
     zoho.transfers.push(t);
     return ok({ transfer_order: t });
   }
+  if (p === '/transferorders') return ok({ transfer_orders: zoho.transfers.map((t) => ({ transfer_order_id: t.transfer_order_id })) });
   if (p.endsWith('/markastransferred')) { zoho.transfers.find((t) => t.transfer_order_id === p.split('/')[2]).status = 'transferred'; return ok({}); }
   if (p.startsWith('/transferorders/')) return ok({ transfer_order: zoho.transfers.find((t) => t.transfer_order_id === p.split('/')[2]) });
   if (p.startsWith('/purchaseorders/')) {
@@ -182,6 +184,14 @@ async function expectOk(res, label) {
   ]) await expectOk(await call('POST', '/api/admin/reasons', x), 'reason');
   await expectOk(await call('PUT', '/api/admin/settings', { values: { ia3_qty_threshold: '20' } }), 'settings');
 
+  // Test email: refused in plain words without a sender, sent once one is set
+  r = await expectOk(await call('POST', '/api/admin/email-test'), 'email test, no sender');
+  assert.strictEqual(r.ok, false);
+  await expectOk(await call('PUT', '/api/admin/settings', { values: { mail_from: 'inventory@test.local' } }), 'mail_from');
+  r = await expectOk(await call('POST', '/api/admin/email-test'), 'email test');
+  assert.strictEqual(r.ok, true);
+  assert.deepStrictEqual(sentMails[sentMails.length - 1].to_email, ['admin@test.local']);
+
   // Role gate: user with no role
   as({ user_id: '9', email_id: 'nobody@test.local', first_name: 'No' });
   assert.strictEqual((await call('GET', '/api/meta')).status, 403, 'no-role user blocked');
@@ -208,6 +218,17 @@ async function expectOk(res, label) {
   r = await expectOk(await call('POST', '/api/ia/requests', { warehouse_id: 'W1', reason_code: 'COUNT', reference_no: 'CC-3', lines: [{ item_id: 'I1', qty: 1 }], submit: true }), 'ia4 pending');
   assert.strictEqual(r.request.status, 'BLOCKED');
   assert.ok(r.check.results.some((x) => x.rule_id === 'IA-4-PENDING' && x.outcome === 'BLOCK'));
+
+  // A failed save while editing must not leave the request without lines
+  const editId = r.request.ROWID;
+  failInsertInto = 'ia_lines';
+  assert.notStrictEqual((await call('PUT', `/api/ia/requests/${editId}`, { warehouse_id: 'W1', reason_code: 'COUNT', reference_no: 'CC-3', lines: [{ item_id: 'I1', qty: 5 }] })).status, 200, 'failed edit reports an error');
+  r = await expectOk(await call('GET', `/api/ia/requests/${editId}`), 'detail after failed edit');
+  assert.strictEqual(r.lines.length, 1, 'old line kept after a failed edit');
+  assert.strictEqual(Number(r.lines[0].qty), 1);
+  r = await expectOk(await call('PUT', `/api/ia/requests/${editId}`, { warehouse_id: 'W1', reason_code: 'COUNT', reference_no: 'CC-3', lines: [{ item_id: 'I1', qty: 5 }] }), 'edit');
+  assert.strictEqual(r.lines.length, 1, 'edit replaces the lines, no leftovers');
+  assert.strictEqual(Number(r.lines[0].qty), 5);
 
   // Submitter cannot approve own request; approver can
   assert.strictEqual((await call('POST', `/api/ia/requests/${pendingId}/approve`)).status, 403, 'requester cannot approve');
@@ -253,6 +274,18 @@ async function expectOk(res, label) {
   r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W2', dest_wh: 'W1', reason_code: 'REBALANCE', lines: [{ item_id: 'I1', qty: 1 }], confirmed: true, balances_shown: [], submit: true }), 'to5');
   assert.strictEqual(r.request.status, 'PENDING_APPROVAL');
 
+  // Two approvals at the same moment (double-click) write to Zoho only once
+  const raceId = r.request.ROWID;
+  const before = zoho.transfers.length;
+  as(APP);
+  const both = await Promise.all([call('POST', `/api/to/requests/${raceId}/approve`), call('POST', `/api/to/requests/${raceId}/approve`)]);
+  assert.ok(both.some((x) => x.status === 200), 'one approval goes through');
+  assert.strictEqual(zoho.transfers.length, before + 1, 'exactly one transfer created in Zoho');
+  r = await expectOk(await call('GET', `/api/to/requests/${raceId}`), 'detail after double approve');
+  assert.strictEqual(r.request.status, 'PUSHED');
+  assert.ok(!r.pushes.some((x) => x.operation === 'CLAIM'), 'claim rows are not shown');
+  as(REQ);
+
   // Balance Audit ingestion: a locking finding blocks the SKU
   let s = await expectOk(await call('POST', '/api/system/ingest/runs/start', { run_id: 'RUN1' }, SYS), 'run start');
   s = await expectOk(await call('POST', '/api/system/ingest/findings', {
@@ -297,7 +330,11 @@ async function expectOk(res, label) {
   assert.strictEqual(tables.findings.find((f) => f.ROWID === phantom.ROWID).status, 'REOPENED');
 
   // Jobs
-  await expectOk(await call('POST', '/api/system/jobs/to-monitor', {}, SYS), 'to-monitor');
+  // A request left APPROVED (interrupted push) is reported by the monitor job
+  tables.ia_requests.push({ ROWID: nextId++, request_no: 'IA-STUCK-1', status: 'APPROVED', submitter_id: '2', approved_at: '2020-01-01 08:00:00' });
+  s = await expectOk(await call('POST', '/api/system/jobs/to-monitor', {}, SYS), 'to-monitor');
+  assert.strictEqual(s.stuck, 1, 'interrupted push reported');
+  assert.ok(tables.notifications.some((n) => n.type === 'IA_PUSH_INTERRUPTED' && n.reference === 'IA-STUCK-1'));
   await expectOk(await call('POST', '/api/system/jobs/daily-digest', {}, SYS), 'digest');
 
   // Audit log is written for every check

@@ -266,4 +266,4 @@ async function checkSchema(db) {
   return { ok: results.every((x) => x.ok), results, short_columns, tables_found };
 }
 
-module.exports = { SCHEMA, checkSchema };
+module.exports = { SCHEMA, checkSchema, errorText };

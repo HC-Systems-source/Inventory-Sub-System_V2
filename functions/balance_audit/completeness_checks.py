@@ -162,7 +162,9 @@ def check_draft_adjustments(zoho, settings, today):
     lookback = cfg.get_int("SCAN_LOOKBACK_DAYS", 200)
     since = today - datetime.timedelta(days=lookback)
     findings = []
-    adjs = zoho.list_all("/inventoryadjustments", "inventory_adjustments", filter_by="Status.Draft", date_start=since.isoformat())
+    # Zoho rejects filter_by=Status.Draft here ("Given filter is not configured",
+    # seen on the test org), so every adjustment is listed and drafts are picked below.
+    adjs = zoho.list_all("/inventoryadjustments", "inventory_adjustments", date_start=since.isoformat())
     for a in adjs:
         if str(a.get("status", "")).lower() != "draft":
             continue

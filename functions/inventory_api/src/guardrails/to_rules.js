@@ -13,14 +13,23 @@ function qtyByItem(lines) {
   return m;
 }
 
+// Runs fn over items a few at a time (keeps order), so a long request does not
+// wait for one Zoho call after another.
+async function mapLimit(items, limit, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) { const i = next++; out[i] = await fn(items[i]); }
+  }));
+  return out;
+}
+
 // Used by TO-1 and by the TO-7 confirmation screen.
 async function sourceBalances(zoho, sourceWh, lines) {
-  const out = [];
-  for (const [itemId, qty] of qtyByItem(lines)) {
+  return mapLimit([...qtyByItem(lines)], 4, async ([itemId, qty]) => {
     const s = await zoho.stockOnHand(itemId, sourceWh);
-    out.push({ item_id: itemId, sku: s.sku, name: s.name, requested: qty, stock_on_hand: s.stock_on_hand, enough: s.stock_on_hand >= qty });
-  }
-  return out;
+    return { item_id: itemId, sku: s.sku, name: s.name, requested: qty, stock_on_hand: s.stock_on_hand, enough: s.stock_on_hand >= qty };
+  });
 }
 
 const rules = [
@@ -160,4 +169,4 @@ const rules = [
   },
 ];
 
-module.exports = { rules, sourceBalances };
+module.exports = { rules, sourceBalances, mapLimit };
