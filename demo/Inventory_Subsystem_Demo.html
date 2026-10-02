@@ -379,6 +379,7 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
         </select></span>
           <a href="#/notifications" class="icon-btn bell" id="bell" title="Notifications" aria-label="Notifications"><span id="bellIcon"></span><span id="bellCount" class="badge hidden"></span></a>
           <div class="user-chip" id="userChip"><span class="avatar" id="userAvatar"></span><span class="user-meta"><span id="userName" class="user-name"></span><span id="userRoles" class="user-roles"></span></span></div>
+          <button id="switchBtn" class="btn btn-ghost btn-sm hidden" type="button" title="Preview only: act as a second person, to try approvals">Switch user</button>
           <button id="logoutBtn" class="btn btn-plain btn-sm" type="button">Log out</button>
         </div>
       </header>
@@ -2315,6 +2316,15 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
     } catch (e) {
       setView(`<div class="alert bad">${esc(e.message)}</div>`);
       return;
+    }
+    if (S.me.preview) {
+      // Preview login has no real accounts, so offer a second person for approvals.
+      const sw = $('#switchBtn');
+      sw.classList.remove('hidden');
+      sw.addEventListener('click', () => {
+        try { localStorage.setItem('previewAs', S.me.id === 'preview-2' ? '1' : '2'); } catch (e) { /* storage off */ }
+        location.reload();
+      });
     }
     $('#userName').textContent = S.me.name;
     $('#userAvatar').textContent = S.me.name.split(/\s+/).map((w) => w.charAt(0)).join('').slice(0, 2).toUpperCase();

@@ -29,6 +29,8 @@
     const opts = { method, headers: { Accept: 'application/json' }, credentials: 'same-origin' };
     const key = previewKey();
     if (key) opts.headers['X-Preview-Key'] = key;
+    // Preview only: "Switch user" in the top bar acts as a second person (ignored once login is on).
+    try { if (localStorage.getItem('previewAs') === '2') opts.headers['X-Preview-As'] = '2'; } catch (e) { /* storage off */ }
     if (method !== 'GET') Object.assign(opts.headers, csrfHeader());
     if (body !== undefined) {
       opts.headers['Content-Type'] = 'application/json';

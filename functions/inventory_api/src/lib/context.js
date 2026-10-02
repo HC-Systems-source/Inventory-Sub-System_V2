@@ -52,7 +52,12 @@ class Ctx {
     if (previewAllowed(this.req)) {
       // TEMPORARY preview login (PREVIEW_LOGIN=on in secrets.json): the shared
       // secret opens the app with every role. Turn off before real use.
-      this.user = { id: 'preview', email: config.bootstrapAdminEmail() || 'preview@local', name: 'Preview Admin', roles: ROLES.slice(), active: true, known: true };
+      // A second preview person ("Switch user" in the top bar) lets approvals be
+      // tried out: nobody may approve their own request, not even in preview.
+      const second = String(this.req.get('x-preview-as') || '') === '2';
+      this.user = second
+        ? { id: 'preview-2', email: 'preview.approver@local', name: 'Preview Approver', roles: ROLES.slice(), active: true, known: true, preview: true }
+        : { id: 'preview', email: config.bootstrapAdminEmail() || 'preview@local', name: 'Preview Admin', roles: ROLES.slice(), active: true, known: true, preview: true };
       return this.user;
     }
     let cu;

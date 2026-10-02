@@ -3,6 +3,7 @@
 A running log of what changed and why. Newest first.
 
 ## 2026-10-02
+- **Preview "Switch user":** while `PREVIEW_LOGIN` is on, the top bar has a **Switch user** button that acts as a second person ("Preview Approver", id `preview-2`), so approvals can be tried without real accounts — nobody can approve their own request, not even in preview. It sends the header `X-Preview-As: 2`, which is ignored once login is on.
 - **All screens reviewed for clutter and order (user: "check all module, be organized"):**
   - *Every list is now in time order, newest first:* requests, notifications, findings, Balance Audit runs, recent Zoho writes, finding history. They were sorted by row ID, which Catalyst does not hand out in time order (`newestFirst` in `db.js`). Open Transfers shows the longest-waiting first.
   - *Settings* is grouped into five cards (Inventory Adjustment rules, Transfer Order rules, Approvals and writing to Zoho, Findings and Balance Audit, People and email), each setting with a plain name, a one-line explanation and a wide input; "OPEN ITEM" reads "To decide". The technical key shows on hover.

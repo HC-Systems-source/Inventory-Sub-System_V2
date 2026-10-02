@@ -202,6 +202,15 @@
       setView(`<div class="alert bad">${esc(e.message)}</div>`);
       return;
     }
+    if (S.me.preview) {
+      // Preview login has no real accounts, so offer a second person for approvals.
+      const sw = $('#switchBtn');
+      sw.classList.remove('hidden');
+      sw.addEventListener('click', () => {
+        try { localStorage.setItem('previewAs', S.me.id === 'preview-2' ? '1' : '2'); } catch (e) { /* storage off */ }
+        location.reload();
+      });
+    }
     $('#userName').textContent = S.me.name;
     $('#userAvatar').textContent = S.me.name.split(/\s+/).map((w) => w.charAt(0)).join('').slice(0, 2).toUpperCase();
     $('#userRoles').textContent = S.me.roles.map((r) => r.charAt(0) + r.slice(1).toLowerCase()).join(' · ') || 'No role yet';
