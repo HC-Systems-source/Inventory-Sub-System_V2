@@ -88,6 +88,11 @@ def _qty(value):
     return "%g" % _num(value)
 
 
+def _units(value):
+    """"1 unit" / "2 units", so a sentence reads the way a person would say it."""
+    return "%s %s" % (_qty(value), "unit" if abs(_num(value)) == 1 else "units")
+
+
 def _setting(settings, key):
     value = (settings or {}).get(key)
     if value in (None, ""):
@@ -521,9 +526,10 @@ def check_purchase_receipts(zoho, settings, today):
                 "reference_type": "PO", "reference_id": po_id, "reference_no": number,
                 "dedup_key": "DUPLICATE_EARLY_RECEIPT|PO|%s|%s" % (po_id, item_id),
                 "evidence": {
-                    "message": "%s ordered %s of %s but %s were received over %d receipt(s). The extra %s is in stock with no purchase behind it — most often the same delivery received twice." % (
+                    "message": "%s ordered %s of %s but %s were received over %d %s. The extra %s %s in stock with no purchase behind it — most often the same delivery received twice." % (
                         number, _qty(ordered), line.get("sku") or item_id, _qty(received), len(receives),
-                        _qty(received - ordered)),
+                        "receipt" if len(receives) == 1 else "receipts", _units(received - ordered),
+                        "is" if abs(received - ordered) == 1 else "are"),
                     "ordered": _qty(ordered), "received": _qty(received), "over_by": _qty(received - ordered),
                     "receipts": len(receives), "vendor": detail.get("vendor_name", ""),
                     "rule": "Duplicate Early-Receipt (over-receipt)",
@@ -676,9 +682,10 @@ def check_unexplained_discrepancy(zoho, settings, today):
                 "sku": row["sku"], "item_id": item_id, "warehouse_id": "",
                 "dedup_key": "UNEXPLAINED_DISCREPANCY|SUM|%s" % item_id,
                 "evidence": {
-                    "message": "Zoho reports %s in total for %s (%s) but the warehouses add up to %s and %s %s in transit. The difference of %s is in no warehouse and on no transfer." % (
+                    "message": "Zoho reports %s in total for %s (%s) but the warehouses add up to %s and %s. The difference of %s is in no warehouse and on no transfer." % (
                         _qty(row["total"]), row["sku"] or item_id, row["name"], _qty(summed),
-                        _qty(moving), "is" if abs(moving) == 1 else "are", _qty(gap)),
+                        ("nothing is in transit" if not moving else "%s %s in transit"
+                         % (_units(moving), "is" if abs(moving) == 1 else "are")), _units(gap)),
                     "total_in_zoho": _qty(row["total"]), "warehouses_add_up_to": _qty(summed),
                     "in_transit_on_transfers": _qty(moving),
                     "difference": _qty(gap),
@@ -722,7 +729,7 @@ def check_unexplained_discrepancy(zoho, settings, today):
                     "message": "%s shows %s of %s (%s) in stock, but its bins hold %s. The bins are where the stock actually sits." % (
                         names.get(wh_id, wh_id), _qty(in_zoho), row["sku"] or item_id, row["name"], _qty(held)),
                     # The finding page compares this with Zoho and pre-fills the correction.
-                    "counted": held,
+                    "counted": int(held) if float(held).is_integer() else held,
                     "stock_on_hand": _qty(in_zoho),
                     "bins": ", ".join("%s: %s" % (b.get("name"), _qty(b.get("balance_quantity"))) for b in mine),
                     "rule": "Unexplained discrepancy (bins do not add up to the warehouse total)",
