@@ -271,7 +271,10 @@ A check that cannot finish — the API budget, one of the caps in `catalyst-conf
    python run_local.py --send     # sends them into the subsystem
    ```
 3. If pre-order POs are marked with a custom field, set `PREORDER_PO_FIELD` and `PREORDER_PO_VALUE` in `functions/balance_audit/secrets.json`. Without them nothing counts as a pre-order and **every** negative is reported.
-4. `catalyst deploy`, then in Job Scheduling run the Balance Audit job once manually and check **Admin → System Health → Balance Audit runs**.
+4. `catalyst deploy`, then run the job once and check **Admin → System Health → Balance Audit runs**. Either in Job Scheduling (cron `BalanceAuditNightly` → run now), or from here:
+   ```powershell
+   catalyst functions:execute balance_audit   # uses functions/balance_audit/catalyst-inputs.json
+   ```
 
 > **The Balance Audit refresh token needs wider read scopes (open).** On 2026-10-05 its own read-only token was refused (`401 code 57`) on `GET /salesorders` and `GET /purchasereceives`, so *Wrong-Warehouse Sales Order* and *Receiving Warehouse mismatch* could only be run with the API's wider token. Add `ZohoInventory.salesorders.READ` and the purchase-receives scope (or use `ZohoInventory.FullAccess.all` on the test org) when the Self Client for the live org is made. Until then those two checks fail each night and the run is reported PARTIAL — nothing is auto-resolved, which is the fail-safe direction.
 
