@@ -5,6 +5,9 @@
 const { q, inList, bool, newestFirst } = require('../lib/db');
 const time = require('../lib/time');
 const { boolSetting } = require('../lib/settings');
+// Catalyst ROWIDs are 18-digit integers, past what a JS number holds exactly.
+const newerRow = (a, b) => { try { return BigInt(a) > BigInt(b); } catch (e) { return String(a) > String(b); } };
+
 const { OPEN_FINDING } = require('../guardrails/common');
 const { notify, ownerEmail } = require('../lib/notify');
 const { badRequest, forbidden, notFound, conflict } = require('../lib/errors');
@@ -193,7 +196,8 @@ async function ingest(ctx, body) {
   const byKey = new Map();
   for (const e of existing) {
     const cur = byKey.get(e.dedup_key);
-    if (!cur || Number(e.ROWID) > Number(cur.ROWID)) byKey.set(e.dedup_key, e);
+    // ROWIDs are 18 digits: Number() rounds them and can pick the wrong row.
+    if (!cur || newerRow(e.ROWID, cur.ROWID)) byKey.set(e.dedup_key, e);
   }
   const now = time.now();
   const inserts = [];
@@ -222,7 +226,12 @@ async function ingest(ctx, body) {
     const owner = await ownerEmail(ctx, f.module);
     const locksSku = bool(f.blocks_sku);
     await notify(ctx, {
-      emails: [owner], type: locksSku ? 'FINDING_LOCKS_SKU' : 'FINDING_NEW', reference: `Finding #${f.ROWID}`, email: locksSku,
+      emails: [owner].filter(Boolean),
+      // A lock stops everyone's work, and no module owner is set yet (OPEN-16),
+      // so Resolvers and Admins are told as well. With an owner set, ordinary
+      // findings go to that person alone.
+      roles: locksSku || !owner ? ['RESOLVER', 'ADMIN'] : [],
+      type: locksSku ? 'FINDING_LOCKS_SKU' : 'FINDING_NEW', reference: `Finding #${f.ROWID}`, email: locksSku,
       subject: locksSku ? `[SKU locked] ${f.finding_type} — ${f.sku || f.reference_no || f.reference_id}` : undefined,
       message: `${f.status === 'OPEN' || !f.status ? 'New' : 'Reopened'} ${f.module} finding: ${f.finding_type} ${f.sku || ''} ${f.reference_no || f.reference_id || ''}. Suggested action: ${f.suggested_action || '—'}.${locksSku ? ' This SKU is now locked for adjustments and transfers.' : ''}`,
     });

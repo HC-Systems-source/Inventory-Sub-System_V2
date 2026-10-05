@@ -1,6 +1,6 @@
 'use strict';
 // Checks and lookups shared by the IA and TO rule sets.
-const { q, inList, idList, bool } = require('../lib/db');
+const { q, inList, bool } = require('../lib/db');
 const { boolSetting } = require('../lib/settings');
 const { pass, block } = require('./engine');
 
@@ -57,16 +57,26 @@ function skuLockRule(pairsFn) {
 }
 
 // Loads other requests (same module) that touch any of the given items.
+// The requests are narrowed first (status, and a date where the rule has one),
+// then only those requests' lines are read: reading every line ever written for
+// a busy item put its whole history into one IN clause, which grows without
+// limit and eventually breaks the query.
 async function relatedRequests(rctx, { table, linesTable, itemIds, statuses, since }) {
   const db = rctx.ctx.db;
-  const lines = await db.queryAll(linesTable, `item_id IN ${inList(itemIds)}`);
-  const reqIds = [...new Set(lines.map((l) => String(l.request_id)))].filter((id) => id !== String(rctx.request.ROWID));
-  if (!reqIds.length) return [];
-  const conds = [`ROWID IN ${idList(reqIds)}`];
+  const conds = [];
   if (statuses) conds.push(`status IN ${inList(statuses)}`);
   if (since) conds.push(`submitted_at >= ${q(since)}`);
-  const reqs = await db.queryAll(table, conds.join(' AND '));
-  return reqs.map((r) => ({ ...r, lines: lines.filter((l) => String(l.request_id) === String(r.ROWID)) }));
+  const reqs = (await db.queryAll(table, conds.join(' AND ')))
+    .filter((r) => String(r.ROWID) !== String(rctx.request.ROWID));
+  if (!reqs.length) return [];
+  const lines = [];
+  for (let i = 0; i < reqs.length; i += 100) {
+    const ids = reqs.slice(i, i + 100).map((r) => String(r.ROWID));
+    lines.push(...await db.queryAll(linesTable, `request_id IN ${inList(ids)} AND item_id IN ${inList(itemIds)}`));
+  }
+  return reqs
+    .map((r) => ({ ...r, lines: lines.filter((l) => String(l.request_id) === String(r.ROWID)) }))
+    .filter((r) => r.lines.length);
 }
 
 module.exports = { OPEN_FINDING, warehouseMap, reasonRow, skuLockRule, relatedRequests, bool };

@@ -122,6 +122,15 @@ async function receive(ctx, requestId) {
       status: ok ? 'TRANSFERRED' : 'VERIFY_FAILED', zoho_status: t.status || '', transferred_at: time.now(), received_by: ctx.user.name,
       last_error: ok ? '' : `After receipt Zoho status is ${t.status}`,
     });
+    // A corrective transfer is only finished when it arrives: keep that on the
+    // finding's own timeline, next to the push and verify entries.
+    if (request.finding_id) {
+      await ctx.db.insert('finding_actions', {
+        finding_id: String(request.finding_id), user_id: String(ctx.user.id || 'system'), user_name: ctx.user.name,
+        action: ok ? 'CORRECTIVE_TO_RECEIVED' : 'CORRECTIVE_TO_RECEIPT_FAILED',
+        notes: `${request.request_no} received at the destination`, action_at: time.now(),
+      });
+    }
     await notify(ctx, {
       userIds: [request.submitter_id], type: 'TO_RECEIVED', reference: request.request_no,
       message: `${request.request_no} was received at the destination by ${ctx.user.name}.`,

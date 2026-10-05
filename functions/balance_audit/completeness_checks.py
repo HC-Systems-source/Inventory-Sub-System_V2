@@ -26,6 +26,16 @@ def _age(value, today):
     return (today - d).days if d else None
 
 
+def _setting_int(settings, key, default):
+    """A threshold an Admin typed. Anything that is not a number falls back to
+    the default, so one bad value in Settings cannot stop the nightly run."""
+    try:
+        value = (settings or {}).get(key)
+        return default if value in (None, "") else int(float(value))
+    except (TypeError, ValueError):
+        return default
+
+
 def _is_preorder(po):
     field = cfg.get("PREORDER_PO_FIELD")
     wanted = cfg.get("PREORDER_PO_VALUE")
@@ -41,9 +51,9 @@ def _is_preorder(po):
 
 
 def check_purchase_orders(zoho, settings, today):
-    bill_days = int(settings.get("po5_bill_days", 7))
-    receive_days = int(settings.get("po5_receive_days", 14))
-    preorder_days = int(settings.get("preorder_days", 150))
+    bill_days = _setting_int(settings, "po5_bill_days", 7)
+    receive_days = _setting_int(settings, "po5_receive_days", 14)
+    preorder_days = _setting_int(settings, "preorder_days", 150)
     lookback = cfg.get_int("SCAN_LOOKBACK_DAYS", 200)
     since = today - datetime.timedelta(days=max(lookback, preorder_days + 30))
 
@@ -104,7 +114,7 @@ def check_purchase_orders(zoho, settings, today):
 
 
 def check_sales_returns(zoho, settings, today):
-    sr_days = int(settings.get("sr2_days", 7))
+    sr_days = _setting_int(settings, "sr2_days", 7)
     lookback = cfg.get_int("SCAN_LOOKBACK_DAYS", 200)
     since = today - datetime.timedelta(days=lookback)
 

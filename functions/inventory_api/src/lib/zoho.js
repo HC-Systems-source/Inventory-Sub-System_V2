@@ -363,10 +363,12 @@ class Zoho {
       } catch (e) {
         const m = /Invalid (?:value passed for|Element) (\w+)/.exec(e.message);
         const key = m && m[1];
-        const inLines = key && body.line_items.some((l) => key in l);
-        if (attempt >= 5 || !key || (!(key in body) && !inLines)) throw e;
+        const inLines = key && (body.line_items || []).some((l) => key in l);
+        // `line_items` itself is never dropped: without it there is nothing to
+        // create, and deleting it made the retry throw on the line below.
+        if (attempt >= 5 || !key || key === 'line_items' || (!(key in body) && !inLines)) throw e;
         delete body[key];
-        body.line_items.forEach((l) => { delete l[key]; });
+        (body.line_items || []).forEach((l) => { delete l[key]; });
       }
     }
   }

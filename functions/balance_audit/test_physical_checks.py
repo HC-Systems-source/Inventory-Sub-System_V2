@@ -93,12 +93,26 @@ PO_DETAIL = {
             "purchasereceives": [{"receive_id": "R-2", "receive_number": "PR-2", "date": "2026-09-22"}]},
 }
 
+PURCHASE_ORDERS.append({"purchaseorder_id": "P-4", "purchaseorder_number": "PO-00013", "date": "2026-09-23",
+                        "status": "received", "received_status": "received", "vendor_name": "Test Vendor"})
+
 RECEIVE_DETAIL = {
     "R-1": {"receive_id": "R-1", "location_id": WH1,
             "line_items": [{"item_id": "I-OK", "sku": "SKU-OK", "quantity": 7, "location_id": WH1}]},
     "R-2": {"receive_id": "R-2", "location_id": WH2,
             "line_items": [{"item_id": "I-OK", "sku": "SKU-OK", "quantity": 4, "location_id": WH2}]},
 }
+
+# Split across warehouses on purpose: 2 to Head Office, 2 to Warehouse QC.
+PO_DETAIL["P-4"] = {"purchaseorder_id": "P-4", "purchaseorder_number": "PO-00013", "date": "2026-09-23",
+                    "vendor_name": "Test Vendor", "location_id": WH1,
+                    "line_items": [{"item_id": "I-OK", "sku": "SKU-OK", "quantity": 2, "quantity_received": 2,
+                                    "location_id": WH1},
+                                   {"item_id": "I-OK", "sku": "SKU-OK", "quantity": 2, "quantity_received": 2,
+                                    "location_id": WH2}],
+                    "purchasereceives": [{"receive_id": "R-4", "receive_number": "PR-4", "date": "2026-09-24"}]}
+RECEIVE_DETAIL["R-4"] = {"receive_id": "R-4", "location_id": WH2,
+                         "line_items": [{"item_id": "I-OK", "sku": "SKU-OK", "quantity": 2, "location_id": WH2}]}
 
 SALES_ORDERS = [
     {"salesorder_id": "S-1", "salesorder_number": "SO-00020", "status": "confirmed", "shipped_status": ""},
@@ -209,10 +223,19 @@ def main():
     check("over-receipt and early receipt are both found", len(dup) == 2, [d["evidence"]["rule"] for d in dup])
     check("the over-receipt names the extra quantity",
           any(d["evidence"].get("over_by") == "2" for d in dup), [d["evidence"] for d in dup])
+    early = [d for d in dup if d["evidence"]["rule"].endswith("(early)")]
+    check("the early receipt names the SKU and warehouse it locks",
+          len(early) == 1 and early[0]["sku"] == "SKU-OK" and early[0]["item_id"] == "I-OK"
+          and early[0]["warehouse_id"] == WH1, [(e.get("sku"), e.get("item_id")) for e in early])
     mismatch = by_type.get("RECEIVING_WAREHOUSE_MISMATCH", [])
-    check("the receipt into the wrong warehouse is found, the right one is not",
+    check("the receipt into the wrong warehouse is found, the right one is not, and a purchase "
+          "order split across two warehouses is not a mismatch",
           len(mismatch) == 1 and mismatch[0]["reference_no"] == "PO-00011"
           and mismatch[0]["warehouse_id"] == WH2, [m["reference_no"] for m in mismatch])
+    check("the mismatch carries both warehouse ids, so a corrective transfer can be pre-filled",
+          mismatch and mismatch[0]["evidence"].get("ordered_for_id") == WH1
+          and mismatch[0]["evidence"].get("received_into_id") == WH2,
+          mismatch[0]["evidence"] if mismatch else None)
     wrong_so = by_type.get("WRONG_WAREHOUSE_SO", [])
     check("the sales order on the empty warehouse is found, the other is not",
           len(wrong_so) == 1 and wrong_so[0]["reference_no"] == "SO-00020", [s["reference_no"] for s in wrong_so])
@@ -327,6 +350,13 @@ def main():
     check("a cap leaves the types it cut short out of covered",
           "RECEIVING_WAREHOUSE_MISMATCH" not in covered_capped, covered_capped)
     os.environ.pop("MAX_DOC_DETAILS")
+
+    from completeness_checks import _setting_int
+    check("a settings value that is not a number falls back to the default",
+          _setting_int({"po5_bill_days": "seven"}, "po5_bill_days", 7) == 7
+          and _setting_int({"po5_bill_days": ""}, "po5_bill_days", 7) == 7
+          and _setting_int({}, "po5_bill_days", 7) == 7
+          and _setting_int({"po5_bill_days": "9"}, "po5_bill_days", 7) == 9)
 
     print("\n%d check(s) run, %d failed." % (len(RUN), len(FAILED)))
     return 1 if FAILED else 0

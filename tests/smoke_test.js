@@ -101,6 +101,10 @@ const zoho = {
   adjustments: [],
   transfers: [],
   bills: [],
+  purchaseOrder: {
+    purchaseorder_id: 'PO1', purchaseorder_number: 'PO-0001', vendor_id: 'V1',
+    line_items: [{ line_item_id: 'L1', item_id: 'I1', quantity: 5, quantity_received: 3, quantity_billed: 0, rate: 100, account_id: 'A1' }],
+  },
 };
 global.fetch = async (url, opts = {}) => {
   const u = new URL(url);
@@ -130,7 +134,7 @@ global.fetch = async (url, opts = {}) => {
   if (p.endsWith('/markastransferred')) { zoho.transfers.find((t) => t.transfer_order_id === p.split('/')[2]).status = 'transferred'; return ok({}); }
   if (p.startsWith('/transferorders/')) return ok({ transfer_order: zoho.transfers.find((t) => t.transfer_order_id === p.split('/')[2]) });
   if (p.startsWith('/purchaseorders/')) {
-    return ok({ purchaseorder: { purchaseorder_id: 'PO1', purchaseorder_number: 'PO-0001', vendor_id: 'V1', line_items: [{ line_item_id: 'L1', item_id: 'I1', quantity: 5, quantity_received: 3, quantity_billed: 0, rate: 100, account_id: 'A1' }] } });
+    return ok({ purchaseorder: zoho.purchaseOrder });
   }
   // Zoho's pre-filled bill: the unreceived remainder (2) and the received part (3) with its receive IDs
   if (p === '/bills/editpage/frompurchaseorders') return ok({ bill: { line_items: [
@@ -162,6 +166,7 @@ const as = (u) => { currentUser = u; };
 const ADMIN = { user_id: '1', email_id: 'admin@test.local', first_name: 'Ana', last_name: 'Admin' };
 const REQ = { user_id: '2', email_id: 'req@test.local', first_name: 'Rey', last_name: 'Requester' };
 const APP = { user_id: '3', email_id: 'app@test.local', first_name: 'Abby', last_name: 'Approver' };
+const APP2 = { user_id: '4', email_id: 'app2@test.local', first_name: 'Ada', last_name: 'Approver' };
 const SYS = { 'x-subsystem-secret': process.env.SUBSYSTEM_SECRET };
 
 async function expectOk(res, label) {
@@ -364,6 +369,52 @@ async function expectOk(res, label) {
   r = await expectOk(await call('GET', `/api/findings/${counted.ROWID}/investigation`), 'investigate matched');
   assert.strictEqual(r.action.kind, 'RESOLVE', r.conclusion);
   zoho.items.I2.locations[0].location_stock_on_hand = 0;
+
+  // Findings on a Zoho document: each needs its own answer, not the PO fall-through
+  await expectOk(await call('POST', '/api/system/ingest/findings', { run_id: 'RUN1', findings: [
+    { finding_type: 'DUPLICATE_EARLY_RECEIPT', module: 'IA', sku: 'SOFA-GRY', item_id: 'I1', warehouse_id: 'W1', reference_type: 'PO', reference_id: 'PO1', reference_no: 'PO-0001', blocks_sku: true, dedup_key: 'DUP|PO1|I1', evidence: JSON.stringify({ message: 'over-received', ordered: '5', received: '7', over_by: '2' }) },
+    { finding_type: 'RECEIVING_WAREHOUSE_MISMATCH', module: 'IA', sku: 'SOFA-GRY', item_id: 'I1', warehouse_id: 'W2', reference_type: 'PO', reference_id: 'PO1', reference_no: 'PO-0001', dedup_key: 'MISMATCH|PO1|I1', evidence: JSON.stringify({ message: 'wrong warehouse', ordered_for: 'Main Warehouse', received_into: 'Showroom', ordered_for_id: 'W1', received_into_id: 'W2', quantity: '4' }) },
+    { finding_type: 'WRONG_WAREHOUSE_SO', module: 'IA', sku: 'SOFA-GRY', item_id: 'I1', warehouse_id: 'W2', reference_type: 'SO', reference_id: 'SO1', reference_no: 'SO-0001', dedup_key: 'WRONGWH|SO1|I1', evidence: JSON.stringify({ message: 'wrong warehouse', still_to_ship: '5', stock_here: '2' }) },
+  ] }, SYS), 'ingest document findings');
+  const byKey = (k) => tables.findings.find((x) => x.dedup_key === k);
+
+  zoho.purchaseOrder.line_items[0].quantity_received = 7; // Zoho still shows the over-receipt
+  r = await expectOk(await call('GET', `/api/findings/${byKey('DUP|PO1|I1').ROWID}/investigation`), 'investigate over-receipt');
+  assert.strictEqual(r.action.kind, 'CORRECTIVE_IA', r.conclusion);
+  assert.strictEqual(r.action.prefill.lines[0].qty, -2, 'the 2 extra units are taken back out');
+  assert.strictEqual(r.action.prefill.header.warehouse_id, 'W1');
+  zoho.purchaseOrder.line_items[0].quantity_received = 3; // corrected in Zoho meanwhile
+  r = await expectOk(await call('GET', `/api/findings/${byKey('DUP|PO1|I1').ROWID}/investigation`), 'investigate corrected receipt');
+  assert.strictEqual(r.action.kind, 'RESOLVE', r.conclusion);
+
+  r = await expectOk(await call('GET', `/api/findings/${byKey('MISMATCH|PO1|I1').ROWID}/investigation`), 'investigate warehouse mismatch');
+  assert.strictEqual(r.action.kind, 'CORRECTIVE_TO', r.conclusion);
+  assert.strictEqual(r.action.prefill.header.source_wh, 'W2', 'moved out of where it landed');
+  assert.strictEqual(r.action.prefill.header.dest_wh, 'W1', 'into the warehouse the order asked for');
+  assert.strictEqual(r.action.prefill.lines[0].qty, 4);
+
+  r = await expectOk(await call('GET', `/api/findings/${byKey('WRONGWH|SO1|I1').ROWID}/investigation`), 'investigate wrong-warehouse SO');
+  assert.strictEqual(r.action.kind, 'CORRECTIVE_TO', r.conclusion);
+  assert.strictEqual(r.action.prefill.header.source_wh, 'W1', 'from the warehouse that holds enough');
+  assert.strictEqual(r.action.prefill.header.dest_wh, 'W2', 'to the one the order ships from');
+  assert.strictEqual(r.action.prefill.lines[0].qty, 3, 'only what is missing is moved');
+
+  // A corrective transfer that arrives is written on the finding's own timeline
+  await expectOk(await call('POST', `/api/findings/${byKey('DUP|PO1|I1').ROWID}/resolve`, { notes: 'Receipt corrected in Zoho' }), 'resolve over-receipt');
+  as(ADMIN);
+  await expectOk(await call('POST', '/api/admin/users', { email: 'app2@test.local', name: 'Ada', roles: ['APPROVER'] }), 'second approver');
+  as(APP);
+  const mism = byKey('MISMATCH|PO1|I1');
+  r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W2', dest_wh: 'W1', reason_code: 'REBALANCE', finding_id: mism.ROWID, lines: [{ item_id: 'I1', sku: 'SOFA-GRY', qty: 1 }], confirmed: true, balances_shown: [{ item_id: 'I1', stock_on_hand: 2 }], submit: true }), 'corrective TO');
+  // TO-5 (round trip) sends it for approval first; nobody approves their own.
+  assert.strictEqual(r.request.status, 'PENDING_APPROVAL', JSON.stringify(r.check && r.check.summary));
+  const correctiveTo = r.request.ROWID;
+  as(APP2);
+  r = await expectOk(await call('POST', `/api/to/requests/${correctiveTo}/approve`), 'approve corrective TO');
+  assert.strictEqual(r.request.status, 'PUSHED', JSON.stringify(r.request.last_error));
+  as(APP);
+  await expectOk(await call('POST', `/api/to/requests/${correctiveTo}/receive`), 'receive corrective TO');
+  assert.ok(tables.finding_actions.some((a) => String(a.finding_id) === String(mism.ROWID) && a.action === 'CORRECTIVE_TO_RECEIVED'), 'the receipt is on the finding timeline');
 
   // Next run: phantom not detected -> RESOLVED_VERIFIED; PO still detected -> stays
   await expectOk(await call('POST', '/api/system/ingest/runs/start', { run_id: 'RUN2' }, SYS), 'run2');

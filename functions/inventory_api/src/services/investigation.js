@@ -29,6 +29,37 @@ async function correctiveReason(ctx, module) {
   return active.length === 1 ? active[0].code : '';
 }
 
+// The corrective request a finding opens with. investigateItem builds its own
+// from live stock; these two are for findings that hang off a Zoho document,
+// where the quantity comes from what the document says.
+const findingRef = (f) => `FINDING-${String(f.ROWID).slice(-6)}`;
+
+async function activeWarehouses(ctx) {
+  return (await ctx.db.queryAll('warehouses')).filter((w) => w.active === true || String(w.active) === 'true');
+}
+
+async function correctiveIaPrefill(ctx, f, qty) {
+  const item = f.item_id ? await ctx.zoho.getItem(f.item_id) : {};
+  let bin = null;
+  if (f.item_id && f.warehouse_id) {
+    try { bin = (await ctx.zoho.listBins(f.warehouse_id, f.item_id)).filter((b) => b.qty !== 0).sort((a, b) => b.qty - a.qty)[0] || null; } catch (e) { bin = null; }
+  }
+  return {
+    mod: 'ia',
+    header: { warehouse_id: String(f.warehouse_id || ''), reason_code: await correctiveReason(ctx, 'IA'), reference_no: findingRef(f) },
+    lines: [{ item_id: String(f.item_id || ''), sku: clean(item.sku || f.sku), item_name: item.name, qty, bin_qty: Math.abs(qty), ...(bin ? { bin_id: bin.id } : {}) }],
+  };
+}
+
+async function correctiveToPrefill(ctx, f, qty, sourceWh, destWh) {
+  const item = f.item_id ? await ctx.zoho.getItem(f.item_id) : {};
+  return {
+    mod: 'to',
+    header: { source_wh: String(sourceWh || ''), dest_wh: String(destWh || ''), reason_code: await correctiveReason(ctx, 'TO'), reference_no: findingRef(f) },
+    lines: [{ item_id: String(f.item_id || ''), sku: clean(item.sku || f.sku), item_name: item.name, qty }],
+  };
+}
+
 // Requests of this subsystem that touch the item: [{ type, request, qty, line }].
 async function requestsForItem(ctx, itemId) {
   const out = [];
@@ -128,6 +159,31 @@ async function investigateItem(ctx, f, facts) {
     };
   }
 
+  // 2b. A sales order raised against a warehouse that does not hold the stock.
+  // Section 10.5 routes this to a corrective transfer: the stock exists, it is
+  // in the wrong place, so moving it is the fix — never a write-off.
+  if (f.finding_type === 'WRONG_WAREHOUSE_SO') {
+    const needed = num(ev.still_to_ship);
+    const short = Math.max(needed - stock, 0);
+    if (!short) {
+      return {
+        conclusion: `${whName(here)} now holds ${units(stock)}, enough for the ${units(needed)} still to ship on ${f.reference_no || 'the sales order'}. Nothing needs moving.`,
+        action: { kind: 'RESOLVE', label: 'Resolve the finding', note: `${whName(here)} has enough stock for ${f.reference_no || 'the sales order'}.` },
+      };
+    }
+    const donor = others.filter((o) => o.stock >= short).sort((a, b) => b.stock - a.stock)[0];
+    if (donor) {
+      return {
+        conclusion: `${f.reference_no || 'The sales order'} ships ${units(needed)} from ${whName(here)}, which holds ${units(stock)}, while ${donor.name} holds ${donor.stock}. Move ${units(short)} from ${donor.name}, or change the warehouse on the sales order in Zoho before it is picked.`,
+        action: { kind: 'CORRECTIVE_TO', label: `Start corrective transfer (${short} from ${donor.name})`, prefill: { mod: 'to', header: { source_wh: donor.id, dest_wh: here, reason_code: await correctiveReason(ctx, 'TO'), reference_no: ref }, lines: [line(short)] } },
+      };
+    }
+    return {
+      conclusion: `${f.reference_no || 'The sales order'} ships ${units(needed)} from ${whName(here)}, which holds ${units(stock)}, and no other warehouse holds enough either. This is a stock shortage, not a warehouse mix-up: tell sales before the order is picked.`,
+      action: { kind: 'FOLLOW_UP', label: 'Record a follow-up', note: `No warehouse holds enough for ${f.reference_no || 'the sales order'}.` },
+    };
+  }
+
   // 3. Something is still moving: finish that first.
   if (inTransitIn.length) return { conclusion: `Stock for this item is in transit to ${whName(here)} and not yet received. Confirm the receipt before deciding on any correction.`, action: { ...open(inTransitIn[0]), kind: 'CONFIRM_RECEIPT', label: `Confirm receipt of ${inTransitIn[0].request.request_no}` } };
   const waiting = [...waitingIa, ...waitingTo];
@@ -159,6 +215,48 @@ async function investigatePo(ctx, f, facts) {
     const received = (po.line_items || []).reduce((a, l) => a + num(l.quantity_received), 0);
     return { conclusion: `${units(received)} received and not billed. Create the draft bill for what was received; accounting finalizes it in Zoho.`, action: { kind: 'DRAFT_BILL', label: 'Create Draft Bill' } };
   }
+  const ev = parseEvidence(f.evidence);
+
+  if (f.finding_type === 'DUPLICATE_EARLY_RECEIPT') {
+    const poLine = (po.line_items || []).find((l) => String(l.item_id) === String(f.item_id)) || {};
+    const over = num(poLine.quantity_received) - num(poLine.quantity);
+    if (num(ev.over_by) > 0) {
+      if (over <= 0) {
+        return {
+          conclusion: `${po.purchaseorder_number} is no longer over-received in Zoho (${num(poLine.quantity_received)} of ${num(poLine.quantity)}). The receipt was corrected; nothing is left to do.`,
+          action: { kind: 'RESOLVE', label: 'Resolve the finding', note: `Zoho now shows ${num(poLine.quantity_received)} received of ${num(poLine.quantity)} ordered on ${po.purchaseorder_number}.` },
+        };
+      }
+      return {
+        conclusion: `${units(over)} more than ordered ${over === 1 ? 'is' : 'are'} booked in on ${po.purchaseorder_number} (${num(poLine.quantity_received)} received of ${num(poLine.quantity)}), most often the same delivery received twice. Count the item: if the extra is not on the floor, take it back out with a corrective adjustment. If it really arrived, the purchase order needs a line for it in Zoho instead.`,
+        action: { kind: 'CORRECTIVE_IA', label: `Start corrective adjustment (-${over})`, prefill: await correctiveIaPrefill(ctx, f, -over) },
+      };
+    }
+    return {
+      conclusion: `A receipt on ${po.purchaseorder_number} is dated before the order itself (received ${ev.received_on}, ordered ${ev.ordered_on}). Either the receipt date is wrong in Zoho, or stock was booked in against the wrong order. Check with the warehouse, then correct the date in Zoho or write off what is not there.`,
+      action: { kind: 'FOLLOW_UP', label: 'Record a follow-up', note: `Checked the receipt dated ${ev.received_on} on ${po.purchaseorder_number}: ` },
+    };
+  }
+
+  if (f.finding_type === 'RECEIVING_WAREHOUSE_MISMATCH') {
+    const whs = await activeWarehouses(ctx);
+    const byName = (name) => (whs.find((w) => clean(w.name) === clean(name)) || {}).zoho_warehouse_id;
+    const from = String(ev.received_into_id || f.warehouse_id || byName(ev.received_into) || '');
+    const to = String(ev.ordered_for_id || byName(ev.ordered_for) || '');
+    const qty = num(ev.quantity);
+    const name = (id) => (whs.find((w) => String(w.zoho_warehouse_id) === String(id)) || {}).name || id;
+    if (from && to && from !== to && qty > 0) {
+      return {
+        conclusion: `${po.purchaseorder_number} asked for ${units(qty)} to go to ${name(to)}, but the receipt booked it into ${name(from)}. The stock is real and in the wrong place: move it with a transfer, not an adjustment.`,
+        action: { kind: 'CORRECTIVE_TO', label: `Start corrective transfer (${qty} to ${name(to)})`, prefill: await correctiveToPrefill(ctx, f, qty, from, to) },
+      };
+    }
+    return {
+      conclusion: `${po.purchaseorder_number} was received into a different warehouse than it was ordered for, but the system cannot tell which two warehouses to move between (${ev.ordered_for || '?'} → ${ev.received_into || '?'}). Check the receipt in Zoho and start the transfer by hand.`,
+      action: { kind: 'FOLLOW_UP', label: 'Record a follow-up', note: `Checked the receiving warehouse on ${po.purchaseorder_number}: ` },
+    };
+  }
+
   // PO_NOT_RECEIVED / PREORDER_OVERDUE
   if (receives.length) return { conclusion: `${po.purchaseorder_number} has now been received (${receives.map((r) => r.receive_number).join(', ')}). Nothing is left to do.`, action: { kind: 'RESOLVE', label: 'Resolve the finding', note: `Received in Zoho: ${receives.map((r) => r.receive_number).join(', ')}.` } };
   if (['cancelled', 'void'].includes(String(po.status).toLowerCase())) return { conclusion: `${po.purchaseorder_number} was cancelled in Zoho. Nothing is left to do.`, action: { kind: 'RESOLVE', label: 'Resolve the finding', note: 'Purchase order cancelled in Zoho.' } };

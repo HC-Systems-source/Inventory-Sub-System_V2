@@ -536,29 +536,39 @@ def check_purchase_receipts(zoho, settings, today):
                 },
             }))
 
-        # Early receipt: stock booked in before the order existed.
+        # Early receipt: stock booked in before the order existed. The finding
+        # locks the SKU (Section 10.5), so it has to name one: one finding per
+        # line of the order, or a lock would block nothing and the Locked SKUs
+        # screen would show a row with no SKU.
         for receive in receives:
             received_on = _date(receive.get("date"))
             if not (ordered_on and received_on and received_on < ordered_on):
                 continue
-            findings.append(_raise(zoho, {
-                "finding_type": "DUPLICATE_EARLY_RECEIPT",
-                "reference_type": "PO", "reference_id": po_id, "reference_no": number,
-                "dedup_key": "DUPLICATE_EARLY_RECEIPT|RECEIVE|%s" % receive.get("receive_id"),
-                "evidence": {
-                    "message": "Receipt %s on %s is dated before purchase order %s itself (%s). The stock was booked in before it was ordered." % (
-                        receive.get("receive_number") or receive.get("receive_id"), received_on.isoformat(),
-                        number, ordered_on.isoformat()),
-                    "received_on": received_on.isoformat(), "ordered_on": ordered_on.isoformat(),
-                    "vendor": detail.get("vendor_name", ""),
-                    "rule": "Duplicate Early-Receipt (early)",
-                },
-            }))
+            for line in lines or [{}]:
+                item_id = str(line.get("item_id") or "")
+                warehouse = str(line.get("location_id") or line.get("warehouse_id") or header_wh)
+                findings.append(_raise(zoho, {
+                    "finding_type": "DUPLICATE_EARLY_RECEIPT",
+                    "sku": str(line.get("sku") or ""), "item_id": item_id, "warehouse_id": warehouse,
+                    "reference_type": "PO", "reference_id": po_id, "reference_no": number,
+                    "dedup_key": "DUPLICATE_EARLY_RECEIPT|RECEIVE|%s|%s" % (receive.get("receive_id"), item_id),
+                    "evidence": {
+                        "message": "Receipt %s on %s is dated before purchase order %s itself (%s). The stock was booked in before it was ordered." % (
+                            receive.get("receive_number") or receive.get("receive_id"), received_on.isoformat(),
+                            number, ordered_on.isoformat()),
+                        "received_on": received_on.isoformat(), "ordered_on": ordered_on.isoformat(),
+                        "quantity": _qty(line.get("quantity")),
+                        "vendor": detail.get("vendor_name", ""),
+                        "rule": "Duplicate Early-Receipt (early)",
+                    },
+                }))
 
         # Receiving warehouse mismatch: where the purchase order said it should land.
         wanted = {}
         for line in lines:
-            wanted[str(line.get("item_id") or "")] = str(line.get("location_id") or line.get("warehouse_id") or header_wh)
+            item_id = str(line.get("item_id") or "")
+            warehouse = str(line.get("location_id") or line.get("warehouse_id") or header_wh)
+            wanted.setdefault(item_id, []).append(warehouse)
         for receive in receives:
             got = _detail(zoho, "/purchasereceives", receive.get("receive_id"), "receive",
                           "purchasereceive", "purchase_receive", "purchasereceives")
@@ -568,9 +578,10 @@ def check_purchase_receipts(zoho, settings, today):
             for line in got.get("line_items") or []:
                 item_id = str(line.get("item_id") or "")
                 into = str(line.get("location_id") or line.get("warehouse_id") or receive_wh)
-                expected = wanted.get(item_id, "")
-                if not into or not expected or into == expected:
-                    continue
+                asked_for = [w for w in wanted.get(item_id, []) if w]
+                if not into or not asked_for or into in asked_for:
+                    continue  # one of the order's lines did ask for this warehouse
+                expected = asked_for[0]
                 quantity = _qty(line.get("quantity", line.get("quantity_received")))
                 findings.append(_raise(zoho, {
                     "finding_type": "RECEIVING_WAREHOUSE_MISMATCH",
@@ -583,6 +594,8 @@ def check_purchase_receipts(zoho, settings, today):
                             receive.get("receive_number") or receive.get("receive_id"), names.get(into, into)),
                         "ordered_for": names.get(expected, expected),
                         "received_into": names.get(into, into),
+                        "ordered_for_id": expected,
+                        "received_into_id": into,
                         "quantity": quantity,
                         "rule": "Receiving Warehouse mismatch",
                     },
