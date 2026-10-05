@@ -15,4 +15,4 @@ Staff create **Inventory Adjustments** and **Transfer Orders** here instead of d
 | Data | DataStore (14 tables) | `functions/inventory_api/src/schema.js` |
 | TO-6 monitor, daily digest | Job Scheduling (webhooks) | — |
 
-Status (2026-09-28): code complete for Phases 0–5 except the existing Balance Audit Stage 0–3 code, which plugs into `functions/balance_audit/physical_checks.py`. Passes the offline smoke test. **Not yet deployed or tested against a real Zoho organization** — see guide Steps 12–14.
+Status (2026-10-05): code complete for Phases 0–5, including the six physical-stock checks in `functions/balance_audit/physical_checks.py` (written new — the old Stage 0–3 code was never handed over). Passes the offline smoke test and `functions/balance_audit/test_physical_checks.py`. Running on the Zoho **test** org; see guide Steps 11–14 for what is still open before the live org.

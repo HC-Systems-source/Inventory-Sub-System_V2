@@ -30,7 +30,9 @@ r.use((req, res, next) => {
 // Balance Audit reads its thresholds from here, so settings live in one place.
 r.get('/ingest/config', wrap(async (req, res) => {
   const { values } = await loadSettings(req.ctx.db);
-  const keys = ['po5_bill_days', 'po5_receive_days', 'sr2_days', 'preorder_days'];
+  const keys = ['po5_bill_days', 'po5_receive_days', 'sr2_days', 'preorder_days',
+    'negative_stock_preorder_aware', 'phantom_outside_subsystem', 'phantom_ignore_before', 'phantom_min_qty',
+    'receipt_over_tolerance', 'discrepancy_sum_check', 'discrepancy_bin_check'];
   res.json(Object.fromEntries(keys.map((k) => [k, values[k] || DEFAULTS[k].value])));
 }));
 r.post('/ingest/runs/start', wrap(async (req, res) => res.json(await findings.startRun(req.ctx, req.body || {}))));

@@ -38,7 +38,7 @@
 | `functions/inventory_api/src/guardrails/` | Every rule: `ia_rules.js`, `to_rules.js`, SKU lock in `common.js`, engine in `engine.js` |
 | `functions/inventory_api/src/lib/zoho.js` | **Every** Zoho Inventory API call, in one file (Phase 0 checks happen here) |
 | `functions/inventory_api/src/schema.js` | The DataStore tables — the single source of truth |
-| `functions/balance_audit/` | Balance Audit (Python). `physical_checks.py` is where the existing Stage 0–3 code plugs in |
+| `functions/balance_audit/` | Balance Audit (Python). `completeness_checks.py` = the PO/SR checks, `physical_checks.py` = the six physical-stock checks |
 | `client/` | The staff screens (plain HTML/JS, no build step) |
 | `setup/DATASTORE_TABLES.md` | Checklist of all 14 tables and 134 columns to create |
 | `setup/reason_codes_STARTER.csv` | Placeholder reason codes — replace with the list from Guardrails V3 |
@@ -239,24 +239,43 @@ Steps (console as of October 2026 — **Job Scheduling** is its own service in t
 
 ---
 
-## Step 11 — Plug in the existing Balance Audit code (Phase 3)
+## Step 11 — The physical-stock checks (Phase 3)
 
-Already built and tested: **PO received no Bill, PO not received, Pre-order overdue, Sales Return no Credit Note, Credit Note quantity mismatch, Unposted/Draft Adjustment**.
+Balance Audit now runs **thirteen** checks: the six completeness checks (PO received no Bill, PO not received, Pre-order overdue, Sales Return no Credit Note, Credit Note quantity mismatch, Unposted/Draft Adjustment) and the **six physical-stock checks** below, which live in `functions/balance_audit/physical_checks.py`.
 
-> **State on 2026-10-02:** the six checks listed as "Already built" are verified on the test org, and every finding page now opens with the system's own **What to do** recommendation. The physical-process checks below are still missing. The old code is not on this PC; the open decision is whether the user supplies it or the checks are written new from agreed definitions.
+> **Written new on 2026-10-05.** The old Stage 0–3 code was never handed over, so each rule was written from the finding names in the architecture document (Section 10.2) and is spelled out in plain words above its check in the file. Read them and change what does not match how the floor actually works — every judgement call is a setting, not a constant.
 
-Still to connect: the existing physical-process checks (Stages 0–3: Negative Stock, Wrong-Warehouse SO, Receiving Warehouse mismatch, Transfer From Negative Source, Phantom Adjustment, Duplicate Early-Receipt). That code is not in this folder.
+| Finding | What it looks for | Where it lands |
+|---|---|---|
+| **Negative Stock** | Stock on Hand below zero in a warehouse. Skipped while an open **pre-order** purchase order covers the shortfall (`negative_stock_preorder_aware`): selling ahead of a pre-order is normal, and *Pre-order overdue* already watches those | IA inbox, no SKU lock |
+| **Transfer From Negative Source** | A transfer in the scan window whose **source** warehouse is now negative for the item it sent | IA inbox, locks the SKU |
+| **Phantom Adjustment** | A posted Zoho adjustment this subsystem never made (its reference is not an `IA-…` number), or one posted with **no reason**: stock moved with nothing standing behind it | IA inbox, locks the SKU |
+| **Duplicate / Early Receipt** | More received on a purchase order line than was ordered (over `receipt_over_tolerance`) — usually the same delivery received twice — or a receipt dated **before** the order itself | IA inbox, locks the SKU |
+| **Receiving Warehouse mismatch** | A purchase receipt booked into a different warehouse than the purchase order line asked for | IA inbox, corrective TO |
+| **Unexplained discrepancy** | Zoho's own numbers disagree: an item total that is not its warehouses **plus what is in transit**, or (when `discrepancy_bin_check` is on) a warehouse total that is not the sum of its bins. The bin total is sent as the counted quantity, so the finding page opens with the corrective adjustment already filled in | IA inbox, locks the SKU |
 
-1. Copy the existing Stage 0–3 Python files into `functions/balance_audit/`.
-2. Open `functions/balance_audit/physical_checks.py` and follow the numbered instructions at the top — call the old functions, convert each result to the finding format, and add each scanned type to `covered`.
-3. If pre-order POs are marked with a custom field, set `PREORDER_PO_FIELD` and `PREORDER_PO_VALUE` in `functions/balance_audit/secrets.json`.
-4. Test on your PC before deploying:
+Settings → **Physical-stock checks (Balance Audit)** holds the seven values they use: `negative_stock_preorder_aware`, `phantom_outside_subsystem`, `phantom_ignore_before`, `phantom_min_qty`, `receipt_over_tolerance`, `discrepancy_sum_check`, `discrepancy_bin_check`.
+
+**Set `phantom_ignore_before` to the go-live date before the first real run.** Otherwise every adjustment ever made by hand in Zoho (on the test org: four "Stocktaking results" adjustments) comes in as a Phantom Adjustment and locks that SKU.
+
+A check that cannot finish — the API budget, one of the caps in `catalyst-config.json`, or a Zoho scope it is refused — leaves its type out of `covered`, so the subsystem never auto-resolves a finding from an incomplete scan.
+
+1. Test the rules on your PC, with no Zoho and no network:
    ```powershell
    cd "C:\Users\Enduser\Desktop\Inventory Sub-System\functions\balance_audit"
-   python run_local.py          # dry run: prints findings, sends nothing
-   python run_local.py --send   # sends them into the subsystem
+   python test_physical_checks.py   # 26 checks over one of each bad case
    ```
-5. `catalyst deploy`, then in Job Scheduling run the Balance Audit job once manually and check **Admin → System Health → Balance Audit runs**.
+2. Dry run against the test org (reads Zoho, sends nothing):
+   ```powershell
+   python run_local.py            # prints every finding and the covered types
+   python run_local.py --send     # sends them into the subsystem
+   ```
+3. If pre-order POs are marked with a custom field, set `PREORDER_PO_FIELD` and `PREORDER_PO_VALUE` in `functions/balance_audit/secrets.json`. Without them nothing counts as a pre-order and **every** negative is reported.
+4. `catalyst deploy`, then in Job Scheduling run the Balance Audit job once manually and check **Admin → System Health → Balance Audit runs**.
+
+> **The Balance Audit refresh token needs wider read scopes (open).** On 2026-10-05 its own read-only token was refused (`401 code 57`) on `GET /salesorders` and `GET /purchasereceives`, so *Wrong-Warehouse Sales Order* and *Receiving Warehouse mismatch* could only be run with the API's wider token. Add `ZohoInventory.salesorders.READ` and the purchase-receives scope (or use `ZohoInventory.FullAccess.all` on the test org) when the Self Client for the live org is made. Until then those two checks fail each night and the run is reported PARTIAL — nothing is auto-resolved, which is the fail-safe direction.
+
+> **State on 2026-10-05:** with the wider token the whole scan runs **SUCCESS on the test org in 25 API calls**, all thirteen types covered. The only physical findings are the four adjustments a person made directly in Zoho — correct. The other five types find nothing there because the test org holds no bad case for them: those rules are proved by `test_physical_checks.py`, not yet by a live bad case.
 
 ---
 
@@ -308,7 +327,7 @@ Nothing here was decided silently. Each one is a **Setting** (Admin → Settings
 | 8 | Who finalizes drafts; does a draft resolve a finding | Draft moves the finding to DRAFT_CREATED; the resolver still resolves it; next run verifies | Decide, then adjust `findings_service.js` if needed |
 | 9 | PO-1…PO-4 enforcement point | Not built — needs a decision (flags via Balance Audit, or a later PO phase) | — |
 | 10 | Align Guardrails V3 wording on PO-5 / SR-2 | Documentation only | V3 document |
-| 11 | Keep the accounting variance check | Not built | `physical_checks.py` if kept |
+| 11 | Keep the accounting variance check | Not built (the other six physical checks are) | `physical_checks.py` if kept |
 | 12 | Which findings lock a SKU | Existing pipeline's "Blocked" set (proposed) | `functions/balance_audit/routing.py` |
 | 13 | Corrective action through the lock | Yes, for that finding only (proposed) | Setting `corrective_through_lock` |
 | 14 | Auto-resolve / reopen on re-check | Yes (proposed); reopen is always on | Setting `auto_resolve_on_recheck` |

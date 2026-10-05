@@ -10,7 +10,7 @@ import logging
 import traceback
 
 from completeness_checks import CHECKS
-from physical_checks import run_physical_checks
+from physical_checks import PHYSICAL_CHECKS
 from routing import finalize
 from subsystem_client import SubsystemClient
 from zoho_client import BudgetExceeded, ZohoReadClient
@@ -32,7 +32,7 @@ def run_audit(send=True):
         subsystem.start_run(run_id, started)
 
     raw, covered, problems = [], [], []
-    all_checks = list(CHECKS) + [run_physical_checks]
+    all_checks = list(CHECKS) + list(PHYSICAL_CHECKS)
     for check in all_checks:
         name = getattr(check, "__name__", str(check))
         try:
