@@ -1924,7 +1924,11 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
         const box = $('#investigation');
         if (!box || !location.hash.endsWith(String(id))) return;
         const a = inv.action;
-        const can = resolver && a && !inv.failed;
+        // Only a Resolver may start a corrective request (the API refuses it for
+        // anyone else), so an Admin is not offered a button that would 403 on
+        // submit. Resolving, following up and opening a request stay available.
+        const corrective = a && ['CORRECTIVE_IA', 'CORRECTIVE_TO'].includes(a.kind);
+        const can = resolver && a && !inv.failed && (!corrective || has('RESOLVER'));
         box.innerHTML = `<div class="inv-head"><h2>What to do</h2><span class="muted">Checked by the system at ${dt(inv.checked_at)}</span></div>
           <p class="inv-say ${inv.failed ? 'bad' : ''}">${esc(inv.conclusion)}</p>
           ${can ? `<div class="actions"><button class="btn" id="invDo" type="button">${esc(a.label)}</button></div>` : ''}

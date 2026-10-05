@@ -83,6 +83,9 @@ PO_DETAIL = {
     "P-1": {"purchaseorder_id": "P-1", "purchaseorder_number": "PO-00010", "date": "2026-09-20",
             "vendor_name": "Test Vendor", "location_id": WH1,
             "line_items": [{"item_id": "I-OK", "sku": "SKU-OK", "quantity": 5, "quantity_received": 7,
+                            "location_id": WH1},
+                           # A second item on the same order that did not arrive early.
+                           {"item_id": "I-NEG", "sku": "SKU-NEG", "quantity": 1, "quantity_received": 1,
                             "location_id": WH1}],
             "purchasereceives": [{"receive_id": "R-1", "receive_number": "PR-1", "date": "2026-09-19"}]},
     # Ordered for Head Office, received into Warehouse QC.
@@ -224,9 +227,11 @@ def main():
     check("the over-receipt names the extra quantity",
           any(d["evidence"].get("over_by") == "2" for d in dup), [d["evidence"] for d in dup])
     early = [d for d in dup if d["evidence"]["rule"].endswith("(early)")]
-    check("the early receipt names the SKU and warehouse it locks",
+    check("the early receipt names only what that receipt brought in, with its warehouse",
           len(early) == 1 and early[0]["sku"] == "SKU-OK" and early[0]["item_id"] == "I-OK"
           and early[0]["warehouse_id"] == WH1, [(e.get("sku"), e.get("item_id")) for e in early])
+    check("the other item on the same order is not locked",
+          not any(f.get("item_id") == "I-NEG" and f["finding_type"] == "DUPLICATE_EARLY_RECEIPT" for f in found))
     mismatch = by_type.get("RECEIVING_WAREHOUSE_MISMATCH", [])
     check("the receipt into the wrong warehouse is found, the right one is not, and a purchase "
           "order split across two warehouses is not a mismatch",

@@ -386,6 +386,12 @@ async function expectOk(res, label) {
   zoho.purchaseOrder.line_items[0].quantity_received = 3; // corrected in Zoho meanwhile
   r = await expectOk(await call('GET', `/api/findings/${byKey('DUP|PO1|I1').ROWID}/investigation`), 'investigate corrected receipt');
   assert.strictEqual(r.action.kind, 'RESOLVE', r.conclusion);
+  // The same item on two lines: the first looks fine, the second is over-received
+  zoho.purchaseOrder.line_items.push({ line_item_id: 'L2', item_id: 'I1', quantity: 5, quantity_received: 9, quantity_billed: 0, rate: 100, account_id: 'A1' });
+  r = await expectOk(await call('GET', `/api/findings/${byKey('DUP|PO1|I1').ROWID}/investigation`), 'investigate multi-line over-receipt');
+  assert.strictEqual(r.action.kind, 'CORRECTIVE_IA', r.conclusion);
+  assert.strictEqual(r.action.prefill.lines[0].qty, -2, '12 received of 10 ordered across both lines');
+  zoho.purchaseOrder.line_items.pop();
 
   r = await expectOk(await call('GET', `/api/findings/${byKey('MISMATCH|PO1|I1').ROWID}/investigation`), 'investigate warehouse mismatch');
   assert.strictEqual(r.action.kind, 'CORRECTIVE_TO', r.conclusion);

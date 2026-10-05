@@ -3,7 +3,7 @@
 // "investigate", the subsystem reads Zoho and its own requests, lists what it
 // found in plain words, and recommends one action (with the corrective request
 // pre-filled where there is one). It only reads — nothing is written here.
-const { q } = require('../lib/db');
+const { q, idList } = require('../lib/db');
 const time = require('../lib/time');
 const { OPEN_FINDING } = require('../guardrails/common');
 const { notFound } = require('../lib/errors');
@@ -61,14 +61,21 @@ async function correctiveToPrefill(ctx, f, qty, sourceWh, destWh) {
 }
 
 // Requests of this subsystem that touch the item: [{ type, request, qty, line }].
+// The requests are read in one query per module, not one per request: reading
+// them one at a time spends a Data Store call for every adjustment an item has
+// ever had, which is metered on the plan.
 async function requestsForItem(ctx, itemId) {
   const out = [];
   for (const [type, table, linesTable] of [['IA', 'ia_requests', 'ia_lines'], ['TO', 'to_requests', 'to_lines']]) {
     const lines = await ctx.db.queryAll(linesTable, `item_id = ${q(itemId)}`);
-    const seen = new Map();
+    const ids = [...new Set(lines.map((l) => String(l.request_id)).filter(Boolean))];
+    if (!ids.length) continue;
+    const byId = new Map();
+    for (let i = 0; i < ids.length; i += 100) {
+      for (const r of await ctx.db.queryAll(table, `ROWID IN ${idList(ids.slice(i, i + 100))}`)) byId.set(String(r.ROWID), r);
+    }
     for (const l of lines) {
-      if (!seen.has(String(l.request_id))) seen.set(String(l.request_id), await ctx.db.get(table, l.request_id));
-      const request = seen.get(String(l.request_id));
+      const request = byId.get(String(l.request_id));
       if (request) out.push({ type, request, qty: num(l.qty), line: l });
     }
   }
@@ -218,17 +225,22 @@ async function investigatePo(ctx, f, facts) {
   const ev = parseEvidence(f.evidence);
 
   if (f.finding_type === 'DUPLICATE_EARLY_RECEIPT') {
-    const poLine = (po.line_items || []).find((l) => String(l.item_id) === String(f.item_id)) || {};
-    const over = num(poLine.quantity_received) - num(poLine.quantity);
+    // One order may carry the same item on several lines (split deliveries or
+    // two destinations), so the quantities are added up: looking at the first
+    // line alone can show nothing wrong while another line is over-received.
+    const poLines = (po.line_items || []).filter((l) => String(l.item_id) === String(f.item_id));
+    const ordered = poLines.reduce((a, l) => a + num(l.quantity), 0);
+    const received = poLines.reduce((a, l) => a + num(l.quantity_received), 0);
+    const over = received - ordered;
     if (num(ev.over_by) > 0) {
       if (over <= 0) {
         return {
-          conclusion: `${po.purchaseorder_number} is no longer over-received in Zoho (${num(poLine.quantity_received)} of ${num(poLine.quantity)}). The receipt was corrected; nothing is left to do.`,
-          action: { kind: 'RESOLVE', label: 'Resolve the finding', note: `Zoho now shows ${num(poLine.quantity_received)} received of ${num(poLine.quantity)} ordered on ${po.purchaseorder_number}.` },
+          conclusion: `${po.purchaseorder_number} is no longer over-received in Zoho (${received} of ${ordered}${poLines.length > 1 ? `, over ${poLines.length} lines` : ''}). The receipt was corrected; nothing is left to do.`,
+          action: { kind: 'RESOLVE', label: 'Resolve the finding', note: `Zoho now shows ${received} received of ${ordered} ordered on ${po.purchaseorder_number}.` },
         };
       }
       return {
-        conclusion: `${units(over)} more than ordered ${over === 1 ? 'is' : 'are'} booked in on ${po.purchaseorder_number} (${num(poLine.quantity_received)} received of ${num(poLine.quantity)}), most often the same delivery received twice. Count the item: if the extra is not on the floor, take it back out with a corrective adjustment. If it really arrived, the purchase order needs a line for it in Zoho instead.`,
+        conclusion: `${units(over)} more than ordered ${over === 1 ? 'is' : 'are'} booked in on ${po.purchaseorder_number} (${received} received of ${ordered}${poLines.length > 1 ? `, over ${poLines.length} lines` : ''}), most often the same delivery received twice. Count the item: if the extra is not on the floor, take it back out with a corrective adjustment. If it really arrived, the purchase order needs a line for it in Zoho instead.`,
         action: { kind: 'CORRECTIVE_IA', label: `Start corrective adjustment (-${over})`, prefill: await correctiveIaPrefill(ctx, f, -over) },
       };
     }

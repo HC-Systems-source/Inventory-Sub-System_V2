@@ -537,19 +537,27 @@ def check_purchase_receipts(zoho, settings, today):
             }))
 
         # Early receipt: stock booked in before the order existed. The finding
-        # locks the SKU (Section 10.5), so it has to name one: one finding per
-        # line of the order, or a lock would block nothing and the Locked SKUs
-        # screen would show a row with no SKU.
+        # locks the SKU (Section 10.5), so it has to name one — and only the
+        # items this receipt actually brought in. The order may carry ten other
+        # lines that did not arrive early, and locking those would freeze stock
+        # nobody is questioning.
         for receive in receives:
             received_on = _date(receive.get("date"))
             if not (ordered_on and received_on and received_on < ordered_on):
                 continue
-            for line in lines or [{}]:
+            arrived = _detail(zoho, "/purchasereceives", receive.get("receive_id"), "receive",
+                              "purchasereceive", "purchase_receive", "purchasereceives")
+            for line in (arrived or {}).get("line_items") or []:
                 item_id = str(line.get("item_id") or "")
-                warehouse = str(line.get("location_id") or line.get("warehouse_id") or header_wh)
+                if not item_id:
+                    continue  # a finding naming no item would lock nothing and show an empty row
+                ordered_line = next((l for l in lines if str(l.get("item_id") or "") == item_id), {})
+                warehouse = str(line.get("location_id") or line.get("warehouse_id")
+                                or ordered_line.get("location_id") or ordered_line.get("warehouse_id") or header_wh)
                 findings.append(_raise(zoho, {
                     "finding_type": "DUPLICATE_EARLY_RECEIPT",
-                    "sku": str(line.get("sku") or ""), "item_id": item_id, "warehouse_id": warehouse,
+                    "sku": str(line.get("sku") or ordered_line.get("sku") or ""),
+                    "item_id": item_id, "warehouse_id": warehouse,
                     "reference_type": "PO", "reference_id": po_id, "reference_no": number,
                     "dedup_key": "DUPLICATE_EARLY_RECEIPT|RECEIVE|%s|%s" % (receive.get("receive_id"), item_id),
                     "evidence": {
@@ -557,7 +565,7 @@ def check_purchase_receipts(zoho, settings, today):
                             receive.get("receive_number") or receive.get("receive_id"), received_on.isoformat(),
                             number, ordered_on.isoformat()),
                         "received_on": received_on.isoformat(), "ordered_on": ordered_on.isoformat(),
-                        "quantity": _qty(line.get("quantity")),
+                        "quantity": _qty(line.get("quantity", line.get("quantity_received"))),
                         "vendor": detail.get("vendor_name", ""),
                         "rule": "Duplicate Early-Receipt (early)",
                     },
@@ -600,11 +608,8 @@ def check_purchase_receipts(zoho, settings, today):
                         "rule": "Receiving Warehouse mismatch",
                     },
                 }))
-    covered = []
-    if not _capped(zoho, "po"):
-        covered.append("DUPLICATE_EARLY_RECEIPT")
-        if not _capped(zoho, "receive"):
-            covered.append("RECEIVING_WAREHOUSE_MISMATCH")
+    # Both types read the receipts themselves, so a cap on either leaves them out.
+    covered = [] if _capped(zoho, "po", "receive") else ["DUPLICATE_EARLY_RECEIPT", "RECEIVING_WAREHOUSE_MISMATCH"]
     return findings, covered
 
 
