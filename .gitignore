@@ -17,3 +17,6 @@ __pycache__/
 
 # Screenshots dropped in while working
 image*.png
+
+# Obsidian vault local state (workspace, appearance)
+.obsidian/
