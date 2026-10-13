@@ -226,6 +226,11 @@ tr.filtered-out { display: none; }
 .item-results .pick { display: grid; grid-template-columns: minmax(110px, 40%) 1fr; gap: 12px; align-items: baseline; }
 .item-results .pick b { overflow-wrap: anywhere; }
 .col-qty { width: 108px; }
+.col-item { min-width: 230px; }
+/* Read-only numbers (what is there now, what will be there after). */
+.col-read { width: 92px; text-align: right; }
+.lines td.num { text-align: right; white-space: nowrap; padding-top: 16px; }
+.lines td.num .neg { color: var(--bad); }
 .col-bin { width: 190px; }
 
 .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; letter-spacing: .02em; line-height: 1.4; background: #f1f5f9; color: #475569; white-space: nowrap; vertical-align: middle; }
