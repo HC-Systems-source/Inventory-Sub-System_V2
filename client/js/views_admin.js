@@ -27,10 +27,10 @@
       const box = formModal({
         title: 'Add user',
         okText: 'Add user',
-        body: `<div class="form-grid" style="grid-template-columns:1fr">
+        body: `<div class="form-rows">
           <div><label for="nu-email">Email ${req}</label><input id="nu-email" type="email" value="${esc(email || '')}" placeholder="name@company.com"></div>
           <div><label for="nu-name">Name</label><input id="nu-name" value="${esc(name || '')}"></div>
-          <div><label>Roles ${req}</label>${roleBoxes('nr', ['REQUESTER'])}</div></div>`,
+          <div class="row-top"><label>Roles ${req}</label><div class="checks">${roleBoxes('nr', ['REQUESTER'])}</div></div></div>`,
         onOk: async (box) => {
           const mail = $('#nu-email', box).value.trim();
           const roles = $$('.nr:checked', box).map((c) => c.value);
@@ -119,11 +119,11 @@
       const box = formModal({
         title: 'Add reason code',
         okText: 'Add reason',
-        body: `<div class="form-grid" style="grid-template-columns:1fr">
+        body: `<div class="form-rows">
           <div><label for="nr-m">Module ${req}</label><select id="nr-m"><option value="IA">IA — Inventory Adjustment</option><option value="TO">TO — Transfer Order</option></select></div>
-          <div><label for="nr-l">Label ${req}</label><input id="nr-l" placeholder="Damaged / write-off"><p class="hint">What staff see in the dropdown.</p></div>
-          <div><label for="nr-c">Code ${req}</label><input id="nr-c" placeholder="DAMAGED_WRITE_OFF"><p class="hint">Filled in from the label. Capital letters, no spaces. Cannot be changed later.</p></div>
-          <div class="checks">${check('n-ref', 'Reference number required', false)}<span id="nr-so">${check('n-so', 'Sales Order number required', false)}</span><span id="nr-pair">${check('n-pair', 'Pair (two lines, IA-5)', false)}</span></div></div>`,
+          <div class="row-top"><label for="nr-l">Label ${req}</label><div><input id="nr-l" placeholder="Damaged / write-off"><p class="hint">What staff see in the dropdown.</p></div></div>
+          <div class="row-top"><label for="nr-c">Code ${req}</label><div><input id="nr-c" placeholder="DAMAGED_WRITE_OFF"><p class="hint">Filled in from the label. Capital letters, no spaces. Cannot be changed later.</p></div></div>
+          <div class="row-top"><label>Applies when</label><div class="checks">${check('n-ref', 'Reference number required', false)}<span id="nr-so">${check('n-so', 'Sales Order number required', false)}</span><span id="nr-pair">${check('n-pair', 'Pair (two lines, IA-5)', false)}</span></div></div></div>`,
         onOk: async () => {
           const module = $('#nr-m').value;
           const code = $('#nr-c').value.trim().toUpperCase().replace(/[^A-Z0-9_]/g, '_');
