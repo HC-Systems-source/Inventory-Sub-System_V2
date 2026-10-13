@@ -7,6 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script>try { document.documentElement.dataset.theme = localStorage.getItem("is.theme") || "dark"; } catch (e) { document.documentElement.dataset.theme = "dark"; }</script>
   <style>
 :root {
   --bg: #f4f6fa;
@@ -438,6 +439,71 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
 .line-check td { border-top: 0; padding-top: 0; font-size: 13.5px; }
 .line-check .pill { margin-right: 6px; }
 
+
+/* ---------- Dark theme ----------
+   Deep violet surfaces with a violet accent, after the reference the user sent.
+   Everything is a variable swap plus the handful of places that hard-code a
+   light colour; no layout changes, so the forms still match the Zoho screens. */
+[data-theme="dark"] {
+  --bg: #120d26;
+  --panel: #1b1540;
+  --ink: #eceaf7;
+  --ink-2: #cdc8e8;
+  --muted: #9b93c4;
+  --line: #2c2559;
+  --line-strong: #3a3173;
+  --head: #221b4a;
+  --side: #0e0a20;
+  --side-2: #241d4f;
+  --side-ink: #cdc8e8;
+  --side-muted: #8b84b4;
+  --accent: #8b5cf6;
+  --accent-dark: #7c3aed;
+  --accent-bg: #2b2159;
+  --ok: #4ade80;
+  --ok-bg: #16331f;
+  --warn: #fbbf24;
+  --warn-bg: #3a2a0c;
+  --bad: #f87171;
+  --bad-bg: #3b1620;
+  --info: #93c5fd;
+  --info-bg: #16254d;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, .4);
+  --shadow: 0 1px 3px rgba(0, 0, 0, .45), 0 1px 2px rgba(0, 0, 0, .3);
+  --shadow-lg: 0 24px 48px -12px rgba(0, 0, 0, .7);
+}
+[data-theme="dark"] .topbar { background: rgba(27, 21, 64, .92); }
+[data-theme="dark"] .icon-btn:hover { background: var(--head); }
+[data-theme="dark"] .badge { border-color: var(--panel); }
+[data-theme="dark"] .sidebar a svg.ic { color: #8b84b4; }
+[data-theme="dark"] input, [data-theme="dark"] select, [data-theme="dark"] textarea { background: var(--head); color: var(--ink); }
+[data-theme="dark"] input::placeholder, [data-theme="dark"] textarea::placeholder { color: #7d76a6; }
+[data-theme="dark"] input:hover, [data-theme="dark"] select:hover, [data-theme="dark"] textarea:hover { border-color: #4b4190; }
+[data-theme="dark"] option { background: var(--head); color: var(--ink); }
+[data-theme="dark"] .req, [data-theme="dark"] input.invalid, [data-theme="dark"] select.invalid, [data-theme="dark"] textarea.invalid { color: var(--bad); border-color: var(--bad); }
+[data-theme="dark"] .req { border: 0; }
+[data-theme="dark"] .btn-plain { background: var(--head); color: var(--ink-2); }
+[data-theme="dark"] .btn-plain:hover { background: var(--side-2); border-color: #4b4190; }
+[data-theme="dark"] .btn-ghost:hover { background: var(--accent-bg); }
+[data-theme="dark"] .btn-danger { background: #dc2626; border-color: #dc2626; color: #fff; }
+[data-theme="dark"] .btn-ok { background: #15803d; border-color: #15803d; color: #fff; }
+[data-theme="dark"] .btn-icon:hover { border-color: var(--bad); }
+[data-theme="dark"] .pill { background: var(--head); color: var(--ink-2); }
+[data-theme="dark"] .tabs { background: var(--head); }
+[data-theme="dark"] .tabs a.active { background: var(--panel); color: var(--ink); }
+[data-theme="dark"] tr.clickable:hover td { background: var(--head); }
+[data-theme="dark"] .status-chip { background: var(--panel); color: var(--ink); }
+[data-theme="dark"] .status-chip:hover { border-color: var(--line-strong); }
+[data-theme="dark"] .empty-ic, [data-theme="dark"] .table-search svg.ic { color: var(--muted); }
+[data-theme="dark"] .stat:hover { border-color: var(--accent); box-shadow: 0 8px 20px -8px rgba(139, 92, 246, .45); }
+[data-theme="dark"] .stat.zero b { color: var(--muted); }
+[data-theme="dark"] .stat.alert { border-color: #5b2033; background: linear-gradient(180deg, var(--panel), #2a1526); }
+[data-theme="dark"] .alert.bad { background: var(--bad-bg); color: #fecaca; border-color: #5b2033; border-left-color: var(--bad); }
+[data-theme="dark"] .alert.warn { background: var(--warn-bg); color: #fde68a; border-color: #5a4312; border-left-color: var(--warn); }
+[data-theme="dark"] .alert.ok { background: var(--ok-bg); color: #bbf7d0; border-color: #1d5130; border-left-color: var(--ok); }
+[data-theme="dark"] .alert.info { background: var(--info-bg); color: #bfdbfe; border-color: #1e3a73; border-left-color: #3b82f6; }
+[data-theme="dark"] .brand-mark { background: linear-gradient(135deg, #a78bfa, #7c3aed); }
+
 .demo-tag { background: #fef3c7; color: #b45309; border-radius: 999px; padding: 3px 10px; font-size: 11px; font-weight: 600; white-space: nowrap; }
 .demo-role { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #64748b; white-space: nowrap; }
 .demo-role select { width: auto; height: 32px; font-size: 12.5px; }
@@ -460,6 +526,7 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
           <option value="all">All roles</option><option value="requester">Requester</option><option value="approver">Approver</option>
           <option value="resolver">Resolver</option><option value="admin">Admin</option>
         </select></span>
+          <button class="icon-btn" id="themeBtn" type="button" title="Switch between the light and dark look" aria-label="Switch theme"></button>
           <a href="#/notifications" class="icon-btn bell" id="bell" title="Notifications" aria-label="Notifications"><span id="bellIcon"></span><span id="bellCount" class="badge hidden"></span></a>
           <div class="user-chip" id="userChip"><span class="avatar" id="userAvatar"></span><span class="user-meta"><span id="userName" class="user-name"></span><span id="userRoles" class="user-roles"></span></span></div>
           <button id="switchBtn" class="btn btn-ghost btn-sm hidden" type="button" title="Preview only: act as a second person, to try approvals">Switch user</button>
@@ -978,6 +1045,8 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
     activity: 'M3 12h4l3-8 4 16 3-8h4',
     search: 'M11 18a7 7 0 100-14 7 7 0 000 14zM21 21l-5-5',
     menu: 'M4 6h16M4 12h16M4 18h16',
+    moon: 'M21 12.8A9 9 0 1111.2 3a7 7 0 009.8 9.8z',
+    sun: 'M12 4V2M12 22v-2M4 12H2M22 12h-2M6 6L4.6 4.6M19.4 19.4L18 18M18 6l1.4-1.4M4.6 19.4L6 18M16 12a4 4 0 11-8 0 4 4 0 018 0z',
     alert: 'M12 9v4M12 17h.01M10.3 4.3L2.6 18a2 2 0 001.7 3h15.4a2 2 0 001.7-3L13.7 4.3a2 2 0 00-3.4 0z',
     clock: 'M12 21a9 9 0 100-18 9 9 0 000 18zM12 7v5l3 2',
     xcircle: 'M12 21a9 9 0 100-18 9 9 0 000 18zM9 9l6 6M15 9l-6 6',
@@ -2679,6 +2748,16 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
   }
 
   async function start() {
+    // Light or dark look; the choice is remembered on this computer.
+    const themeBtn = $('#themeBtn');
+    const paintTheme = () => { themeBtn.innerHTML = icon(document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon'); };
+    themeBtn.addEventListener('click', () => {
+      const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+      document.documentElement.dataset.theme = next;
+      try { localStorage.setItem('is.theme', next); } catch (e) { /* private window */ }
+      paintTheme();
+    });
+    paintTheme();
     $('#menuBtn').innerHTML = icon('menu');
     $('#bellIcon').innerHTML = icon('bell');
     $('#menuBtn').addEventListener('click', () => $('#side').classList.toggle('open'));

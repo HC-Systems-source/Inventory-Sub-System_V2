@@ -7,7 +7,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/app.css?v=20261008">
+  <script>try { document.documentElement.dataset.theme = localStorage.getItem("is.theme") || "dark"; } catch (e) { document.documentElement.dataset.theme = "dark"; }</script>
+  <link rel="stylesheet" href="css/app.css?v=20261013">
 </head>
 <body>
   <div class="app">
@@ -21,6 +22,7 @@
         <button class="icon-btn menu-btn" id="menuBtn" aria-label="Menu" type="button"></button>
         <div class="crumbs" id="crumbs"></div>
         <div class="topbar-right">
+          <button class="icon-btn" id="themeBtn" type="button" title="Switch between the light and dark look" aria-label="Switch theme"></button>
           <a href="#/notifications" class="icon-btn bell" id="bell" title="Notifications" aria-label="Notifications"><span id="bellIcon"></span><span id="bellCount" class="badge hidden"></span></a>
           <div class="user-chip" id="userChip"><span class="avatar" id="userAvatar"></span><span class="user-meta"><span id="userName" class="user-name"></span><span id="userRoles" class="user-roles"></span></span></div>
           <button id="switchBtn" class="btn btn-ghost btn-sm hidden" type="button" title="Preview only: act as a second person, to try approvals">Switch user</button>
@@ -36,11 +38,11 @@
   <!-- Catalyst Web SDK (used for log out). Confirm the version on the Catalyst docs. -->
   <script src="https://static.zohocdn.com/catalyst/sdk/js/4.0.0/catalystWebSDK.js"></script>
   <script src="/__catalyst/sdk/init.js"></script>
-  <script src="js/api.js?v=20261008"></script>
-  <script src="js/ui.js?v=20261008"></script>
-  <script src="js/views_requests.js?v=20261008"></script>
-  <script src="js/views_findings.js?v=20261008"></script>
-  <script src="js/views_admin.js?v=20261008"></script>
-  <script src="js/app.js?v=20261008"></script>
+  <script src="js/api.js?v=20261013"></script>
+  <script src="js/ui.js?v=20261013"></script>
+  <script src="js/views_requests.js?v=20261013"></script>
+  <script src="js/views_findings.js?v=20261013"></script>
+  <script src="js/views_admin.js?v=20261013"></script>
+  <script src="js/app.js?v=20261013"></script>
 </body>
 </html>

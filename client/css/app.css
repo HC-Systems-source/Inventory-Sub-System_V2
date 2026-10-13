@@ -427,3 +427,68 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
 /* The stock figures the checks recorded for one adjustment line. */
 .line-check td { border-top: 0; padding-top: 0; font-size: 13.5px; }
 .line-check .pill { margin-right: 6px; }
+
+
+/* ---------- Dark theme ----------
+   Deep violet surfaces with a violet accent, after the reference the user sent.
+   Everything is a variable swap plus the handful of places that hard-code a
+   light colour; no layout changes, so the forms still match the Zoho screens. */
+[data-theme="dark"] {
+  --bg: #120d26;
+  --panel: #1b1540;
+  --ink: #eceaf7;
+  --ink-2: #cdc8e8;
+  --muted: #9b93c4;
+  --line: #2c2559;
+  --line-strong: #3a3173;
+  --head: #221b4a;
+  --side: #0e0a20;
+  --side-2: #241d4f;
+  --side-ink: #cdc8e8;
+  --side-muted: #8b84b4;
+  --accent: #8b5cf6;
+  --accent-dark: #7c3aed;
+  --accent-bg: #2b2159;
+  --ok: #4ade80;
+  --ok-bg: #16331f;
+  --warn: #fbbf24;
+  --warn-bg: #3a2a0c;
+  --bad: #f87171;
+  --bad-bg: #3b1620;
+  --info: #93c5fd;
+  --info-bg: #16254d;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, .4);
+  --shadow: 0 1px 3px rgba(0, 0, 0, .45), 0 1px 2px rgba(0, 0, 0, .3);
+  --shadow-lg: 0 24px 48px -12px rgba(0, 0, 0, .7);
+}
+[data-theme="dark"] .topbar { background: rgba(27, 21, 64, .92); }
+[data-theme="dark"] .icon-btn:hover { background: var(--head); }
+[data-theme="dark"] .badge { border-color: var(--panel); }
+[data-theme="dark"] .sidebar a svg.ic { color: #8b84b4; }
+[data-theme="dark"] input, [data-theme="dark"] select, [data-theme="dark"] textarea { background: var(--head); color: var(--ink); }
+[data-theme="dark"] input::placeholder, [data-theme="dark"] textarea::placeholder { color: #7d76a6; }
+[data-theme="dark"] input:hover, [data-theme="dark"] select:hover, [data-theme="dark"] textarea:hover { border-color: #4b4190; }
+[data-theme="dark"] option { background: var(--head); color: var(--ink); }
+[data-theme="dark"] .req, [data-theme="dark"] input.invalid, [data-theme="dark"] select.invalid, [data-theme="dark"] textarea.invalid { color: var(--bad); border-color: var(--bad); }
+[data-theme="dark"] .req { border: 0; }
+[data-theme="dark"] .btn-plain { background: var(--head); color: var(--ink-2); }
+[data-theme="dark"] .btn-plain:hover { background: var(--side-2); border-color: #4b4190; }
+[data-theme="dark"] .btn-ghost:hover { background: var(--accent-bg); }
+[data-theme="dark"] .btn-danger { background: #dc2626; border-color: #dc2626; color: #fff; }
+[data-theme="dark"] .btn-ok { background: #15803d; border-color: #15803d; color: #fff; }
+[data-theme="dark"] .btn-icon:hover { border-color: var(--bad); }
+[data-theme="dark"] .pill { background: var(--head); color: var(--ink-2); }
+[data-theme="dark"] .tabs { background: var(--head); }
+[data-theme="dark"] .tabs a.active { background: var(--panel); color: var(--ink); }
+[data-theme="dark"] tr.clickable:hover td { background: var(--head); }
+[data-theme="dark"] .status-chip { background: var(--panel); color: var(--ink); }
+[data-theme="dark"] .status-chip:hover { border-color: var(--line-strong); }
+[data-theme="dark"] .empty-ic, [data-theme="dark"] .table-search svg.ic { color: var(--muted); }
+[data-theme="dark"] .stat:hover { border-color: var(--accent); box-shadow: 0 8px 20px -8px rgba(139, 92, 246, .45); }
+[data-theme="dark"] .stat.zero b { color: var(--muted); }
+[data-theme="dark"] .stat.alert { border-color: #5b2033; background: linear-gradient(180deg, var(--panel), #2a1526); }
+[data-theme="dark"] .alert.bad { background: var(--bad-bg); color: #fecaca; border-color: #5b2033; border-left-color: var(--bad); }
+[data-theme="dark"] .alert.warn { background: var(--warn-bg); color: #fde68a; border-color: #5a4312; border-left-color: var(--warn); }
+[data-theme="dark"] .alert.ok { background: var(--ok-bg); color: #bbf7d0; border-color: #1d5130; border-left-color: var(--ok); }
+[data-theme="dark"] .alert.info { background: var(--info-bg); color: #bfdbfe; border-color: #1e3a73; border-left-color: #3b82f6; }
+[data-theme="dark"] .brand-mark { background: linear-gradient(135deg, #a78bfa, #7c3aed); }

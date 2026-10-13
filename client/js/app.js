@@ -185,6 +185,16 @@
   }
 
   async function start() {
+    // Light or dark look; the choice is remembered on this computer.
+    const themeBtn = $('#themeBtn');
+    const paintTheme = () => { themeBtn.innerHTML = icon(document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon'); };
+    themeBtn.addEventListener('click', () => {
+      const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+      document.documentElement.dataset.theme = next;
+      try { localStorage.setItem('is.theme', next); } catch (e) { /* private window */ }
+      paintTheme();
+    });
+    paintTheme();
     $('#menuBtn').innerHTML = icon('menu');
     $('#bellIcon').innerHTML = icon('bell');
     $('#menuBtn').addEventListener('click', () => $('#side').classList.toggle('open'));
