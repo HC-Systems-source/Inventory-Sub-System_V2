@@ -304,8 +304,8 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
 .set-text { flex: 1; min-width: 0; }
 .set-text label { display: block; margin: 0; font-size: 14.5px; font-weight: 600; color: var(--ink); }
 .set-text p { margin: 3px 0 0; color: var(--muted); font-size: 13px; }
-.set-row input { flex: none; width: 320px; max-width: 45%; }
-@media (max-width: 760px) { .set-row { flex-direction: column; align-items: stretch; } .set-row input { width: 100%; max-width: none; } }
+.set-row input, .set-row select { flex: none; width: 320px; max-width: 45%; }
+@media (max-width: 760px) { .set-row { flex-direction: column; align-items: stretch; } .set-row input, .set-row select { width: 100%; max-width: none; } }
 .ev p + .tech, .ev p + .tech-block { margin-top: 8px; }
 .ev .tech, .step-facts .tech { max-width: 640px; }
 .step-facts { margin-top: 6px; padding: 6px 12px; border-left: 3px solid var(--line); }

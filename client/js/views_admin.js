@@ -185,8 +185,32 @@
       const text = String(d.help[k] || '').replace(/^(?:[A-Z]{2,4}-\d+|OPEN-\d+)(?: \([^)]*\))?: /, '');
       return text.charAt(0).toUpperCase() + text.slice(1);
     };
+    // Settings with a fixed set of answers get a dropdown, not a text box: a
+    // mistyped "Block" or "yes" would otherwise switch a guardrail off silently.
+    const PICKS = {
+      ia4_pending_outcome: ['BLOCK', 'NEEDS_APPROVAL'],
+      flag_mode: ['WARN', 'APPROVAL'],
+      to_create_mode: ['in_transit', 'transferred'],
+      draft_bill_qty_basis: ['received', 'ordered'],
+    };
+    const choices = (k) => {
+      if (PICKS[k]) return PICKS[k];
+      if (/_outcome$/.test(k)) return ['BLOCK', 'NEEDS_APPROVAL', 'FLAG', 'OFF'];
+      if (['true', 'false'].includes(String(d.defaults[k]))) return ['true', 'false'];
+      return null;
+    };
+    const field = (k) => {
+      const list = choices(k);
+      if (!list) return `<input id="set-${esc(k)}" data-k="${esc(k)}" value="${esc(d.values[k])}" placeholder="${esc(d.defaults[k] || 'not set')}" title="${esc(k)}">`;
+      const cur = String(d.values[k] === undefined || d.values[k] === null ? '' : d.values[k]);
+      // A value saved before the dropdown existed stays visible instead of being swapped for something else.
+      const all = list.concat(cur && !list.includes(cur) ? [cur] : []);
+      const opts = all.map((v) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(v)}</option>`).join('');
+      const blank = `<option value=""${cur === '' ? ' selected' : ''}>— default (${esc(d.defaults[k] || 'not set')}) —</option>`;
+      return `<select id="set-${esc(k)}" data-k="${esc(k)}" title="${esc(k)}">${blank}${opts}</select>`;
+    };
     const row = (k, label) => `<div class="set-row"><div class="set-text"><label for="set-${esc(k)}">${esc(label)}${/OPEN-/.test(d.help[k]) ? ' <span class="pill FLAG">To decide</span>' : ''}</label><p>${esc(explain(k))}</p></div>
-      <input id="set-${esc(k)}" data-k="${esc(k)}" value="${esc(d.values[k])}" placeholder="${esc(d.defaults[k] || 'not set')}" title="${esc(k)}"></div>`;
+      ${field(k)}</div>`;
     setView(`${head}
       ${GROUPS.map(([title, items]) => `<div class="card set-card"><h2>${esc(title)}</h2>${Object.entries(items).filter(([k]) => k in d.help).map(([k, label]) => row(k, label)).join('')}</div>`).join('')}`);
     let dirty = false;

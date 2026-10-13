@@ -314,8 +314,8 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
 .set-text { flex: 1; min-width: 0; }
 .set-text label { display: block; margin: 0; font-size: 14.5px; font-weight: 600; color: var(--ink); }
 .set-text p { margin: 3px 0 0; color: var(--muted); font-size: 13px; }
-.set-row input { flex: none; width: 320px; max-width: 45%; }
-@media (max-width: 760px) { .set-row { flex-direction: column; align-items: stretch; } .set-row input { width: 100%; max-width: none; } }
+.set-row input, .set-row select { flex: none; width: 320px; max-width: 45%; }
+@media (max-width: 760px) { .set-row { flex-direction: column; align-items: stretch; } .set-row input, .set-row select { width: 100%; max-width: none; } }
 .ev p + .tech, .ev p + .tech-block { margin-top: 8px; }
 .ev .tech, .step-facts .tech { max-width: 640px; }
 .step-facts { margin-top: 6px; padding: 6px 12px; border-left: 3px solid var(--line); }
@@ -375,6 +375,10 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
   .lines-wrap { overflow-x: auto; }
   .grid.cols-3 { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); }
 }
+
+/* The stock figures the checks recorded for one adjustment line. */
+.line-check td { border-top: 0; padding-top: 0; font-size: 13.5px; }
+.line-check .pill { margin-right: 6px; }
 
 .demo-tag { background: #fef3c7; color: #b45309; border-radius: 999px; padding: 3px 10px; font-size: 11px; font-weight: 600; white-space: nowrap; }
 .demo-role { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #64748b; white-space: nowrap; }
@@ -1120,12 +1124,14 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
   }
   const reason = (module, code) => (S.meta && S.meta.reasons || []).find((r) => r.module === module && r.code === code);
 
-  // Guardrail result box shown after submit.
-  function checkBox(check) {
+  // Guardrail result box shown after submit. A request that can no longer be
+  // submitted again (cancelled, rejected, already in Zoho) is told what stopped
+  // it, not to fix it: blockTitle carries that wording.
+  function checkBox(check, blockTitle) {
     if (!check) return '';
     const s = check.summary || check;
     const part = (cls, title, items) => (items && items.length ? `<div class="alert ${cls}"><b>${title}</b><ul>${items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : '');
-    return part('bad', 'Blocked — fix these and submit again:', s.blocks)
+    return part('bad', blockTitle || 'Blocked — fix these and submit again:', s.blocks)
       + part('warn', 'Needs approval:', s.approvals)
       + part('warn', 'Warnings (FLAG):', s.flags);
   }
@@ -1257,7 +1263,17 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
     set(key, value) { try { if (value === null) localStorage.removeItem(`is.${key}`); else localStorage.setItem(`is.${key}`, JSON.stringify(value)); } catch (e) { /* storage off */ } },
   };
   const activeWarehouses = () => S.meta.warehouses.filter((w) => w.active);
-  const hasContent = (st) => !!(st.header.reason_code || st.header.reference_no || st.header.notes || st.lines.some((l) => l.item_id));
+  // Today on this computer's clock (not UTC, which is yesterday here until 08:00).
+  const todayLocal = () => { const d = new Date(); const p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; };
+  // The Account / Branch / Sub-reason dropdowns an Admin set up in Settings.
+  const iaFields = () => (S.meta && S.meta.ia_fields) || { accounts: [], branches: [], sub_reasons: [], sub_reason_so_value: '', allow_value_adjustment: false };
+  const pickOptions = (list, selected) => `<option value="">— choose —</option>${list.map((v) => `<option value="${esc(v)}" ${String(v) === String(selected || '') ? 'selected' : ''}>${esc(v)}</option>`).join('')}`;
+  // Header fields that travel with a request: restored draft, copy as new.
+  const HEADER_KEYS = ['warehouse_id', 'source_wh', 'dest_wh', 'reason_code', 'reference_no', 'notes', 'so_number', 'sub_reason', 'account_label', 'branch', 'adjustment_type', 'adjustment_date'];
+  const pickHeader = (h) => Object.fromEntries(HEADER_KEYS.map((k) => [k, h[k]]).filter(([, v]) => v !== undefined));
+  const hasContent = (st) => !!(st.header.reason_code || st.header.reference_no || st.header.notes
+    || st.header.sub_reason || st.header.account_label || st.header.branch || st.header.so_number
+    || st.lines.some((l) => l.item_id));
 
 
   // The reason is never guessed from history — it is part of the audit trail (IA-2 / TO-3).
@@ -1266,6 +1282,19 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
   // an adjustment or transfer must never land in a warehouse nobody picked.
   function applyDefaults(st) {
     st.prefilled = false;
+    // The adjustment's own date starts on today, the way the Creator form does.
+    if (st.mod === 'ia') {
+      st.header.adjustment_date = st.header.adjustment_date || todayLocal();
+      st.header.adjustment_type = st.header.adjustment_type || 'quantity';
+    }
+  }
+  // A new request is dated today. A copy of an older request, or a draft typed
+  // yesterday and restored now, must not keep that older date — it is the date
+  // the adjustment is posted with in Zoho.
+  function freshDate(st) {
+    if (st.mod !== 'ia' || st.id) return;
+    const today = todayLocal();
+    if (!st.header.adjustment_date || String(st.header.adjustment_date) < today) st.header.adjustment_date = today;
   }
   function rememberChoices(st) {
     store.set(`last.${st.mod}`, null); // clears what earlier versions remembered
@@ -1277,8 +1306,7 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
     st.unsaved = null; // typing a new request replaces the older unfinished one
     const banner = $('#f-restore');
     if (banner) banner.remove();
-    const { warehouse_id, source_wh, dest_wh, reason_code, reference_no, notes, so_number } = st.header;
-    store.set(`unsaved.${st.mod}`, hasContent(st) ? { at: new Date().toISOString(), header: { warehouse_id, source_wh, dest_wh, reason_code, reference_no, notes, so_number }, lines: st.lines } : null);
+    store.set(`unsaved.${st.mod}`, hasContent(st) ? { at: new Date().toISOString(), header: pickHeader(st.header), lines: st.lines } : null);
   }
 
   // ---- Stock on Hand next to each line (read from Zoho, cached while the form is open) ----
@@ -1404,10 +1432,16 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
       st.header = { ...seed.header };
       st.lines = seed.lines.length ? seed.lines.map((l) => ({ ...blankLine(mod), ...l })) : [blankLine(mod)];
       st.dirty = true;
-    } else if (!id && !findingId) {
+    }
+    // Every new request — empty, copied, or started from a finding — gets the
+    // form defaults; only an existing request keeps what was saved on it.
+    if (!id) {
       applyDefaults(st);
-      const u = popup ? store.get(`unsaved.${mod}`) : null;
-      if (u && u.header && Array.isArray(u.lines)) st.unsaved = u;
+      freshDate(st);
+      if (!seed && !findingId) {
+        const u = popup ? store.get(`unsaved.${mod}`) : null;
+        if (u && u.header && Array.isArray(u.lines)) st.unsaved = u;
+      }
     }
     renderForm(st);
   }
@@ -1442,8 +1476,22 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
       <td class="cell-actions">${isPair ? '' : `<button class="btn btn-plain btn-sm btn-icon f-del" type="button" title="Remove this line" aria-label="Remove line ${i + 1}">✕</button>`}</td></tr>`).join('');
 
     const sameWh = mod === 'to' && h.source_wh && String(h.source_wh) === String(h.dest_wh);
+    // The Creator form's own header fields. A dropdown with nothing configured
+    // in Settings is not part of this org's process, so it is not shown at all.
+    const iaf = iaFields();
+    const iaHeadFields = mod !== 'ia' ? '' : `
+      <div><label for="f-date">Date ${req}</label><input id="f-date" type="date" value="${esc(h.adjustment_date || todayLocal())}"></div>
+      ${iaf.allow_value_adjustment ? `<div><label for="f-type">Type ${req}</label><select id="f-type">
+        <option value="quantity" ${String(h.adjustment_type || 'quantity') === 'quantity' ? 'selected' : ''}>Quantity Adjustment</option>
+        <option value="value" ${h.adjustment_type === 'value' ? 'selected' : ''}>Value Adjustment</option></select>
+        ${h.adjustment_type === 'value' ? '<p class="hint">A value adjustment changes what the stock is worth, not how many there are. Quantities and bins are ignored.</p>' : ''}</div>` : ''}`;
+    const iaExtraFields = mod !== 'ia' ? '' : `
+      ${iaf.sub_reasons.length ? `<div><label for="f-subreason">Sub-reason ${req}</label><select id="f-subreason">${pickOptions(iaf.sub_reasons, h.sub_reason)}</select></div>` : ''}
+      ${iaf.sub_reason_so_value && String(h.sub_reason || '') === iaf.sub_reason_so_value ? `<div><label for="f-so">For SO # ${req}</label><input id="f-so" value="${esc(h.so_number)}"></div>` : ''}
+      ${iaf.accounts.length ? `<div><label for="f-account">Account ${req}</label><select id="f-account">${pickOptions(iaf.accounts, h.account_label)}</select></div>` : ''}
+      ${iaf.branches.length ? `<div><label for="f-branch">Branch ${req}</label><select id="f-branch">${pickOptions(iaf.branches, h.branch)}</select></div>` : ''}`;
     const headerFields = mod === 'ia'
-      ? `<div><label for="f-wh">Warehouse ${req}</label><select id="f-wh">${warehouseOptions(h.warehouse_id)}</select></div>`
+      ? `${iaHeadFields}<div><label for="f-wh">Warehouse ${req}</label><select id="f-wh">${warehouseOptions(h.warehouse_id)}</select></div>`
       : `<div><label for="f-src">Source warehouse ${req}</label><select id="f-src">${warehouseOptions(h.source_wh)}</select></div>
          <div><label for="f-dst">Destination warehouse ${req}</label><select id="f-dst" class="${sameWh ? 'invalid' : ''}">${warehouseOptions(h.dest_wh)}</select>
          ${sameWh ? '<p class="hint" style="color:var(--bad)">Same as the source — TO-2 will block this.</p>' : ''}</div>`;
@@ -1462,6 +1510,7 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
       <div class="${st.popup ? '' : 'card'}"><div class="form-grid">
         ${headerFields}
         <div><label for="f-reason">Reason ${req}</label><select id="f-reason">${reasonOptions(mod.toUpperCase(), h.reason_code)}</select></div>
+        ${iaExtraFields}
         ${mod === 'to' ? `<div id="soWrap" class="${r.requires_so_number ? '' : 'hidden'}"><label for="f-so">Sales Order number ${req}</label><input id="f-so" value="${esc(h.so_number)}"></div>` : ''}
         <div><label for="f-ref">Reference number${star(r.requires_reference)}</label><input id="f-ref" value="${esc(h.reference_no)}"></div>
         <div class="field-full"><label for="f-notes">Notes</label><textarea id="f-notes">${esc(h.notes)}</textarea></div>
@@ -1493,7 +1542,7 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
     // Wire inputs back into state.
     const sync = () => { collect(st); st.dirty = true; keepUnsaved(st); };
     $$('select, input, textarea', rootEl).forEach((el) => el.addEventListener('change', sync));
-    $$('#f-reason, #f-wh, #f-src, #f-dst').forEach((el) => el.addEventListener('change', () => {
+    $$('#f-reason, #f-wh, #f-src, #f-dst, #f-subreason, #f-type').forEach((el) => el.addEventListener('change', () => {
       // With only two warehouses, choosing the source decides the destination.
       const active = activeWarehouses();
       if (el.id === 'f-src' && active.length === 2 && h.source_wh && (!h.dest_wh || String(h.dest_wh) === String(h.source_wh))) {
@@ -1507,7 +1556,7 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
       if (next) next.focus();
     }));
     if (st.unsaved) {
-      $('#f-restore-yes').addEventListener('click', () => { st.header = { ...st.unsaved.header }; st.lines = st.unsaved.lines; st.unsaved = null; st.dirty = true; st.prefilled = false; renderForm(st); });
+      $('#f-restore-yes').addEventListener('click', () => { st.header = { ...st.unsaved.header }; st.lines = st.unsaved.lines; st.unsaved = null; st.dirty = true; st.prefilled = false; freshDate(st); renderForm(st); });
       $('#f-restore-no').addEventListener('click', () => { st.unsaved = null; store.set(`unsaved.${mod}`, null); $('#f-restore').remove(); });
     }
     const cancel = async () => {
@@ -1575,8 +1624,15 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
     // Read a field only while it is on screen. The transfer confirmation
     // replaces the pop-up form, and submitting from there must keep what was entered.
     const take = (key, sel) => { const el = $(sel); if (el) h[key] = el.value; };
-    if (st.mod === 'ia') take('warehouse_id', '#f-wh');
-    else { take('source_wh', '#f-src'); take('dest_wh', '#f-dst'); take('so_number', '#f-so'); }
+    if (st.mod === 'ia') {
+      take('warehouse_id', '#f-wh');
+      take('adjustment_date', '#f-date');
+      take('adjustment_type', '#f-type');
+      take('sub_reason', '#f-subreason');
+      take('account_label', '#f-account');
+      take('branch', '#f-branch');
+      take('so_number', '#f-so');
+    } else { take('source_wh', '#f-src'); take('dest_wh', '#f-dst'); take('so_number', '#f-so'); }
     take('reason_code', '#f-reason');
     take('reference_no', '#f-ref');
     take('notes', '#f-notes');
@@ -1746,9 +1802,17 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
     try { lastCheck = r.last_check ? JSON.parse(r.last_check) : null; } catch (e) { /* ignore */ }
 
     const bin = (v) => esc((d.bins || {})[v] || v || '—');
-    const lines = d.lines.map((l, i) => (mod === 'ia'
-      ? `<tr><td>${i + 1}</td><td class="nowrap"><b>${esc(l.sku || '—')}</b></td><td>${esc(l.item_name || '—')}</td><td class="num">${esc(l.qty)}</td><td>${bin(l.bin_id)}</td><td class="num">${esc(l.bin_qty === null || l.bin_qty === undefined || l.bin_qty === '' ? '—' : l.bin_qty)}</td></tr>`
-      : `<tr><td>${i + 1}</td><td class="nowrap"><b>${esc(l.sku || '—')}</b></td><td>${esc(l.item_name || '—')}</td><td class="num">${esc(l.qty)}</td><td>${bin(l.source_bin)}</td><td>${bin(l.dest_bin)}</td></tr>`));
+    const num = (v) => (v === null || v === undefined || v === '' ? '—' : esc(v));
+    // What the checks read from Zoho for this line, the way the Creator grid keeps it.
+    const checkedLines = mod === 'ia' && d.lines.some((l) => l.validation_status);
+    const snapshot = (l) => `<tr class="line-check"><td></td><td colspan="5">
+      <span class="pill ${l.validation_status === 'Blocked' ? 'BLOCKED' : 'OK'}">${esc(l.validation_status)}</span>
+      <span class="muted">On hand ${num(l.system_qty)} · committed ${num(l.committed_stock)} · incoming PO ${num(l.incoming_po)}${l.bin_location ? ` · bins: ${esc(l.bin_location)}` : ''}</span>
+      ${l.validation_notes ? `<div class="step-sub">${esc(l.validation_notes)}</div>` : ''}</td></tr>`;
+    const lines = d.lines.flatMap((l, i) => (mod === 'ia'
+      ? [`<tr><td>${i + 1}</td><td class="nowrap"><b>${esc(l.sku || '—')}</b></td><td>${esc(l.item_name || '—')}</td><td class="num">${esc(l.qty)}</td><td>${bin(l.bin_id)}</td><td class="num">${num(l.bin_qty)}</td></tr>`,
+        ...(checkedLines && l.validation_status ? [snapshot(l)] : [])]
+      : [`<tr><td>${i + 1}</td><td class="nowrap"><b>${esc(l.sku || '—')}</b></td><td>${esc(l.item_name || '—')}</td><td class="num">${esc(l.qty)}</td><td>${bin(l.source_bin)}</td><td>${bin(l.dest_bin)}</td></tr>`]));
 
     // Least destructive on the left, the main action on the right.
     const btn = [];
@@ -1768,11 +1832,15 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
       ${r.status === 'PENDING_APPROVAL' && mine ? '<div class="alert info">Waiting for an Approver. You cannot approve your own request.</div>' : ''}
       ${r.last_error ? `<div class="alert bad"><b>Last error:</b> ${esc(r.last_error)}</div>` : ''}
       ${r.decision_notes ? `<div class="alert bad"><b>Rejected:</b> ${esc(r.decision_notes)}</div>` : ''}
-      ${checkBox(lastCheck)}
+      ${checkBox(lastCheck, ['DRAFT', 'BLOCKED'].includes(r.status) ? '' : 'Blocked at the last check:')}
       <div class="card"><dl class="kv">
         ${mod === 'ia' ? `<dt>Warehouse</dt><dd>${esc(whName(r.warehouse_id))}</dd>` : `<dt>Route</dt><dd>${esc(whName(r.source_wh))} → ${esc(whName(r.dest_wh))}</dd>`}
         <dt>Reason</dt><dd>${esc((reason(mod.toUpperCase(), r.reason_code) || {}).label || r.reason_code)}</dd>
-        ${r.so_number ? `<dt>Sales Order</dt><dd>${esc(r.so_number)}</dd>` : ''}
+        ${r.sub_reason ? `<dt>Sub-reason</dt><dd>${esc(r.sub_reason)}</dd>` : ''}
+        ${r.so_number ? `<dt>${mod === 'ia' ? 'For SO #' : 'Sales Order'}</dt><dd>${esc(r.so_number)}</dd>` : ''}
+        ${mod === 'ia' && r.adjustment_date ? `<dt>Date</dt><dd>${esc(r.adjustment_date)}${r.adjustment_type === 'value' ? ' · value adjustment' : ''}</dd>` : ''}
+        ${r.account_label ? `<dt>Account</dt><dd>${esc(r.account_label)}</dd>` : ''}
+        ${r.branch ? `<dt>Branch</dt><dd>${esc(r.branch)}</dd>` : ''}
         <dt>Reference</dt><dd>${esc(r.reference_no || '—')}</dd>
         <dt>Notes</dt><dd>${esc(r.notes || '—')}</dd>
         <dt>Submitted by</dt><dd>${esc(r.submitter_name)} · ${dt(r.submitted_at)}</dd>
@@ -1788,9 +1856,8 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
     $$('[data-a]').forEach((b) => b.addEventListener('click', () => act(b, async () => {
       const a = b.dataset.a;
       if (a === 'copy') {
-        const { warehouse_id, source_wh, dest_wh, reason_code, reference_no, notes, so_number } = r;
         const copyLine = ({ item_id, sku, item_name, qty, bin_id, bin_qty, source_bin, dest_bin }) => (mod === 'ia' ? { item_id, sku, item_name, qty, bin_id, bin_qty } : { item_id, sku, item_name, qty, source_bin, dest_bin });
-        await form(mod, null, null, true, { header: { warehouse_id, source_wh, dest_wh, reason_code, reference_no, notes, so_number }, lines: d.lines.map(copyLine) });
+        await form(mod, null, null, true, { header: pickHeader(r), lines: d.lines.map(copyLine) });
         return;
       }
       if (a === 'reject') {
@@ -2154,6 +2221,8 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
     // One card per topic; each setting has a plain name, its explanation and the box to change it.
     const GROUPS = [
       ['Inventory Adjustment rules', { ia3_qty_threshold: 'Quantity that needs approval', ia4_pending_outcome: 'When another adjustment is pending', ia4_recent_hours: 'Recent adjustment window (hours)', ia1_lookback_days: 'Disguised transfer look-back (days)', ia5_require_equal_qty: 'Repaint: equal quantities required' }],
+      ['Adjustment form (same fields as the Zoho Creator form)', { ia_account_options: 'Account choices', ia_branch_options: 'Branch choices', ia_sub_reason_options: 'Sub-reason choices', ia_sub_reason_so_value: 'Sub-reason that needs a sales order', ia_adjustment_account_id: 'Zoho account the adjustment posts to', ia_send_custom_fields: 'Send account, branch, sub-reason and For SO # to Zoho', ia_allow_value_adjustment: 'Offer value adjustments' }],
+      ['Adjustment stock checks (live Zoho data)', { ia8_item_warehouse_check: 'Item must be enabled at the warehouse', ia8_item_bin_tracking: 'Item must be bin tracked', ia9_stock_outcome: 'Negative stock or uncovered committed stock', ia10_open_po_outcome: 'Open purchase order does not cover it', ia11_intransit_outcome: 'Item is on a transfer in transit', ia12_open_so_outcome: 'Item is on an open sales order', ia12_check_packages: 'Also check unshipped packages', ia12_max_sales_orders: 'Sales orders read per item' }],
       ['Transfer Order rules', { to_create_mode: 'How a transfer is created in Zoho', to5_roundtrip_days: 'Round trip window (days)', to6_floating_days: 'Overdue after (days)' }],
       ['Approvals and writing to Zoho', { flag_mode: 'What a warning (FLAG) does', push_auto_retries: 'Automatic retries after a failed write', zoho_send_bins: 'Send bins to Zoho', corrective_through_lock: 'Corrections may pass the SKU lock' }],
       ['Findings and Balance Audit', { po5_bill_days: 'Received PO with no bill (days)', po5_receive_days: 'PO not received (days)', preorder_days: 'Pre-order overdue (days)', sr2_days: 'Sales return with no credit note (days)', draft_bill_qty_basis: 'Draft bill quantity', auto_resolve_on_recheck: 'Close findings no longer detected', corrective_reason_ia: 'Reason for a recommended corrective adjustment', corrective_reason_to: 'Reason for a recommended corrective transfer' }],
@@ -2168,8 +2237,32 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
       const text = String(d.help[k] || '').replace(/^(?:[A-Z]{2,4}-\d+|OPEN-\d+)(?: \([^)]*\))?: /, '');
       return text.charAt(0).toUpperCase() + text.slice(1);
     };
+    // Settings with a fixed set of answers get a dropdown, not a text box: a
+    // mistyped "Block" or "yes" would otherwise switch a guardrail off silently.
+    const PICKS = {
+      ia4_pending_outcome: ['BLOCK', 'NEEDS_APPROVAL'],
+      flag_mode: ['WARN', 'APPROVAL'],
+      to_create_mode: ['in_transit', 'transferred'],
+      draft_bill_qty_basis: ['received', 'ordered'],
+    };
+    const choices = (k) => {
+      if (PICKS[k]) return PICKS[k];
+      if (/_outcome$/.test(k)) return ['BLOCK', 'NEEDS_APPROVAL', 'FLAG', 'OFF'];
+      if (['true', 'false'].includes(String(d.defaults[k]))) return ['true', 'false'];
+      return null;
+    };
+    const field = (k) => {
+      const list = choices(k);
+      if (!list) return `<input id="set-${esc(k)}" data-k="${esc(k)}" value="${esc(d.values[k])}" placeholder="${esc(d.defaults[k] || 'not set')}" title="${esc(k)}">`;
+      const cur = String(d.values[k] === undefined || d.values[k] === null ? '' : d.values[k]);
+      // A value saved before the dropdown existed stays visible instead of being swapped for something else.
+      const all = list.concat(cur && !list.includes(cur) ? [cur] : []);
+      const opts = all.map((v) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(v)}</option>`).join('');
+      const blank = `<option value=""${cur === '' ? ' selected' : ''}>— default (${esc(d.defaults[k] || 'not set')}) —</option>`;
+      return `<select id="set-${esc(k)}" data-k="${esc(k)}" title="${esc(k)}">${blank}${opts}</select>`;
+    };
     const row = (k, label) => `<div class="set-row"><div class="set-text"><label for="set-${esc(k)}">${esc(label)}${/OPEN-/.test(d.help[k]) ? ' <span class="pill FLAG">To decide</span>' : ''}</label><p>${esc(explain(k))}</p></div>
-      <input id="set-${esc(k)}" data-k="${esc(k)}" value="${esc(d.values[k])}" placeholder="${esc(d.defaults[k] || 'not set')}" title="${esc(k)}"></div>`;
+      ${field(k)}</div>`;
     setView(`${head}
       ${GROUPS.map(([title, items]) => `<div class="card set-card"><h2>${esc(title)}</h2>${Object.entries(items).filter(([k]) => k in d.help).map(([k, label]) => row(k, label)).join('')}</div>`).join('')}`);
     let dirty = false;

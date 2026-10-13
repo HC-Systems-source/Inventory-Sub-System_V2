@@ -233,12 +233,14 @@
   }
   const reason = (module, code) => (S.meta && S.meta.reasons || []).find((r) => r.module === module && r.code === code);
 
-  // Guardrail result box shown after submit.
-  function checkBox(check) {
+  // Guardrail result box shown after submit. A request that can no longer be
+  // submitted again (cancelled, rejected, already in Zoho) is told what stopped
+  // it, not to fix it: blockTitle carries that wording.
+  function checkBox(check, blockTitle) {
     if (!check) return '';
     const s = check.summary || check;
     const part = (cls, title, items) => (items && items.length ? `<div class="alert ${cls}"><b>${title}</b><ul>${items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : '');
-    return part('bad', 'Blocked — fix these and submit again:', s.blocks)
+    return part('bad', blockTitle || 'Blocked — fix these and submit again:', s.blocks)
       + part('warn', 'Needs approval:', s.approvals)
       + part('warn', 'Warnings (FLAG):', s.flags);
   }

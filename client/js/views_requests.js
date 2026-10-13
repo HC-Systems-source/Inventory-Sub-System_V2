@@ -79,6 +79,14 @@
       st.header.adjustment_type = st.header.adjustment_type || 'quantity';
     }
   }
+  // A new request is dated today. A copy of an older request, or a draft typed
+  // yesterday and restored now, must not keep that older date — it is the date
+  // the adjustment is posted with in Zoho.
+  function freshDate(st) {
+    if (st.mod !== 'ia' || st.id) return;
+    const today = todayLocal();
+    if (!st.header.adjustment_date || String(st.header.adjustment_date) < today) st.header.adjustment_date = today;
+  }
   function rememberChoices(st) {
     store.set(`last.${st.mod}`, null); // clears what earlier versions remembered
     store.set(`unsaved.${st.mod}`, null);
@@ -215,10 +223,16 @@
       st.header = { ...seed.header };
       st.lines = seed.lines.length ? seed.lines.map((l) => ({ ...blankLine(mod), ...l })) : [blankLine(mod)];
       st.dirty = true;
-    } else if (!id && !findingId) {
+    }
+    // Every new request — empty, copied, or started from a finding — gets the
+    // form defaults; only an existing request keeps what was saved on it.
+    if (!id) {
       applyDefaults(st);
-      const u = popup ? store.get(`unsaved.${mod}`) : null;
-      if (u && u.header && Array.isArray(u.lines)) st.unsaved = u;
+      freshDate(st);
+      if (!seed && !findingId) {
+        const u = popup ? store.get(`unsaved.${mod}`) : null;
+        if (u && u.header && Array.isArray(u.lines)) st.unsaved = u;
+      }
     }
     renderForm(st);
   }
@@ -333,7 +347,7 @@
       if (next) next.focus();
     }));
     if (st.unsaved) {
-      $('#f-restore-yes').addEventListener('click', () => { st.header = { ...st.unsaved.header }; st.lines = st.unsaved.lines; st.unsaved = null; st.dirty = true; st.prefilled = false; renderForm(st); });
+      $('#f-restore-yes').addEventListener('click', () => { st.header = { ...st.unsaved.header }; st.lines = st.unsaved.lines; st.unsaved = null; st.dirty = true; st.prefilled = false; freshDate(st); renderForm(st); });
       $('#f-restore-no').addEventListener('click', () => { st.unsaved = null; store.set(`unsaved.${mod}`, null); $('#f-restore').remove(); });
     }
     const cancel = async () => {
@@ -609,7 +623,7 @@
       ${r.status === 'PENDING_APPROVAL' && mine ? '<div class="alert info">Waiting for an Approver. You cannot approve your own request.</div>' : ''}
       ${r.last_error ? `<div class="alert bad"><b>Last error:</b> ${esc(r.last_error)}</div>` : ''}
       ${r.decision_notes ? `<div class="alert bad"><b>Rejected:</b> ${esc(r.decision_notes)}</div>` : ''}
-      ${checkBox(lastCheck)}
+      ${checkBox(lastCheck, ['DRAFT', 'BLOCKED'].includes(r.status) ? '' : 'Blocked at the last check:')}
       <div class="card"><dl class="kv">
         ${mod === 'ia' ? `<dt>Warehouse</dt><dd>${esc(whName(r.warehouse_id))}</dd>` : `<dt>Route</dt><dd>${esc(whName(r.source_wh))} → ${esc(whName(r.dest_wh))}</dd>`}
         <dt>Reason</dt><dd>${esc((reason(mod.toUpperCase(), r.reason_code) || {}).label || r.reason_code)}</dd>
