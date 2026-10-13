@@ -129,7 +129,7 @@
   // Page title row: title (+ optional pills) on the left, action buttons on the right.
   // `title`, `actions` and `back` are HTML; `sub` is HTML help text.
   function pageHead(title, { sub, actions, back } = {}) {
-    return `${back ? `<a class="back" href="${back[0]}">← ${esc(back[1])}</a>` : ''}
+    return `${back ? `<a class="back" href="${back[0]}"><span aria-hidden="true">&larr;</span> ${esc(back[1])}</a>` : ''}
       <div class="page-head"><div><h1>${title}</h1>${sub ? `<p class="page-sub">${sub}</p>` : ''}</div>
       ${actions ? `<div class="page-actions">${actions}</div>` : ''}</div>`;
   }

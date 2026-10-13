@@ -105,8 +105,12 @@ svg.ic { width: 18px; height: 18px; flex-shrink: 0; fill: none; stroke: currentC
 .page-head h1 { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .page-sub { margin: 6px 0 0; color: var(--muted); max-width: 760px; }
 .page-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; flex-shrink: 0; }
-.back { display: inline-flex; align-items: center; gap: 4px; margin-bottom: 10px; font-size: 13px; font-weight: 500; color: var(--muted); text-decoration: none; }
-.back:hover { color: var(--accent); }
+/* The way back has to look like something you can press: grey text on a white
+   card read as a caption and was being missed. */
+.back { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 12px; padding: 6px 14px 6px 11px; border: 1px solid var(--line); border-radius: 999px;
+  background: var(--panel); font-size: 13px; font-weight: 600; color: var(--accent); text-decoration: none; box-shadow: var(--shadow-sm); transition: background .12s, border-color .12s, transform .05s; }
+.back:hover { background: var(--accent-bg); border-color: var(--accent); }
+.back:active { transform: translateY(1px); }
 .section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 32px 0 12px; }
 .section-head h2 { margin: 0; }
 
@@ -1208,7 +1212,7 @@ input, select, textarea { border-radius: var(--radius-sm); }
   // Page title row: title (+ optional pills) on the left, action buttons on the right.
   // `title`, `actions` and `back` are HTML; `sub` is HTML help text.
   function pageHead(title, { sub, actions, back } = {}) {
-    return `${back ? `<a class="back" href="${back[0]}">← ${esc(back[1])}</a>` : ''}
+    return `${back ? `<a class="back" href="${back[0]}"><span aria-hidden="true">&larr;</span> ${esc(back[1])}</a>` : ''}
       <div class="page-head"><div><h1>${title}</h1>${sub ? `<p class="page-sub">${sub}</p>` : ''}</div>
       ${actions ? `<div class="page-actions">${actions}</div>` : ''}</div>`;
   }
