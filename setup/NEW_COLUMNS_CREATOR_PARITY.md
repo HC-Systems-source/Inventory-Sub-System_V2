@@ -18,7 +18,7 @@ Names lowercase, exactly as written. Mandatory **OFF**, Unique **OFF**, Var Char
 | 5 | `adjustment_type` | Var Char | quantity or value |
 | 6 | `adjustment_date` | Var Char | Adjustment date YYYY-MM-DD — the date Zoho gets |
 
-- [ ] All 6 added
+- [x] All 6 added — confirmed in the Data Store 2026-10-13
 
 ## Table `ia_lines` — 6 new columns
 
@@ -31,7 +31,7 @@ Names lowercase, exactly as written. Mandatory **OFF**, Unique **OFF**, Var Char
 | 5 | `validation_status` | Var Char | Pass or Blocked at the last check |
 | 6 | `validation_notes` | Text | What the checks found for this line |
 
-- [ ] All 6 added
+- [x] All 6 added — confirmed in the Data Store 2026-10-13
 
 ## Then fill in Settings → Adjustment form
 
