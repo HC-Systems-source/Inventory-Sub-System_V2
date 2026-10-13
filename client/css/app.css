@@ -117,6 +117,29 @@ svg.ic { width: 18px; height: 18px; flex-shrink: 0; fill: none; stroke: currentC
 
 /* ---------- Forms ---------- */
 .form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 16px 18px; }
+
+/* Adjustment header: one field per row, label on the left, like the Zoho
+   "New Adjustment" screen the warehouse already works in. */
+.form-rows > div { display: flex; align-items: center; gap: 18px; padding: 7px 0; }
+.form-rows > div > label { flex: none; width: 170px; margin: 0; padding-top: 0; }
+.form-rows > div > input, .form-rows > div > select, .form-rows > div > textarea { flex: none; width: 320px; max-width: 100%; }
+.form-rows > div.row-top { align-items: flex-start; }
+.form-rows > div.row-top > label { padding-top: 9px; }
+.form-rows textarea { min-height: 76px; }
+.form-rows .row-extra { display: flex; align-items: center; gap: 10px; }
+.form-rows .row-extra label { margin: 0; white-space: nowrap; }
+.form-rows .row-extra input { width: 240px; }
+.radio-set { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 20px; }
+.radio-set .radio { display: inline-flex; align-items: center; gap: 7px; margin: 0; font-weight: 400; color: var(--text); cursor: pointer; }
+.radio-set .radio input { width: auto; margin: 0; }
+.radio-set .radio input:disabled { cursor: not-allowed; }
+.radio-set .radio input:disabled + * , .radio-set .radio:has(input:disabled) { color: var(--muted); cursor: not-allowed; }
+.radio-set .hint { margin: 0; }
+@media (max-width: 760px) {
+  .form-rows > div { flex-direction: column; align-items: stretch; gap: 6px; }
+  .form-rows > div > label { width: auto; }
+  .form-rows > div > input, .form-rows > div > select, .form-rows > div > textarea, .form-rows .row-extra input { width: 100%; }
+}
 .field-full { grid-column: 1 / -1; }
 label { display: block; font-size: 12.5px; font-weight: 600; color: var(--ink-2); margin-bottom: 6px; }
 .req { color: #dc2626; }

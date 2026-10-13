@@ -123,9 +123,36 @@
     const short = q > s;
     return `Source: <b>${s}</b>${q ? ` → <b class="${short ? 'neg' : ''}">${s - q}</b>` : ''}${d === null ? '' : ` · Destination: <b>${d}</b>${q ? ` → <b>${d + q}</b>` : ''}`}${short ? ' <span class="neg">— not enough stock, TO-1 will block this</span>' : ''}`;
   }
+  // The adjustment grid carries the two numbers the Zoho screen shows: what is
+  // at the warehouse now, and what will be there after this line. A dash means
+  // nothing to show yet, "..." that Zoho has not answered.
+  function haveQty(st, l) {
+    if (!l || !l.item_id || !st.header.warehouse_id) return undefined;
+    return st.stock[stockKey(l.item_id, st.header.warehouse_id)];
+  }
+  function onHand(st, l) {
+    const v = haveQty(st, l);
+    if (v === undefined) return l && l.item_id && st.header.warehouse_id ? '<span class="muted">...</span>' : '<span class="muted">-</span>';
+    return v === null ? '<span class="muted">-</span>' : `${v}`;
+  }
+  function afterQty(st, l) {
+    const v = haveQty(st, l);
+    const q = Number(l && l.qty) || 0;
+    if (v === undefined || v === null || !q) return '<span class="muted">-</span>';
+    const after = v + q;
+    return `<b class="${after < 0 ? 'neg' : ''}">${after}</b>`;
+  }
   function refreshHints(st) {
     if (!st.root) return;
-    $$('tr[data-i]', st.root).forEach((tr) => { const el = $('.stock', tr); if (el) el.innerHTML = stockHint(st, st.lines[Number(tr.dataset.i)]); });
+    $$('tr[data-i]', st.root).forEach((tr) => {
+      const l = st.lines[Number(tr.dataset.i)];
+      const el = $('.stock', tr);
+      if (el) el.innerHTML = stockHint(st, l);
+      const have = $('.qty-have', tr);
+      if (have) have.innerHTML = onHand(st, l);
+      const after = $('.qty-after', tr);
+      if (after) after.innerHTML = afterQty(st, l);
+    });
   }
   async function loadStock(st) {
     const h = st.header;
@@ -254,38 +281,49 @@
     const binWh = (id) => !!(S.meta.warehouses.find((w) => String(w.id) === String(id)) || {}).bin_tracked;
     const star = (on) => (on ? ` ${req}` : '');
     const lineHead = mod === 'ia'
-      ? `<th class="col-n">${isPair ? 'Role' : '#'}</th><th class="col-sku">SKU</th><th>Item name ${req}</th><th class="col-qty">Qty ${isPair ? '' : '(+ / −) '}${req}</th><th class="col-bin">Bin${star(binWh(h.warehouse_id))}</th><th class="col-qty">Bin qty${star(binWh(h.warehouse_id))}</th><th class="cell-actions"></th>`
+      ? `<th class="col-n">${isPair ? 'Role' : '#'}</th><th class="col-sku">SKU</th><th>Item details ${req}</th><th class="col-qty num">Quantity available</th><th class="col-qty">Quantity adjusted ${isPair ? '' : '(+ / −) '}${req}</th><th class="col-qty num">New quantity on hand</th><th class="col-bin">Bin${star(binWh(h.warehouse_id))}</th><th class="col-qty">Bin qty${star(binWh(h.warehouse_id))}</th><th class="cell-actions"></th>`
       : `<th class="col-n">#</th><th class="col-sku">SKU</th><th>Item name ${req}</th><th class="col-qty">Qty ${req}</th><th class="col-bin">Source bin${star(binWh(h.source_wh))}</th><th class="col-bin">Destination bin${star(binWh(h.dest_wh))}</th><th class="cell-actions"></th>`;
     const lineRows = st.lines.map((l, i) => `<tr data-i="${i}">
       <td>${isPair ? (i === 0 ? '<b>Source</b> (−)' : '<b>Target</b> (+)') : i + 1}</td>
       <td class="f-sku">${l.item_id && l.sku ? esc(l.sku) : '<span class="muted">—</span>'}</td>
-      <td><div class="item-picker"><input class="f-item" value="${esc(l.item_id ? (l.item_name || l.sku || '') : '')}" placeholder="Search by SKU or name (2+ letters)"></div><div class="stock">${stockHint(st, l)}</div></td>
-      <td><input class="f-qty num" type="number" step="any"${isPair || mod === 'to' ? ' min="0"' : ''} value="${esc(isPair && l.qty !== '' ? Math.abs(l.qty) : l.qty)}"></td>
+      <td><div class="item-picker"><input class="f-item" value="${esc(l.item_id ? (l.item_name || l.sku || '') : '')}" placeholder="Type or click to select an item"></div>${mod === 'ia' ? '' : `<div class="stock">${stockHint(st, l)}</div>`}</td>
+      ${mod === 'ia' ? `<td class="num qty-have">${onHand(st, l)}</td>` : ''}
+      <td><input class="f-qty num" type="number" step="any"${isPair || mod === 'to' ? ' min="0"' : ''} value="${esc(isPair && l.qty !== '' ? Math.abs(l.qty) : l.qty)}" placeholder="${isPair || mod === 'to' ? '' : 'Eg. +10, -10'}"></td>
       ${mod === 'ia'
-        ? `<td><select class="f-bin">${binOptions(st, l, h.warehouse_id, l.bin_id)}</select></td><td><input class="f-binqty num" type="number" step="any" value="${esc(l.bin_qty === null ? '' : l.bin_qty)}"${l.autoBin ? ' data-auto="1"' : ''}></td>`
+        ? `<td class="num qty-after">${afterQty(st, l)}</td><td><select class="f-bin">${binOptions(st, l, h.warehouse_id, l.bin_id)}</select></td><td><input class="f-binqty num" type="number" step="any" value="${esc(l.bin_qty === null ? '' : l.bin_qty)}"${l.autoBin ? ' data-auto="1"' : ''}></td>`
         : `<td><select class="f-sbin">${binOptions(st, l, h.source_wh, l.source_bin)}</select></td><td><select class="f-dbin">${binOptions(st, l, h.dest_wh, l.dest_bin)}</select></td>`}
       <td class="cell-actions">${isPair ? '' : `<button class="btn btn-plain btn-sm btn-icon f-del" type="button" title="Remove this line" aria-label="Remove line ${i + 1}">✕</button>`}</td></tr>`).join('');
 
     const sameWh = mod === 'to' && h.source_wh && String(h.source_wh) === String(h.dest_wh);
-    // The Creator form's own header fields. A dropdown with nothing configured
-    // in Settings is not part of this org's process, so it is not shown at all.
+    // The adjustment header is laid out like the Zoho "New Adjustment" screen the
+    // warehouse already uses: one field per row, label on the left, same order.
+    // A dropdown with nothing configured in Settings is not part of this org's
+    // process, so it is not shown at all.
     const iaf = iaFields();
-    const iaHeadFields = mod !== 'ia' ? '' : `
+    const isValue = h.adjustment_type === 'value';
+    const mode = (v, label) => `<label class="radio"><input type="radio" name="f-type" value="${v}"${(isValue ? 'value' : 'quantity') === v ? ' checked' : ''}${v === 'value' && !iaf.allow_value_adjustment ? ' disabled' : ''}> ${label}</label>`;
+    const iaHeader = `
+      <div><label>Mode of adjustment</label><div class="radio-set" id="f-type">
+        ${mode('quantity', 'Quantity Adjustment')}${mode('value', 'Value Adjustment')}
+        ${iaf.allow_value_adjustment ? '' : '<span class="hint">Value adjustments are switched off in Settings.</span>'}</div></div>
+      ${isValue ? '<div><label></label><p class="hint">A value adjustment changes what the stock is worth, not how many there are. Quantities and bins are ignored.</p></div>' : ''}
+      <div><label for="f-ref">Reference number${star(r.requires_reference)}</label><input id="f-ref" value="${esc(h.reference_no)}"></div>
       <div><label for="f-date">Date ${req}</label><input id="f-date" type="date" value="${esc(h.adjustment_date || todayLocal())}"></div>
-      ${iaf.allow_value_adjustment ? `<div><label for="f-type">Type ${req}</label><select id="f-type">
-        <option value="quantity" ${String(h.adjustment_type || 'quantity') === 'quantity' ? 'selected' : ''}>Quantity Adjustment</option>
-        <option value="value" ${h.adjustment_type === 'value' ? 'selected' : ''}>Value Adjustment</option></select>
-        ${h.adjustment_type === 'value' ? '<p class="hint">A value adjustment changes what the stock is worth, not how many there are. Quantities and bins are ignored.</p>' : ''}</div>` : ''}`;
-    const iaExtraFields = mod !== 'ia' ? '' : `
-      ${iaf.sub_reasons.length ? `<div><label for="f-subreason">Sub-reason ${req}</label><select id="f-subreason">${pickOptions(iaf.sub_reasons, h.sub_reason)}</select></div>` : ''}
-      ${iaf.sub_reason_so_value && String(h.sub_reason || '') === iaf.sub_reason_so_value ? `<div><label for="f-so">For SO # ${req}</label><input id="f-so" value="${esc(h.so_number)}"></div>` : ''}
       ${iaf.accounts.length ? `<div><label for="f-account">Account ${req}</label><select id="f-account">${pickOptions(iaf.accounts, h.account_label)}</select></div>` : ''}
-      ${iaf.branches.length ? `<div><label for="f-branch">Branch ${req}</label><select id="f-branch">${pickOptions(iaf.branches, h.branch)}</select></div>` : ''}`;
-    const headerFields = mod === 'ia'
-      ? `${iaHeadFields}<div><label for="f-wh">Warehouse ${req}</label><select id="f-wh">${warehouseOptions(h.warehouse_id)}</select></div>`
-      : `<div><label for="f-src">Source warehouse ${req}</label><select id="f-src">${warehouseOptions(h.source_wh)}</select></div>
-         <div><label for="f-dst">Destination warehouse ${req}</label><select id="f-dst" class="${sameWh ? 'invalid' : ''}">${warehouseOptions(h.dest_wh)}</select>
-         ${sameWh ? '<p class="hint" style="color:var(--bad)">Same as the source — TO-2 will block this.</p>' : ''}</div>`;
+      <div><label for="f-reason">Reason ${req}</label><select id="f-reason">${reasonOptions('IA', h.reason_code)}</select></div>
+      ${iaf.branches.length ? `<div><label for="f-branch">Branch ${req}</label><select id="f-branch">${pickOptions(iaf.branches, h.branch)}</select></div>` : ''}
+      <div><label for="f-wh">Warehouse ${req}</label><select id="f-wh">${warehouseOptions(h.warehouse_id)}</select></div>
+      <div class="row-top"><label for="f-notes">Description</label><textarea id="f-notes" placeholder="What this adjustment is for">${esc(h.notes)}</textarea></div>
+      ${iaf.sub_reasons.length ? `<div><label for="f-subreason">Sub-reason ${req}</label><select id="f-subreason">${pickOptions(iaf.sub_reasons, h.sub_reason)}</select>
+        ${iaf.sub_reason_so_value && String(h.sub_reason || '') === iaf.sub_reason_so_value ? `<span class="row-extra"><label for="f-so">For SO # ${req}</label><input id="f-so" value="${esc(h.so_number)}" placeholder="Sales order number"></span>` : ''}</div>` : ''}`;
+    const toHeader = `
+      <div><label for="f-src">Source warehouse ${req}</label><select id="f-src">${warehouseOptions(h.source_wh)}</select></div>
+      <div><label for="f-dst">Destination warehouse ${req}</label><select id="f-dst" class="${sameWh ? 'invalid' : ''}">${warehouseOptions(h.dest_wh)}</select>
+      ${sameWh ? '<p class="hint" style="color:var(--bad)">Same as the source — TO-2 will block this.</p>' : ''}</div>
+      <div><label for="f-reason">Reason ${req}</label><select id="f-reason">${reasonOptions('TO', h.reason_code)}</select></div>
+      <div id="soWrap" class="${r.requires_so_number ? '' : 'hidden'}"><label for="f-so">Sales Order number ${req}</label><input id="f-so" value="${esc(h.so_number)}"></div>
+      <div><label for="f-ref">Reference number${star(r.requires_reference)}</label><input id="f-ref" value="${esc(h.reference_no)}"></div>
+      <div class="field-full"><label for="f-notes">Notes</label><textarea id="f-notes">${esc(h.notes)}</textarea></div>`;
     const backTo = st.id ? `#/${mod}/${st.id}` : `#/${mod}/mine`;
 
     const title = st.id ? `Edit ${esc(h.request_no || '')}` : `New ${NAMES[mod]}`;
@@ -298,15 +336,10 @@
       ${st.finding ? `<div class="alert info">Corrective ${mod.toUpperCase()} for finding <a href="#/finding/${st.finding.ROWID}">${shortId(st.finding.ROWID)} ${esc(nice(st.finding.finding_type))}</a>. It still goes through every guardrail and approval.</div>` : ''}
       ${h.finding_id && !st.finding ? `<div class="alert info">Corrective request linked to finding <a href="#/finding/${esc(h.finding_id)}">${shortId(h.finding_id)}</a>.</div>` : ''}
       <div id="checkBox">${checkBox(st.check)}</div>
-      <div class="${st.popup ? '' : 'card'}"><div class="form-grid">
-        ${headerFields}
-        <div><label for="f-reason">Reason ${req}</label><select id="f-reason">${reasonOptions(mod.toUpperCase(), h.reason_code)}</select></div>
-        ${iaExtraFields}
-        ${mod === 'to' ? `<div id="soWrap" class="${r.requires_so_number ? '' : 'hidden'}"><label for="f-so">Sales Order number ${req}</label><input id="f-so" value="${esc(h.so_number)}"></div>` : ''}
-        <div><label for="f-ref">Reference number${star(r.requires_reference)}</label><input id="f-ref" value="${esc(h.reference_no)}"></div>
-        <div class="field-full"><label for="f-notes">Notes</label><textarea id="f-notes">${esc(h.notes)}</textarea></div>
+      <div class="${st.popup ? '' : 'card'}"><div class="${mod === 'ia' ? 'form-rows' : 'form-grid'}">
+        ${mod === 'ia' ? iaHeader : toHeader}
       </div>${st.prefilled && !st.id ? '<p class="hint">Warehouse filled in from your last request — change it if this one is different.</p>' : ''}</div>
-      <div class="section-head"><h2>Lines</h2></div>
+      <div class="section-head"><h2>${mod === 'ia' ? 'Item table' : 'Lines'}</h2></div>
       ${isPair ? '<div class="alert info">Repaint / Variant Conversion: exactly two lines — the source SKU going out and the target SKU coming in. Enter both quantities as positive numbers; the source is sent as a minus.</div>' : ''}
       <div class="table-wrap lines-wrap"><table class="lines"><thead><tr>${lineHead}</tr></thead><tbody>${lineRows}</tbody></table></div>
       ${mod === 'ia' && !isPair ? '<p class="hint">Quantity: positive adds stock, negative removes stock (a write-down needs approval).</p>' : ''}`;
@@ -418,7 +451,8 @@
     if (st.mod === 'ia') {
       take('warehouse_id', '#f-wh');
       take('adjustment_date', '#f-date');
-      take('adjustment_type', '#f-type');
+      const type = $('input[name="f-type"]:checked'); // radios, like the Zoho screen
+      if (type) h.adjustment_type = type.value;
       take('sub_reason', '#f-subreason');
       take('account_label', '#f-account');
       take('branch', '#f-branch');
