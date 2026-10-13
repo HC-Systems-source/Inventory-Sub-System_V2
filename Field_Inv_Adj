@@ -1,0 +1,332 @@
+form Inventory_Adjustment
+{
+	displayname = "Inventory Adjustment"
+	success message = "Data Added Successfully!"
+	Date_Range
+	(
+		type = section
+		displayname = "Date Range"
+		visibility = true
+	 	row = 1
+	 	column = 0   
+		width = medium
+	)
+	Date_From
+	(
+    	type = date
+		displayname = "Date From"
+		alloweddays = 0,1,2,3,4,5,6
+	 	row = 1
+	 	column = 1   
+		width = medium
+	)
+	Date_To
+	(
+    	type = date
+		displayname = "Date To"
+		alloweddays = 0,1,2,3,4,5,6
+	 	row = 1
+	 	column = 2   
+		width = medium
+	)
+	Form
+	(
+		type = section
+		visibility = true
+	 	row = 2
+	 	column = 0   
+		width = medium
+	)
+	Type_field
+	(
+		type = radiobuttons
+		displayname = "Type"
+		maxchar = 100
+		values = {"Quantity Adjustment","Value Adjustment"}
+		initial value = "Quantity Adjustment"
+	 	row = 2
+	 	column = 1   
+		width = medium
+	)
+	Ref
+	(
+    	type = text
+		displayname = "Reference Number"
+	 	row = 2
+	 	column = 1   
+		width = medium
+	)
+	must have Date_field
+	(
+    	type = date
+		displayname = "Date"
+		initial value = "${zoho.currentdate}"
+		alloweddays = 0,1,2,3,4,5,6
+	 	row = 2
+	 	column = 1   
+		width = medium
+	)
+	must have Account
+	(
+		type = picklist
+		maxchar = 100
+		values = {"Inventory Adjustment Expense","Other"}
+		initial value = "Inventory Adjustment Expense"
+	 	row = 2
+	 	column = 1   
+		width = medium
+	)
+	must have Reason
+	(
+		type = picklist
+		maxchar = 100
+		values = {"Inventory Revaluation","Repaint Goods"}
+		sortorder = ascending
+		others option = true
+	 	row = 2
+	 	column = 1   
+		width = medium
+	)
+	must have Branch
+	(
+		type = picklist
+		maxchar = 100
+		values = {"Head Office","Room&Style"}
+		initial value = "Head Office"
+	 	row = 2
+	 	column = 1   
+		width = medium
+	)
+	Warehouse
+	(
+		type = picklist
+		maxchar = 100
+		values = {"HC WH3 BAESA","HC WH1 BANAWE","WH2 SPEAKER"}
+		initial value = "HC WH3 BAESA"
+	 	row = 2
+	 	column = 1   
+		width = medium
+	)
+	Description
+	(
+    	type = textarea
+		height = 100px
+	 	row = 2
+	 	column = 1   
+		width = medium
+	)
+	must have Sub_reason
+	(
+		type = picklist
+		displayname = "Sub reason"
+		maxchar = 100
+		values = {"Inventory Adjustment (IR)","Cycle Count (IR)","For SO#"}
+		others option = true
+	 	row = 2
+	 	column = 1   
+		width = medium
+	)
+	For_SO
+	(
+    	type = text
+		displayname = "For SO #"
+	 	row = 2
+	 	column = 1   
+		width = medium
+	)
+	must have Requested_by
+	(
+		type = picklist
+		displayname = "Requested by:"
+		maxchar = 100
+		values = {"Adrian","April","Edwin"}
+		sortorder = ascending
+		others option = true
+	 	row = 2
+	 	column = 1   
+		width = medium
+	)
+	Item_Details
+	(
+		type = grid
+		displayname = "Item Details"
+		Items
+		(
+			type = picklist	
+			values  = procurement_application.Items.ID
+    		displayformat = [Item_Name]
+			sortorder = ascending
+			width = medium
+		)
+		SKU
+		(
+    		type = text
+			width = medium
+		)
+		must have Quantity_Adjusted
+		(
+    		type = text
+			displayname = "Quantity Adjusted"
+    		description
+    		[
+    			type = tooltip
+    		 	message = "E.g., +10, -10"
+    		]
+			width = medium
+		)
+		System_Qty
+		(
+			type = number
+			displayname = "System Qty"
+			private = true
+			width = medium
+		)
+		Committed_Stock
+		(
+			type = number
+			displayname = "Committed Stock"
+			private = true
+			width = medium
+		)
+		Validation_Status
+		(
+    		type = text
+			displayname = "Validation Status"
+			private = true
+			width = medium
+		)
+		Bin_Location
+		(
+    		type = text
+			displayname = "Bin Location"
+			width = medium
+		)
+		Validation_Notes
+		(
+    		type = textarea
+			displayname = "Validation Notes"
+			height = 100px
+			private = true
+			width = medium
+		)
+		Zoho_Item_ID
+		(
+    		type = text
+			displayname = "Zoho Item ID"
+			width = medium
+		)
+	 	row = 3
+	 	column = 1   
+		width = medium
+	)
+	Section2
+	(
+		type = section
+		displayname = "Section"
+	 	row = 4
+	 	column = 0   
+		width = medium
+	)
+	File_upload
+	(
+    	type = upload file
+		displayname = "File upload"
+				browse = local_drive
+	 	row = 4
+	 	column = 1   
+		width = medium
+	)
+	Section1
+	(
+		type = section
+		displayname = "Section"
+	 	row = 5
+	 	column = 0   
+		width = medium
+	)
+	Approver_Signature
+	(
+    	type = signature
+		displayname = "Approver Signature"
+	 	row = 5
+	 	column = 1   
+		width = medium
+		personal data = true
+	)
+	Signature
+	(
+    	type = checkbox
+		initial value = false
+	 	row = 5
+	 	column = 1   
+		width = medium
+	)
+	Validation
+	(
+		type = section
+	 	row = 6
+	 	column = 0   
+		width = medium
+	)
+	Push_Status
+	(
+		type = picklist
+		displayname = "Push Status"
+		maxchar = 100
+		values = {"Pending","Success","Failed"}
+	 	row = 6
+	 	column = 1   
+		width = medium
+	)
+	Validated_At
+	(
+    	type = date
+		displayname = "Validated At"
+		alloweddays = 0,1,2,3,4,5,6
+	 	row = 6
+	 	column = 1   
+		width = medium
+	)
+	Inventory_Adjustment_ID
+	(
+    	type = text
+		displayname = "Inventory Adjustment ID"
+	 	row = 6
+	 	column = 1   
+		width = medium
+	)
+	Has_Blocking_Issues
+	(
+    	type = checkbox
+		displayname = "Has Blocking Issues"
+		initial value = false
+	 	row = 6
+	 	column = 1   
+		width = medium
+	)
+	
+	actions
+	{
+		on add
+		{
+			submit
+			(
+   				type = submit
+   				displayname = "Submit"
+			)
+		}
+		on edit
+		{
+			update
+			(
+   				type = submit
+   				displayname = "Update"
+			)
+			cancel
+			(
+   				type = cancel
+   				displayname = "Cancel"
+			)
+		}
+	}
+}

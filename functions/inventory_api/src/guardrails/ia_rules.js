@@ -3,7 +3,7 @@
 // in "Guardrails & Audit Rules V3"; this file implements the execution table.
 const { pass, block, needsApproval, flag } = require('./engine');
 const { warehouseMap, reasonRow, skuLockRule, relatedRequests, bool } = require('./common');
-const { numSetting, boolSetting } = require('../lib/settings');
+const { numSetting, boolSetting, listSetting, outcomeSetting } = require('../lib/settings');
 const time = require('../lib/time');
 
 const LIVE_STATUSES = ['PENDING_APPROVAL', 'APPROVED', 'PUSHED', 'VERIFIED', 'VERIFY_FAILED', 'PUSH_FAILED'];
@@ -11,6 +11,39 @@ const PENDING_STATUSES = ['PENDING_APPROVAL', 'APPROVED', 'PUSH_FAILED'];
 
 const itemIds = (rctx) => rctx.lines.map((l) => String(l.item_id));
 const sign = (n) => (Number(n) > 0 ? 1 : Number(n) < 0 ? -1 : 0);
+const label = (l) => l.sku || l.item_name || l.item_id;
+
+// ---- Creator-parity helpers (IA-8 … IA-12) --------------------------------
+// The Zoho Creator "Inventory Adjustment" form runs these checks in its own
+// Deluge script before it writes anything. They read live Zoho data, so each
+// answer is kept for the length of one check run (the same rules run again
+// just before the push, with fresh data).
+const outcomeFn = { BLOCK: block, NEEDS_APPROVAL: needsApproval, FLAG: flag };
+
+async function once(rctx, key, fn) {
+  if (rctx.cache[key] === undefined) rctx.cache[key] = await fn();
+  return rctx.cache[key];
+}
+const commitments = (rctx, itemId) => once(rctx, `commit_${itemId}`, () => rctx.ctx.zoho.itemCommitments(itemId, rctx.request.warehouse_id));
+const incomingPO = (rctx, itemId) => once(rctx, `po_${itemId}`, () => rctx.ctx.zoho.incomingPurchaseOrders(itemId));
+
+// Repaint / Variant Conversion moves stock between two SKUs of the same goods,
+// so the sales-order, transfer and purchase-order checks do not apply to it
+// (Creator script: every one of them is skipped when the reason is Repaint Goods).
+async function isPairReason(rctx) {
+  const r = await reasonRow(rctx, 'IA');
+  return !!(r && bool(r.pair_mode));
+}
+
+// What the checks found for one line, kept on the line itself so the request
+// page can show it the way the Creator grid does.
+async function saveLineSnapshot(rctx, line, fields) {
+  if (!rctx.linesTable || !line.ROWID) return;
+  try {
+    await rctx.ctx.db.update(rctx.linesTable, line.ROWID, fields);
+    Object.assign(line, fields);
+  } catch (e) { /* the snapshot is a convenience; never fail a check over it */ }
+}
 
 const rules = [
   {
@@ -37,6 +70,31 @@ const rules = [
         if (seen.has(k)) problems.push(`Line ${i + 1}: the same item and bin appears twice — combine them into one line.`);
         seen.add(k);
       });
+      // The fields the Creator form marks "must have". A dropdown with no values
+      // configured yet is not part of this org's process, so it is not demanded.
+      // A blank date is only possible on a request saved before the date field
+      // existed; the push falls back to the submitted date, so it does not block.
+      const date = String(request.adjustment_date || '').trim();
+      if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) problems.push('Date must be a day in the form YYYY-MM-DD.');
+      const type = String(request.adjustment_type || 'quantity').toLowerCase();
+      if (!['quantity', 'value'].includes(type)) problems.push('Type must be either a quantity or a value adjustment.');
+      if (type === 'value' && !boolSetting(rctx.s, 'ia_allow_value_adjustment')) {
+        problems.push('Value adjustments are switched off (Settings > ia_allow_value_adjustment).');
+      }
+      const picklist = (key, value, name) => {
+        const options = listSetting(rctx.s, key);
+        if (!options.length) return;
+        const v = String(value || '').trim();
+        if (!v) problems.push(`${name} is required.`);
+        else if (!options.includes(v)) problems.push(`${name} "${v}" is not one of: ${options.join(', ')}.`);
+      };
+      picklist('ia_account_options', request.account_label, 'Account');
+      picklist('ia_branch_options', request.branch, 'Branch');
+      picklist('ia_sub_reason_options', request.sub_reason, 'Sub-reason');
+      const soValue = String(rctx.s.ia_sub_reason_so_value || '').trim();
+      if (soValue && String(request.sub_reason || '').trim() === soValue && !String(request.so_number || '').trim()) {
+        problems.push(`Sub-reason "${soValue}" needs the sales order number in "For SO #".`);
+      }
       return problems.length ? block(problems.join(' '), { problems }) : pass('Form complete');
     },
   },
@@ -187,6 +245,176 @@ const rules = [
       }
       if (!reasons.length) return pass('No write-down and all quantities within threshold', { threshold });
       return needsApproval(`Needs approval: ${reasons.join('; ')}.`, { threshold });
+    },
+  },
+  {
+    id: 'IA-8-ITEM',
+    name: 'Item is adjustable in Zoho',
+    stage: 'DATA',
+    phases: ['SUBMIT', 'PRE_PUSH'],
+    async run(rctx) {
+      const wh = (await warehouseMap(rctx)).get(String(rctx.request.warehouse_id));
+      const whLabel = wh ? wh.name : rctx.request.warehouse_id;
+      const problems = [];
+      const checked = [];
+      for (const l of rctx.lines) {
+        const c = await commitments(rctx, l.item_id);
+        checked.push({ sku: label(l), found_at_warehouse: c.found, bin_enabled: c.bin_enabled });
+        if (boolSetting(rctx.s, 'ia8_item_warehouse_check') && !c.found) {
+          problems.push(`${label(l)} is not enabled at ${whLabel} in Zoho — switch the item on for that warehouse first.`);
+        }
+        // Only an explicit "off" blocks. An org that does not report the flag at
+        // all must not have every adjustment blocked over a field Zoho never sent.
+        if (boolSetting(rctx.s, 'ia8_item_bin_tracking') && c.bin_enabled === false) {
+          problems.push(`${label(l)}: bin (storage location) tracking is switched off in Zoho — switch it on before adjusting this item.`);
+        }
+      }
+      if (problems.length) return block(problems.join(' '), { checked });
+      return pass('Every item is enabled at this warehouse and bin tracked', { checked });
+    },
+  },
+  {
+    id: 'IA-9-STOCK',
+    name: 'Stock, committed sales orders and incoming purchase orders',
+    stage: 'DATA',
+    phases: ['SUBMIT', 'PRE_PUSH'],
+    async run(rctx) {
+      const mode = outcomeSetting(rctx.s, 'ia9_stock_outcome');
+      const isPair = await isPairReason(rctx);
+      const problems = [];
+      const evidence = [];
+      for (const l of rctx.lines) {
+        const qty = Number(l.qty) || 0;
+        const c = await commitments(rctx, l.item_id);
+        const po = await incomingPO(rctx, l.item_id);
+        const notes = [];
+        let lineBlocked = false;
+        const afs = c.available_for_sale;
+        const covered = po.total >= c.committed;
+
+        if (qty < 0 && (afs < 0 || afs + qty < 0)) {
+          const how = afs < 0 ? `Stock is already negative (${afs})` : `A decrease of ${qty} would leave ${afs + qty}`;
+          if (c.committed === 0) notes.push(`${how}, but nothing is committed to an open sales order — the decrease is allowed.`);
+          else if (covered) notes.push(`${how}, but incoming purchase orders (${po.total}) cover the committed ${c.committed} — the decrease is allowed.`);
+          else {
+            lineBlocked = true;
+            notes.push(`${how}: below zero with ${c.committed} committed to open sales orders and only ${po.total} incoming.`);
+          }
+        }
+        // Committed stock has to stay servable. Adding stock never puts it at
+        // risk, so a positive correction passes with a note (same as Creator).
+        if (!isPair && c.committed > 0) {
+          if (covered) notes.push(`Incoming purchase orders (${po.total}) cover the ${c.committed} committed to open sales orders.`);
+          else if (qty > 0) notes.push(`Adding ${qty} is a positive correction — allowed even though committed stock (${c.committed}) is short.`);
+          else {
+            lineBlocked = true;
+            notes.push(`Committed sales order stock (${c.committed}) is not covered by incoming purchase orders (${po.total}) — short by ${c.committed - po.total}.`);
+          }
+        }
+        // The bins holding this item, the way the Creator grid shows them.
+        let binText = '';
+        if (c.found) {
+          try {
+            const bins = await rctx.ctx.zoho.listBins(rctx.request.warehouse_id, l.item_id);
+            binText = bins.length ? bins.map((b) => `${b.name} (${b.qty})`).join(', ') : 'No bin stock found at this warehouse.';
+          } catch (e) { binText = ''; }
+        }
+        await saveLineSnapshot(rctx, l, {
+          system_qty: afs,
+          committed_stock: c.committed,
+          incoming_po: po.total,
+          bin_location: String(binText).slice(0, 2000),
+          validation_status: lineBlocked ? 'Blocked' : 'Pass',
+          validation_notes: (notes.join(' ') || 'Stock, committed sales orders and incoming purchase orders all check out.').slice(0, 5000),
+        });
+        evidence.push({ sku: label(l), qty, stock: afs, committed: c.committed, incoming_po: po.total, notes, blocked: lineBlocked });
+        if (lineBlocked) problems.push(`${label(l)}: ${notes.join(' ')}`);
+      }
+      if (mode === 'OFF') return pass('Stock and commitment check switched off (ia9_stock_outcome)', { lines: evidence });
+      if (problems.length) return (outcomeFn[mode] || block)(problems.join(' '), { lines: evidence });
+      return pass('Stock stays servable for every line', { lines: evidence });
+    },
+  },
+  {
+    id: 'IA-10-PO',
+    name: 'Open purchase orders cover the adjustment',
+    stage: 'DATA',
+    phases: ['SUBMIT', 'PRE_PUSH'],
+    async run(rctx) {
+      const mode = outcomeSetting(rctx.s, 'ia10_open_po_outcome');
+      if (mode === 'OFF') return pass('Open purchase order check switched off (ia10_open_po_outcome)');
+      if (await isPairReason(rctx)) return pass('Repaint / Variant Conversion — purchase orders are not affected');
+      const problems = [];
+      const notes = [];
+      for (const l of rctx.lines) {
+        const qty = Number(l.qty) || 0;
+        const { purchase_orders: pos } = await incomingPO(rctx, l.item_id);
+        for (const p of pos) {
+          const where = `${label(l)}: purchase order ${p.purchaseorder_number} (${p.date})`;
+          if (p.received >= qty) notes.push(`${where} is already received.`);
+          else if (p.received === 0 && p.ordered >= qty) notes.push(`${where} is not received yet, but it is for enough quantity.`);
+          else problems.push(`${where} is still incoming and is not for enough quantity for this adjustment (ordered ${p.ordered}, received ${p.received}, adjusting ${qty}).`);
+        }
+      }
+      if (problems.length) return (outcomeFn[mode] || block)(problems.join(' '), { problems, notes });
+      return pass(notes.length ? notes.join(' ') : 'No open purchase order stands in the way', { notes });
+    },
+  },
+  {
+    id: 'IA-11-TO',
+    name: 'Transfer orders still in transit',
+    stage: 'DATA',
+    phases: ['SUBMIT', 'PRE_PUSH'],
+    async run(rctx) {
+      const mode = outcomeSetting(rctx.s, 'ia11_intransit_outcome');
+      if (mode === 'OFF') return pass('In-transit transfer check switched off (ia11_intransit_outcome)');
+      if (await isPairReason(rctx)) return pass('Repaint / Variant Conversion — transfers are not affected');
+      const problems = [];
+      const notes = [];
+      for (const l of rctx.lines) {
+        const qty = Number(l.qty) || 0;
+        const tos = await once(rctx, `intransit_${l.item_id}`, () => rctx.ctx.zoho.inTransitTransfersForItem(l.item_id));
+        for (const t of tos) {
+          const where = `${label(l)}: transfer order ${t.transfer_order_number} (${t.date}) is still in transit`;
+          if (qty < 0) problems.push(`${where} — finish it before removing stock.`);
+          else notes.push(`${where}; adding stock does not put it at risk.`);
+        }
+      }
+      if (problems.length) return (outcomeFn[mode] || block)(problems.join(' '), { problems, notes });
+      return pass(notes.length ? notes.join(' ') : 'Nothing in transit for these items', { notes });
+    },
+  },
+  {
+    id: 'IA-12-SO',
+    name: 'Open sales orders and unshipped packages',
+    stage: 'DATA',
+    phases: ['SUBMIT', 'PRE_PUSH'],
+    async run(rctx) {
+      const mode = outcomeSetting(rctx.s, 'ia12_open_so_outcome');
+      if (mode === 'OFF') return pass('Open sales order check switched off (ia12_open_so_outcome)');
+      if (await isPairReason(rctx)) return pass('Repaint / Variant Conversion — sales orders are not affected');
+      const maxOrders = numSetting(rctx.s, 'ia12_max_sales_orders') ?? 20;
+      const includePackages = boolSetting(rctx.s, 'ia12_check_packages');
+      const problems = [];
+      const notes = [];
+      const partial = [];
+      for (const l of rctx.lines) {
+        const qty = Number(l.qty) || 0;
+        const found = await once(rctx, `sales_${l.item_id}`, () => rctx.ctx.zoho.openSalesCommitments(l.item_id, { maxOrders, includePackages }));
+        if (found.total_live > found.checked) partial.push({ sku: label(l), live_sales_orders: found.total_live, read: found.checked });
+        for (const so of found.orders) {
+          const where = `${label(l)}: sales order ${so.salesorder_number} (${so.date}, ${so.status}, ${so.quantity} pcs)`;
+          if (qty < 0) problems.push(`${where} is still open — check whether the return for it was processed before removing stock.`);
+          else notes.push(`${where} is open; adding stock does not put it at risk.`);
+        }
+        for (const pkg of found.packages) {
+          const where = `${label(l)}: package ${pkg.package_number} (${pkg.date}, ${pkg.status}, ${pkg.quantity} pcs) has not shipped`;
+          if (qty < 0) problems.push(`${where} — it still needs this stock.`);
+          else notes.push(`${where}; adding stock does not put it at risk.`);
+        }
+      }
+      if (problems.length) return (outcomeFn[mode] || block)(problems.join(' '), { problems, notes, partial });
+      return pass(notes.length ? notes.join(' ') : 'No open sales order or unshipped package needs these items', { notes, partial });
     },
   },
 ];

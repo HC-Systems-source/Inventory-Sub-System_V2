@@ -18,6 +18,7 @@ r.get('/me', wrap(async (req, res) => {
 }));
 
 // Dropdown data for the forms.
+const list = (v) => String(v || '').split(',').map((x) => x.trim()).filter(Boolean);
 r.get('/meta', wrap(async (req, res) => {
   const db = req.ctx.db;
   const [warehouses, reasons] = await Promise.all([db.queryAll('warehouses'), db.queryAll('reason_codes')]);
@@ -28,6 +29,14 @@ r.get('/meta', wrap(async (req, res) => {
       module: x.module, code: x.code, label: x.label, requires_reference: bool(x.requires_reference), requires_so_number: bool(x.requires_so_number), pair_mode: bool(x.pair_mode),
     })),
     settings: { to_create_mode: s.to_create_mode, flag_mode: s.flag_mode, ia3_qty_threshold: s.ia3_qty_threshold },
+    // The Creator form's own dropdowns, kept in Settings so they change without a rebuild.
+    ia_fields: {
+      accounts: list(s.ia_account_options),
+      branches: list(s.ia_branch_options),
+      sub_reasons: list(s.ia_sub_reason_options),
+      sub_reason_so_value: String(s.ia_sub_reason_so_value || '').trim(),
+      allow_value_adjustment: String(s.ia_allow_value_adjustment).toLowerCase() === 'true',
+    },
   });
 }));
 

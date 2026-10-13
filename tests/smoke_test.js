@@ -101,6 +101,9 @@ const zoho = {
   adjustments: [],
   transfers: [],
   bills: [],
+  // Live commitments the Creator-parity checks read (IA-9 … IA-12).
+  salesOrders: [],
+  packages: [],
   purchaseOrder: {
     purchaseorder_id: 'PO1', purchaseorder_number: 'PO-0001', vendor_id: 'V1',
     line_items: [{ line_item_id: 'L1', item_id: 'I1', quantity: 5, quantity_received: 3, quantity_billed: 0, rate: 100, account_id: 'A1' }],
@@ -117,7 +120,17 @@ global.fetch = async (url, opts = {}) => {
   if (p === '/locations') return ok({ locations: zoho.locations });
   if (p === '/items') return ok({ items: Object.values(zoho.items).filter((i) => i.name.toLowerCase().includes((u.searchParams.get('search_text') || '').toLowerCase())) });
   if (p.startsWith('/items/')) return ok({ item: zoho.items[p.split('/')[2]] });
-  if (p === '/purchaseorders' && (opts.method || 'GET') === 'GET') return ok({ purchaseorders: [] });
+  if (p === '/purchaseorders' && (opts.method || 'GET') === 'GET') return ok({ purchaseorders: zoho.openPurchaseOrders || [] });
+  // Sales orders, packages and in-transit transfers behind IA-9 … IA-12.
+  if (p === '/salesorders' && (opts.method || 'GET') === 'GET') {
+    const number = u.searchParams.get('salesorder_number');
+    const itemId = u.searchParams.get('item_id');
+    return ok({ salesorders: zoho.salesOrders.filter((so) => (!number || so.salesorder_number === number)
+      && (!itemId || (so.line_items || []).some((l) => String(l.item_id) === String(itemId)))) });
+  }
+  if (p.startsWith('/salesorders/')) return ok({ salesorder: zoho.salesOrders.find((so) => so.salesorder_id === p.split('/')[2]) });
+  if (p === '/packages') return ok({ packages: zoho.packages.filter((pk) => String(pk.customer_id) === String(u.searchParams.get('customer_id'))) });
+  if (p.startsWith('/packages/')) return ok({ package: zoho.packages.find((pk) => pk.package_id === p.split('/')[2]) });
   if (p === '/inventoryadjustments' && opts.method === 'POST') {
     const a = { ...body, inventory_adjustment_id: `ADJ${zoho.adjustments.length + 1}`, status: 'adjusted' };
     zoho.adjustments.push(a);
@@ -130,7 +143,11 @@ global.fetch = async (url, opts = {}) => {
     zoho.transfers.push(t);
     return ok({ transfer_order: t });
   }
-  if (p === '/transferorders') return ok({ transfer_orders: zoho.transfers.map((t) => ({ transfer_order_id: t.transfer_order_id })) });
+  if (p === '/transferorders') {
+    const want = u.searchParams.get('status');
+    return ok({ transfer_orders: zoho.transfers.filter((t) => !want || t.status === want)
+      .map((t) => ({ transfer_order_id: t.transfer_order_id, transfer_order_number: t.transfer_order_number, date: t.date, status: t.status })) });
+  }
   if (p.endsWith('/markastransferred')) { zoho.transfers.find((t) => t.transfer_order_id === p.split('/')[2]).status = 'transferred'; return ok({}); }
   if (p.startsWith('/transferorders/')) return ok({ transfer_order: zoho.transfers.find((t) => t.transfer_order_id === p.split('/')[2]) });
   if (p.startsWith('/purchaseorders/')) {
@@ -267,6 +284,106 @@ async function expectOk(res, label) {
   // IA-5 pair: needs exactly two lines
   r = await expectOk(await call('POST', '/api/ia/requests', { warehouse_id: 'W1', reason_code: 'REPAINT', lines: [{ item_id: 'I1', qty: -1 }], submit: true }), 'ia5');
   assert.ok(r.check.results.some((x) => x.rule_id === 'IA-5' && x.outcome === 'BLOCK'));
+
+  // ---- Same checks and fields as the Zoho Creator adjustment form (IA-8 … IA-12) ----
+  // The item has to be switched on at the warehouse in Zoho (IA-8).
+  r = await expectOk(await call('POST', '/api/ia/requests', { warehouse_id: 'W2', reason_code: 'COUNT', reference_no: 'CP-1', lines: [{ item_id: 'I2', sku: 'SOFA-BLU', qty: 1 }], submit: true }), 'ia8');
+  assert.strictEqual(r.request.status, 'BLOCKED');
+  assert.ok(r.check.results.some((x) => x.rule_id === 'IA-8-ITEM' && x.outcome === 'BLOCK'), 'IA-8 blocks an item that is not at the warehouse');
+
+  // Bin tracking switched off in Zoho blocks the item (IA-8).
+  zoho.items.I2.is_storage_location_enabled = false;
+  r = await expectOk(await call('POST', '/api/ia/requests', { warehouse_id: 'W1', reason_code: 'COUNT', reference_no: 'CP-2', lines: [{ item_id: 'I2', sku: 'SOFA-BLU', qty: 1 }], submit: true }), 'ia8 bins');
+  assert.ok(r.check.results.some((x) => x.rule_id === 'IA-8-ITEM' && x.outcome === 'BLOCK' && /bin/i.test(x.message)), 'IA-8 blocks an item with bin tracking off');
+  delete zoho.items.I2.is_storage_location_enabled;
+
+  // A decrease that would go below zero while sales orders have stock committed,
+  // with nothing incoming to cover it (IA-9).
+  zoho.items.I2.locations = [{ location_id: 'W1', location_stock_on_hand: 1, location_actual_available_for_sale_stock: 1, location_actual_committed_stock: 2 }];
+  r = await expectOk(await call('POST', '/api/ia/requests', { warehouse_id: 'W1', reason_code: 'COUNT', reference_no: 'CP-3', lines: [{ item_id: 'I2', sku: 'SOFA-BLU', qty: -2 }], submit: true }), 'ia9');
+  assert.strictEqual(r.request.status, 'BLOCKED');
+  assert.ok(r.check.results.some((x) => x.rule_id === 'IA-9-STOCK' && x.outcome === 'BLOCK'), 'IA-9 blocks a decrease below zero');
+  r = await expectOk(await call('GET', `/api/ia/requests/${r.request.ROWID}`), 'ia9 snapshot');
+  assert.strictEqual(r.lines[0].validation_status, 'Blocked', 'the line keeps what the check found');
+  assert.strictEqual(Number(r.lines[0].committed_stock), 2);
+
+  // An open purchase order covering the committed stock lets the same decrease through (IA-9).
+  zoho.openPurchaseOrders = [{ purchaseorder_id: 'PO9', purchaseorder_number: 'PO-0009', date: '2026-10-01', status: 'open', total_ordered_quantity: 5, quantity_marked_as_received: 0 }];
+  r = await expectOk(await call('POST', '/api/ia/requests', { warehouse_id: 'W1', reason_code: 'COUNT', reference_no: 'CP-4', lines: [{ item_id: 'I2', sku: 'SOFA-BLU', qty: -2 }], submit: true }), 'ia9 covered');
+  assert.ok(!r.check.results.some((x) => x.rule_id === 'IA-9-STOCK' && x.outcome === 'BLOCK'), 'incoming PO covers the committed stock');
+  // That write-down is now waiting for an approval; withdraw it so IA-4 does not
+  // block the checks that follow on the same item.
+  await expectOk(await call('POST', `/api/ia/requests/${r.request.ROWID}/cancel`), 'withdraw the covered write-down');
+
+  // An open purchase order that is not for enough quantity blocks an increase (IA-10).
+  zoho.openPurchaseOrders = [{ purchaseorder_id: 'PO8', purchaseorder_number: 'PO-0008', date: '2026-10-01', status: 'open', total_ordered_quantity: 1, quantity_marked_as_received: 0 }];
+  r = await expectOk(await call('POST', '/api/ia/requests', { warehouse_id: 'W1', reason_code: 'COUNT', reference_no: 'CP-5', lines: [{ item_id: 'I2', sku: 'SOFA-BLU', qty: 4 }], submit: true }), 'ia10');
+  assert.ok(r.check.results.some((x) => x.rule_id === 'IA-10-PO' && x.outcome === 'BLOCK'), 'IA-10 blocks a PO that does not cover the adjustment');
+  zoho.openPurchaseOrders = [];
+
+  // An open sales order and an unshipped package block a decrease (IA-12).
+  zoho.salesOrders = [{ salesorder_id: 'SO1', salesorder_number: 'SO-0001', date: '2026-10-05', status: 'open', customer_id: 'C1', line_items: [{ item_id: 'I2', quantity: 1 }] }];
+  zoho.packages = [{ package_id: 'PK1', package_number: 'PKG-0001', date: '2026-10-06', status: 'not_shipped', customer_id: 'C1', line_items: [{ item_id: 'I2', quantity: 1 }] }];
+  zoho.items.I2.locations = [{ location_id: 'W1', location_stock_on_hand: 9, location_actual_available_for_sale_stock: 9, location_actual_committed_stock: 0 }];
+  r = await expectOk(await call('POST', '/api/ia/requests', { warehouse_id: 'W1', reason_code: 'COUNT', reference_no: 'CP-6', lines: [{ item_id: 'I2', sku: 'SOFA-BLU', qty: -1 }], submit: true }), 'ia12');
+  assert.strictEqual(r.request.status, 'BLOCKED');
+  const ia12 = r.check.results.find((x) => x.rule_id === 'IA-12-SO');
+  assert.strictEqual(ia12.outcome, 'BLOCK');
+  assert.ok(/SO-0001/.test(ia12.message) && /PKG-0001/.test(ia12.message), 'IA-12 names the sales order and the package');
+
+  // A transfer order still in transit blocks a decrease (IA-11).
+  zoho.transfers.push({ transfer_order_id: 'TRX', transfer_order_number: 'TO-9999', date: '2026-10-07', status: 'in_transit' });
+  r = await expectOk(await call('POST', '/api/ia/requests', { warehouse_id: 'W1', reason_code: 'COUNT', reference_no: 'CP-7', lines: [{ item_id: 'I2', sku: 'SOFA-BLU', qty: -1 }], submit: true }), 'ia11');
+  assert.ok(r.check.results.some((x) => x.rule_id === 'IA-11-TO' && x.outcome === 'BLOCK'), 'IA-11 blocks while a transfer is in transit');
+  zoho.transfers = zoho.transfers.filter((t) => t.transfer_order_id !== 'TRX');
+
+  // The Creator form's own header fields: once an Admin configures the dropdowns
+  // they are required, and they reach Zoho as custom fields.
+  as(ADMIN);
+  await expectOk(await call('PUT', '/api/admin/settings', { values: {
+    ia_account_options: 'Inventory Adjustment Expense, Other',
+    ia_branch_options: 'Head Office, Room&Style',
+    ia_sub_reason_options: 'Inventory Adjustment (IR), Cycle Count (IR), For SO#',
+    ia_adjustment_account_id: 'ACC-1',
+    ia12_open_so_outcome: 'OFF',
+  } }), 'creator fields on');
+  r = await expectOk(await call('GET', '/api/meta'), 'meta carries the dropdowns');
+  assert.deepStrictEqual(r.ia_fields.branches, ['Head Office', 'Room&Style']);
+  as(REQ);
+  r = await expectOk(await call('POST', '/api/ia/requests', { warehouse_id: 'W1', reason_code: 'COUNT', reference_no: 'CP-8', lines: [{ item_id: 'I2', qty: 1 }], submit: true }), 'creator fields missing');
+  assert.strictEqual(r.request.status, 'BLOCKED');
+  assert.ok(/Account is required/.test(r.check.summary.blocks.join(' ')), 'the new dropdowns are required once configured');
+  // "For SO#" needs the sales order number, and Zoho is sent the sales order ID.
+  r = await expectOk(await call('POST', '/api/ia/requests', {
+    warehouse_id: 'W1', reason_code: 'COUNT', reference_no: 'CP-9', adjustment_date: '2026-10-09',
+    account_label: 'Inventory Adjustment Expense', branch: 'Head Office', sub_reason: 'For SO#',
+    lines: [{ item_id: 'I2', qty: 1 }], submit: true,
+  }), 'for so missing');
+  assert.ok(/For SO #/.test(r.check.summary.blocks.join(' ')), 'For SO# needs the sales order number');
+  r = await expectOk(await call('POST', '/api/ia/requests', {
+    warehouse_id: 'W1', reason_code: 'COUNT', reference_no: 'CP-10', adjustment_date: '2026-10-09',
+    account_label: 'Inventory Adjustment Expense', branch: 'Head Office', sub_reason: 'For SO#', so_number: 'SO-0001',
+    lines: [{ item_id: 'I2', qty: 1 }], submit: true,
+  }), 'creator fields complete');
+  assert.strictEqual(r.request.status, 'VERIFIED', JSON.stringify(r.check && r.check.summary));
+  const pushed = zoho.adjustments[zoho.adjustments.length - 1];
+  assert.strictEqual(pushed.date, '2026-10-09', 'the date on the form is the date in Zoho');
+  assert.strictEqual(pushed.adjustment_type, 'quantity');
+  assert.strictEqual(pushed.adjustment_account_id, 'ACC-1');
+  assert.strictEqual(pushed.line_items[0].adjustment_account_id, 'ACC-1');
+  assert.strictEqual(pushed.location_id, 'W1');
+  assert.ok(/Ref: CP-10/.test(pushed.description), 'the reference typed on the form rides along in the description');
+  const cf = Object.fromEntries((pushed.custom_fields || []).map((f) => [f.api_name, f.value]));
+  assert.deepStrictEqual(cf, { cf_account: 'Inventory Adjustment Expense', cf_branch: 'Head Office', cf_sub_reason: 'For SO#', cf_for_so: 'SO1' }, 'account, branch, sub-reason and the sales order ID go to Zoho');
+  // Back to the plain set-up for the rest of the run.
+  as(ADMIN);
+  await expectOk(await call('PUT', '/api/admin/settings', { values: {
+    ia_account_options: '', ia_branch_options: '', ia_sub_reason_options: '', ia_adjustment_account_id: '', ia12_open_so_outcome: 'BLOCK',
+  } }), 'creator fields off');
+  zoho.salesOrders = [];
+  zoho.packages = [];
+  zoho.items.I2.locations = [{ location_id: 'W1', location_stock_on_hand: 0 }];
+  as(REQ);
 
   // TO without confirmation -> BLOCKED (TO-7); not enough stock -> BLOCKED (TO-1)
   r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', lines: [{ item_id: 'I1', qty: 3 }], submit: true }), 'to7');

@@ -1,0 +1,1125 @@
+SKU as "SKU"
+{
+	type =  form
+	form = Inventory_Adjustment
+
+	record event = on add or edit
+
+	on user input of Item_Details.Items
+	{
+		actions 
+		{
+			custom deluge script
+			(
+					// Kunin ang data gamit yung tulay natin sa Procurement App
+				fetched_data = procurement_application.get_item_details(row.Items);
+				// Kung may nakuha, i-populate ang SKU
+				if(fetched_data != null)
+				{
+					row.SKU=fetched_data.get("SKU");
+				}
+			)
+		}
+	}
+
+}
+
+---------------------------------------------
+
+Validate_Adjustment as "Validate_Adjustment"
+{
+	type =  form
+	form = Inventory_Adjustment
+
+	record event = on add
+
+	on validate
+	{
+		actions 
+		{
+			custom deluge script
+			(
+					// Add null checks sa lahat ng inputs
+				if(input.Reason == null || input.Reason == "")
+				{
+					alert "Reason field is required. Please select a reason.";
+					cancel submit;
+				}
+				// Check if Item_Details has any rows
+				itemRowsCheck = input.Item_Details;
+				if(itemRowsCheck == null || (itemRowsCheck != null && itemRowsCheck.length() == 0))
+				{
+					alert "Item Details are required. Please add at least one item.";
+					cancel submit;
+				}
+				reasonType = input.Reason;
+				itemRows = input.Item_Details;
+				blockingMessages = List();
+				orgId = "751117756";
+				anyBlocked = false;
+				warehouseName = input.Warehouse;
+				warehouseId = "";
+				if(warehouseName == "HC WH3 BAESA")
+				{
+					warehouseId = "2680178000042173149";
+				}
+				else if(warehouseName == "HC WH1 BANAWE")
+				{
+					warehouseId = "2680178000002995044";
+				}
+				else if(warehouseName == "WH2 SPEAKER")
+				{
+					warehouseId = "CONFIRM_WH2_SPEAKER_WAREHOUSE_ID";
+				}
+				for each  row in itemRows
+				{
+					rowBlocked = false;
+					rowReason = "";
+					if(row.Quantity_Adjusted == null || row.Quantity_Adjusted == "")
+					{
+						rowBlocked = true;
+						rowReason = "Quantity Adjusted is empty.";
+						row.Validation_Status="Blocked";
+						row.Validation_Notes=rowReason;
+						anyBlocked = true;
+						blockingMessages.add(row.SKU + ": " + rowReason);
+						continue;
+					}
+					qtyText = row.Quantity_Adjusted.trim();
+					if(qtyText.startsWith("+"))
+					{
+						qtyText = qtyText.subString(1);
+					}
+					qtyVal = qtyText.toDecimal();
+					if(qtyVal == 0)
+					{
+						rowBlocked = true;
+						rowReason = "Quantity Adjustment is Zero (0), skipping.";
+						row.Validation_Status="Blocked";
+						row.Validation_Notes=rowReason;
+						continue;
+					}
+					skuVal = row.SKU;
+					if(skuVal == null || skuVal == "")
+					{
+						rowBlocked = true;
+						rowReason = "SKU is empty.";
+						row.Validation_Status="Blocked";
+						row.Validation_Notes=rowReason;
+						anyBlocked = true;
+						blockingMessages.add("Row: " + rowReason);
+						continue;
+					}
+					searchResp = invokeurl
+					[
+						url :"https://www.zohoapis.com/inventory/v1/items?search_text=" + skuVal + "&organization_id=" + orgId
+						type :GET
+						connection:"zoho_inventory_connection"
+					];
+					items = searchResp.get("items");
+					zohoItemId = "";
+					for each  item in items
+					{
+						if(item.get("sku") == skuVal)
+						{
+							zohoItemId = item.get("item_id").toString();
+						}
+					}
+					if(zohoItemId == "")
+					{
+						rowBlocked = true;
+						rowReason = "SKU not found in Zoho Inventory.";
+					}
+					if(zohoItemId != "")
+					{
+						itemResp = invokeurl
+						[
+							url :"https://www.zohoapis.com/inventory/v1/items/" + zohoItemId + "?organization_id=" + orgId
+							type :GET
+							connection:"zoho_inventory_connection"
+						];
+						itemData = itemResp.get("item");
+						binEnabled = itemData.get("is_storage_location_enabled");
+						if(binEnabled != true)
+						{
+							rowBlocked = true;
+							rowReason = "Bin Location tracking is not enabled for this item. Enable it first before adjusting.";
+						}
+						if(binEnabled == true)
+						{
+							warehouses = itemData.get("warehouses");
+							committed = 0;
+							availableForSale = 0;
+							itemFoundAtWarehouse = false;
+							for each  wh in warehouses
+							{
+								if(wh.get("warehouse_id") == warehouseId)
+								{
+									committed = wh.get("warehouse_actual_committed_stock");
+									availableForSale = wh.get("warehouse_actual_available_for_sale_stock");
+									itemFoundAtWarehouse = true;
+								}
+							}
+							if(!itemFoundAtWarehouse)
+							{
+								rowBlocked = true;
+								rowReason = "Item is not enabled at the selected warehouse.";
+							}
+							totalIncomingPO = 0;
+							poResp = invokeurl
+							[
+								url :"https://www.zohoapis.com/inventory/v1/purchaseorders?status=open&organization_id=" + orgId + "&item_id=" + zohoItemId + "&per_page=200"
+								type :GET
+								connection:"zoho_inventory_connection"
+							];
+							openPOs = poResp.get("purchaseorders");
+							for each  po in openPOs
+							{
+								poQuantity = po.get("total_ordered_quantity");
+								poReceived = po.get("quantity_marked_as_received");
+								remainingPO = poQuantity - poReceived;
+								totalIncomingPO = totalIncomingPO + remainingPO;
+								if(reasonType != "Repaint Goods")
+								{
+									if(poReceived >= qtyVal)
+									{
+										rowReason = rowReason + "\n" + " Open Purchase Order " + po.get("purchaseorder_number") + " (date: " + po.get("date") + ") received.";
+									}
+									else if(poReceived == 0 && poQuantity >= qtyVal)
+									{
+										rowReason = rowReason + "\n" + " Open Purchase Order " + po.get("purchaseorder_number") + " (date: " + po.get("date") + ") not yet received, but enough quantity.";
+									}
+									else
+									{
+										rowBlocked = true;
+										rowReason = rowReason + "\n" + " Open Purchase Order " + po.get("purchaseorder_number") + " (date: " + po.get("date") + ") still incoming and not quantity for adjustment.";
+									}
+								}
+							}
+							if(availableForSale < 0)
+							{
+								if(qtyVal < 0)
+								{
+									if(committed == 0)
+									{
+										rowReason = rowReason + "\nNo committed stock (no open transaction) for this item -- decrease allowed despite negative stock.";
+									}
+									else if(totalIncomingPO >= committed)
+									{
+										rowReason = rowReason + "\nStock is negative but incoming PO (" + totalIncomingPO + ") covers committed SO (" + committed + ") -- decrease allowed despite negative stock.";
+									}
+									else
+									{
+										rowBlocked = true;
+										rowReason = rowReason + "\nAdjustment (" + qtyVal + ") cannot decrease already negative quantity. Available Stock: " + availableForSale;
+									}
+								}
+							}
+							else if(availableForSale >= 0)
+							{
+								newValue = availableForSale + qtyVal;
+								if(newValue < 0)
+								{
+									if(committed == 0)
+									{
+										rowReason = rowReason + "\nNo committed stock (no open transaction) for this item -- decrease allowed despite resulting in negative/zero stock.";
+									}
+									else if(totalIncomingPO >= committed)
+									{
+										rowReason = rowReason + "\nNew stock would be negative but incoming PO (" + totalIncomingPO + ") covers committed SO (" + committed + ") -- decrease allowed.";
+									}
+									else
+									{
+										rowBlocked = true;
+										rowReason = rowReason + "\nAdjustment (" + qtyVal + ") cannot decrease to negative quantity. Available Stock: " + availableForSale;
+									}
+								}
+							}
+							if(itemFoundAtWarehouse)
+							{
+								binResp = invokeurl
+								[
+									url :"https://www.zohoapis.com/inventory/v1/storagelocations?organization_id=" + orgId + "&warehouse_id=" + warehouseId + "&item_id=" + zohoItemId + "&exclude_zero_stock_bins=true"
+									type :GET
+									connection:"zoho_inventory_connection"
+								];
+								binLocations = binResp.get("storage_locations");
+								binText = "";
+								for each  binLoc in binLocations
+								{
+									binName = binLoc.get("name");
+									binQty = binLoc.get("balance_quantity");
+									if(binText == "")
+									{
+										binText = binName + " (" + binQty + ")";
+									}
+									else
+									{
+										binText = binText + ", " + binName + " (" + binQty + ")";
+									}
+								}
+								if(binText == "")
+								{
+									binText = "No bin stock found at this warehouse.";
+								}
+								row.Bin_Location=binText;
+							}
+							if(reasonType != "Repaint Goods")
+							{
+								if(committed > 0)
+								{
+									if(totalIncomingPO >= committed)
+									{
+										rowReason = rowReason + "\nTotal incoming PO (" + totalIncomingPO + ") covers committed SO stock (" + committed + ") -- adjustment allowed despite committed stock.";
+									}
+									else if(qtyVal > 0)
+									{
+										// NEW: positive adjustment -- laging allowed, kahit hindi pa negative
+										// ang availableForSale. Tinanggal na ang dating "availableForSale < 0"
+										// requirement dahil hindi nagdadagdag ng risk sa committed SO ang
+										// pagdadagdag ng stock.
+										rowReason = rowReason + "\nAdjustment (" + qtyVal + ") is a positive correction -- allowed despite committed shortfall.";
+									}
+									else
+									{
+										rowBlocked = true;
+										rowReason = rowReason + "\nCommitted SO stock (" + committed + ") not fully covered by incoming PO (" + totalIncomingPO + ") -- shortfall: " + (committed - totalIncomingPO);
+									}
+								}
+								toResp = invokeurl
+								[
+									url :"https://www.zohoapis.com/inventory/v1/transferorders?status=in_transit&organization_id=" + orgId + "&item_id=" + zohoItemId + "&per_page=200"
+									type :GET
+									connection:"zoho_inventory_connection"
+								];
+								allTOs = toResp.get("transfer_orders");
+								for each  to in allTOs
+								{
+									// NEW: block lang kapag NEGATIVE ang adjustment; positive, walang risk.
+									if(qtyVal < 0)
+									{
+										rowBlocked = true;
+										rowReason = rowReason + "\n" + " Transfer Order " + to.get("transfer_order_number") + " (date: " + to.get("date") + ", status: " + to.get("status") + ") not yet completed.";
+									}
+									else
+									{
+										rowReason = rowReason + "\n" + " Transfer Order " + to.get("transfer_order_number") + " (date: " + to.get("date") + ", status: " + to.get("status") + ") -- positive adjustment, no risk.";
+									}
+								}
+								soResp = invokeurl
+								[
+									url :"https://www.zohoapis.com/inventory/v1/salesorders?organization_id=" + orgId + "&item_id=" + zohoItemId + "&per_page=200"
+									type :GET
+									connection:"zoho_inventory_connection"
+								];
+								allSOs = soResp.get("salesorders");
+								for each  so in allSOs
+								{
+									soStatus = so.get("status");
+									if(soStatus != "closed" && soStatus != "void" && soStatus != "fulfilled" && soStatus != "confirmed")
+									{
+										soId = so.get("salesorder_id");
+										soDetail = invokeurl
+										[
+											url :"https://www.zohoapis.com/inventory/v1/salesorders/" + soId + "?organization_id=" + orgId
+											type :GET
+											connection:"zoho_inventory_connection"
+										];
+										soLineItems = soDetail.get("salesorder").get("line_items");
+										for each  soLineItem in soLineItems
+										{
+											if(soLineItem.get("item_id") == zohoItemId)
+											{
+												if(qtyVal < 0)
+												{
+													rowBlocked = true;
+													rowReason = rowReason + "\n" + " Related Sales Order: " + so.get("salesorder_number") + " (date: " + so.get("date") + ", status: " + soStatus + ", qty: " + soLineItem.get("quantity") + ") -- check whether the return for this order was processed.";
+												}
+												else
+												{
+													rowReason = rowReason + "\n" + " Related Sales Order: " + so.get("salesorder_number") + " (date: " + so.get("date") + ", status: " + soStatus + ", qty: " + soLineItem.get("quantity") + ") -- positive adjustment, no risk to this SO.";
+												}
+											}
+										}
+										customerId = so.get("customer_id");
+										pacResp = invokeurl
+										[
+											url :"https://www.zohoapis.com/inventory/v1/packages?organization_id=" + orgId + "&customer_id=" + customerId + "&per_page=200"
+											type :GET
+											connection:"zoho_inventory_connection"
+										];
+										packages = pacResp.get("packages");
+										for each  pkg in packages
+										{
+											pkgStatus = pkg.get("status");
+											if(pkgStatus != "shipped" && pkgStatus != "delivered")
+											{
+												pkgId = pkg.get("package_id");
+												packDetail = invokeurl
+												[
+													url :"https://www.zohoapis.com/inventory/v1/packages/" + pkgId + "?organization_id=" + orgId
+													type :GET
+													connection:"zoho_inventory_connection"
+												];
+												packLineItems = packDetail.get("package").get("line_items");
+												for each  packLineItem in packLineItems
+												{
+													if(packLineItem.get("item_id") == zohoItemId)
+													{
+														// NEW: block lang kapag NEGATIVE ang adjustment; positive, walang risk.
+														if(qtyVal < 0)
+														{
+															rowBlocked = true;
+															rowReason = rowReason + "\n" + " Related Package: " + pkg.get("package_number") + " (date: " + pkg.get("date") + ", status: " + pkgStatus + ", qty: " + packLineItem.get("quantity") + ")";
+														}
+														else
+														{
+															rowReason = rowReason + "\n" + " Related Package: " + pkg.get("package_number") + " (date: " + pkg.get("date") + ", status: " + pkgStatus + ", qty: " + packLineItem.get("quantity") + ") -- positive adjustment, no risk.";
+														}
+													}
+												}
+											}
+										}
+									}
+								}
+							}
+							row.System_Qty=availableForSale;
+							row.Committed_Stock=committed;
+						}
+					}
+					row.Validation_Status=if(rowBlocked,"Blocked","Pass");
+					row.Validation_Notes=rowReason;
+					logPayload = Map();
+					recordDetail = Map();
+					recordDetail.put("SKU",skuVal);
+					recordDetail.put("Reason_Category",reasonType);
+					recordDetail.put("Adjustment_Reference",input.Ref);
+					recordDetail.put("Requested_By",input.Requested_by);
+					recordDetail.put("Event_Type",if(rowBlocked,"Blocked","Passed"));
+					recordDetail.put("Reason_Detail",rowReason);
+					logPayload.put("data",recordDetail);
+					logResp = invokeurl
+					[
+						url :"https://creator.zoho.com/api/v2/homecartel/inventory-adjuster/form/Validation_Logs"
+						type :POST
+						body:logPayload.toString()
+						connection:"zoho_creator_connection"
+					];
+					if(rowBlocked)
+					{
+						anyBlocked = true;
+						blockingMessages.add(skuVal + ": " + rowReason);
+					}
+				}
+				input.Has_Blocking_Issues = anyBlocked;
+				input.Validated_At = zoho.currentdate;
+				if(anyBlocked)
+				{
+					cancel submit;
+				}
+			)
+		}
+	}
+
+}
+
+-------------------------------------------------
+
+Push_To_Inventory as "Push_To_Inventory"
+{
+	type =  form
+	form = Inventory_Adjustment
+
+	record event = on add
+		status = inactive
+
+	on success
+	{
+		actions 
+		{
+			custom deluge script
+			(
+					// Safety check
+				if(input.Approver_Signature == null)
+				{
+					info "No approver signature. Aborting.";
+					return;
+				}
+				// ===== INVENTORY ADJUSTER - PUSH TO ZOHO INVENTORY =====
+				// This script creates inventory adjustments in Zoho Inventory
+				// with all required fields and custom fields
+				itemRows = input.Item_Details;
+				lineItemsPayload = List();
+				orgId = "751117756";
+				info "===== PROCESSING ADJUSTMENT PUSH =====";
+				info "Number of items: " + itemRows.length();
+				// Step 1: Map warehouse name to location_id
+				warehouseName = input.Warehouse;
+				locationId = "";
+				if(warehouseName == "HC WH3 BAESA")
+				{
+					locationId = "2680178000042173149";
+				}
+				else if(warehouseName == "HC WH1 BANAWE")
+				{
+					locationId = "2680178000002995044";
+				}
+				else if(warehouseName == "WH2 SPEAKER")
+				{
+					locationId = "2680178000002995044";
+				}
+				// Step 2: Process each item and search for item_id
+				is_allowed = false;
+				for each  row in itemRows
+				{
+					skuVal = row.SKU;
+					qtyText = row.Quantity_Adjusted.trim();
+					// Remove + sign if present
+					if(qtyText.startsWith("+"))
+					{
+						qtyText = qtyText.subString(1);
+					}
+					qtyVal = qtyText.toDecimal();
+					info "Processing: " + skuVal + " | Qty: " + qtyVal;
+					// Search for item by SKU
+					searchResp = invokeurl
+					[
+						url :"https://www.zohoapis.com/inventory/v1/items?search_text=" + skuVal + "&organization_id=" + orgId
+						type :GET
+						connection:"zoho_inventory_connection"
+					];
+					items = searchResp.get("items");
+					zohoItemId = "";
+					if(items != null)
+					{
+						for each  item in items
+						{
+							if(item.get("sku") == skuVal)
+							{
+								zohoItemId = item.get("item_id").toString();
+								info "Found item_id: " + zohoItemId;
+								break;
+							}
+						}
+					}
+					if(zohoItemId == "")
+					{
+						// note: if two items are to be adjusted, and one isn't found on zoho - break and do not adjust the remaining.
+						info "WARNING: SKU " + skuVal + " not found in Zoho";
+						return;
+					}
+					respItem = invokeurl
+					[
+						url :"https://www.zohoapis.com/inventory/v1/items/" + zohoItemId + "?organization_id=" + orgId
+						type :GET
+						connection:"zoho_inventory_connection"
+					];
+					full_item = respItem.get('item');
+					location = Map();
+					warehouses = full_item.get('warehouses');
+					for each  warehouse in warehouses
+					{
+						if(warehouse.get("warehouse_id") == locationId)
+						{
+							location = warehouse;
+							break;
+						}
+					}
+					// Build line item
+					physical_soh = location.get('warehouse_actual_available_stock');
+					// e.g. 16
+					committed_stock = location.get('warehouse_actual_committed_stock');
+					// e.g. 2
+					adjustment_qty = qtyVal;
+					// e.g. 10 or 15 (qty to subtract)
+					info location;
+					// NEW: kunin ang lahat ng open Purchase Order para sa item na ito, tapos i-sum ang
+					// natitirang (hindi pa natatanggap) na quantity ng bawat isa. Ito ang gagamitin
+					// bilang karagdagang "coverage" laban sa committed stock shortage sa ibaba --
+					// dahil kung darating naman ang PO stock, hindi na dapat basta ma-block ang
+					// adjustment kahit mukhang kulang ang bagong stock on hand vs committed.
+					totalIncomingPO = 0;
+					poResp = invokeurl
+					[
+						url :"https://www.zohoapis.com/inventory/v1/purchaseorders?status=open&organization_id=" + orgId + "&item_id=" + zohoItemId + "&per_page=200"
+						type :GET
+						connection:"zoho_inventory_connection"
+					];
+					openPOs = poResp.get("purchaseorders");
+					for each  po in openPOs
+					{
+						poQuantity = po.get("total_ordered_quantity");
+						poReceived = po.get("quantity_marked_as_received");
+						// natitirang quantity na darating pa (ordered minus already-received)
+						remainingPO = poQuantity - poReceived;
+						totalIncomingPO = totalIncomingPO + remainingPO;
+					}
+					info "Total incoming PO for " + skuVal + ": " + totalIncomingPO;
+					new_soh = physical_soh + adjustment_qty;
+					if(new_soh >= committed_stock)
+					{
+						is_allowed = true;
+						message = "Adjustment allowed. New Stock on Hand: " + new_soh + ", Committed Stock: " + committed_stock + " is still accommodated.";
+						info message;
+					}
+					else if(committed_stock == 0)
+					{
+						// NEW: walang committed stock (walang open SO na kailangang protektahan) --
+						// kahit magnegative ang new_soh, dapat payagan pa rin dahil walang risk na
+						// ma-overpromise. Consistent ito sa fix na ginawa sa onSubmitAdjustmentForm.
+						is_allowed = true;
+						message = "Adjustment allowed. New Stock on Hand: " + new_soh + " but no committed stock (no open transaction) -- decrease allowed.";
+						info message;
+					}
+					else
+					{
+						shortage = committed_stock - new_soh;
+						// NEW: kahit kulang ang new_soh laban sa committed, kung ang shortage na iyon
+						// ay covered naman ng total incoming PO (natitirang open PO quantity), payagan
+						// pa rin ang adjustment -- dahil darating din naman ang PO stock para takpan
+						// ang committed. Ito ay DAGDAG lang na condition, hindi pinapalitan ang
+						// existing new_soh >= committed_stock check sa itaas.
+						if(totalIncomingPO >= shortage)
+						{
+							is_allowed = true;
+							message = "Adjustment allowed. New Stock on Hand: " + new_soh + " is short by " + shortage + " pcs vs Committed Stock: " + committed_stock + ", but covered by incoming PO (" + totalIncomingPO + ").";
+							info message;
+						}
+						else
+						{
+							is_allowed = false;
+							message = "Adjustment NOT allowed. New Stock on Hand: " + new_soh + " is short by " + shortage + " pcs to cover Committed Stock: " + committed_stock + ". Incoming PO (" + totalIncomingPO + ") insufficient.";
+							info message;
+							return;
+						}
+					}
+					lineItem = Map();
+					lineItem.put("item_id",zohoItemId);
+					lineItem.put("quantity_adjusted",qtyVal);
+					lineItem.put("adjustment_account_id",2680178000075155002);
+					storageList = List();
+					storageDetail = Map();
+					storageDetail.put("storage_id",2680178000042173183);
+					if(qtyVal > 0)
+					{
+						storageDetail.put("in_quantity",qtyVal);
+					}
+					else
+					{
+						storageDetail.put("out_quantity",abs(qtyVal));
+					}
+					storageList.add(storageDetail);
+					lineItem.put("storages",storageList);
+					lineItemsPayload.add(lineItem);
+				}
+				if(!is_allowed)
+				{
+					info "ERROR";
+					return;
+				}
+				info "Line items: " + lineItemsPayload.toString();
+				// Step 3: Build adjustment payload with standard fields
+				adjustmentPayload = Map();
+				adjustmentPayload.put("date",input.Date_field.toString("yyyy-MM-dd"));
+				adjustmentPayload.put("reference_number",input.Ref);
+				adjustmentPayload.put("reason",input.Reason);
+				adjustmentPayload.put("description",input.Description);
+				adjustmentPayload.put("adjustment_account_id","2680178000075155002");
+				adjustmentPayload.put("adjustment_type","quantity");
+				adjustmentPayload.put("location_id",locationId);
+				customFields = List();
+				customFieldsDetail = Map();
+				customFieldsDetail.put("api_name","cf_sub_reason");
+				customFieldsDetail.put("label","Sub-reason");
+				customFieldsDetail.put("value",input.Sub_reason);
+				customFields.add(customFieldsDetail);
+				adjustmentPayload.put("custom_fields",customFields);
+				// Step 4: Add custom fields for account, branch, sub_reason
+				customFields = List();
+				if(input.Account != null && input.Account != "")
+				{
+					customField1 = Map();
+					customField1.put("api_name","cf_account");
+					customField1.put("value",input.Account);
+					customFields.add(customField1);
+				}
+				if(input.Branch != null && input.Branch != "")
+				{
+					customField2 = Map();
+					customField2.put("api_name","cf_branch");
+					customField2.put("value",input.Branch);
+					customFields.add(customField2);
+				}
+				if(input.Sub_reason != null && input.Sub_reason != "")
+				{
+					customField3 = Map();
+					customField3.put("api_name","cf_sub_reason");
+					customField3.put("label","Sub-reason");
+					customField3.put("value",input.Sub_reason);
+					customFields.add(customField3);
+				}
+				if(customFields.length() > 0)
+				{
+					adjustmentPayload.put("custom_fields",customFields);
+				}
+				adjustmentPayload.put("line_items",lineItemsPayload);
+				info "===== PAYLOAD =====";
+				info adjustmentPayload.toString();
+				// Step 5: Push to Zoho Inventory
+				pushResp = invokeurl
+				[
+					url :"https://www.zohoapis.com/inventory/v1/inventoryadjustments?organization_id=" + orgId
+					type :POST
+					body:adjustmentPayload.toString()
+					connection:"zoho_inventory_connection"
+				];
+				info "===== RESPONSE =====";
+				info pushResp.toString();
+				// Step 6: Update form record with result
+				thisRecord = Inventory_Adjustment[ID == input.ID];
+				pushSuccess = false;
+				adjustmentId = "";
+				if(pushResp.get("code") == 0)
+				{
+					adjustmentData = pushResp.get("inventory_adjustment");
+					if(adjustmentData != null)
+					{
+						adjustmentId = adjustmentData.get("inventory_adjustment_id").toString();
+						status = adjustmentData.get("status").toString();
+						pushSuccess = true;
+						info "✓ SUCCESS! Adjustment created as DRAFT";
+						info "Adjustment ID: " + adjustmentId;
+						info "Status: " + status;
+					}
+				}
+				else
+				{
+					errorMsg = pushResp.get("message").toString();
+					info "✗ Create failed: " + errorMsg;
+				}
+				for each  rec in thisRecord
+				{
+					if(pushSuccess)
+					{
+						rec.Inventory_Adjustment_ID=adjustmentId;
+						rec.Push_Status="Success";
+					}
+					else
+					{
+						rec.Push_Status="Failed";
+						rec.Inventory_Adjustment_ID=if(adjustmentId != "",adjustmentId,pushResp.get("message").toString());
+					}
+				}
+				// Step 7: Log to Validation_Logs
+				recordDetail = Map();
+				recordDetail.put("Adjustment_Reference",input.Ref);
+				recordDetail.put("Requested_By",input.Requested_by);
+				recordDetail.put("Event_Type",if(pushSuccess,"Pushed_Success","Pushed_Failed"));
+				recordDetail.put("Reason_Detail",if(pushSuccess,"Created: " + adjustmentId,pushResp.get("message").toString()));
+				logPayload = Map();
+				logPayload.put("data",recordDetail);
+				logResp = invokeurl
+				[
+					url :"https://creator.zoho.com/api/v2/homecartel/inventory-adjuster/form/Validation_Logs"
+					type :POST
+					body:logPayload.toString()
+					connection:"zoho_creator_connection"
+				];
+				info "Validation log pushed";
+			)
+		}
+	}
+
+}
+
+-------------------------------------------------
+
+Check_Approver_Signature as "Check Approver Signature"
+{
+	type =  form
+	form = Inventory_Adjustment
+
+	record event = on add or edit
+
+	on success
+	{
+		actions 
+		{
+			custom deluge script
+			(
+					// Suriin kung walang pirma gamit ang isEmpty o haba ng string
+				if(input.Approver_Signature.isEmpty() || input.Approver_Signature == "")
+				{
+					input.Signature = false;
+				}
+				else
+				{
+					input.Signature = true;
+				}
+			)
+		}
+	}
+
+}
+
+----------------------------------------------------
+
+// Safety check
+if(input.Approver_Signature == null)
+{
+	info "No approver signature. Aborting.";
+	return;
+}
+// ===== INVENTORY ADJUSTER - PUSH TO ZOHO INVENTORY =====
+// This script creates inventory adjustments in Zoho Inventory
+// with all required fields and custom fields
+itemRows = input.Item_Details;
+lineItemsPayload = List();
+orgId = "751117756";
+info "===== PROCESSING ADJUSTMENT PUSH =====";
+info "Number of items: " + itemRows.length();
+// Step 1: Map warehouse name to location_id
+warehouseName = input.Warehouse;
+locationId = "";
+if(warehouseName == "HC WH3 BAESA")
+{
+	locationId = "2680178000042173149";
+}
+else if(warehouseName == "HC WH1 BANAWE")
+{
+	locationId = "2680178000002995044";
+}
+else if(warehouseName == "WH2 SPEAKER")
+{
+	locationId = "2680178000002995044";
+}
+// Step 2: Process each item and search for item_id
+is_allowed = false;
+for each  row in itemRows
+{
+	skuVal = row.SKU;
+	qtyText = row.Quantity_Adjusted.trim();
+	// Remove + sign if present
+	if(qtyText.startsWith("+"))
+	{
+		qtyText = qtyText.subString(1);
+	}
+	qtyVal = qtyText.toDecimal();
+	info "Processing: " + skuVal + " | Qty: " + qtyVal;
+	// Search for item by SKU
+	searchResp = invokeurl
+	[
+		url :"https://www.zohoapis.com/inventory/v1/items?search_text=" + skuVal + "&organization_id=" + orgId
+		type :GET
+		connection:"zoho_inventory_connection"
+	];
+	items = searchResp.get("items");
+	zohoItemId = "";
+	if(items != null)
+	{
+		for each  item in items
+		{
+			if(item.get("sku") == skuVal)
+			{
+				zohoItemId = item.get("item_id").toString();
+				info "Found item_id: " + zohoItemId;
+				break;
+			}
+		}
+	}
+	if(zohoItemId == "")
+	{
+		// note: if two items are to be adjusted, and one isn't found on zoho - break and do not adjust the remaining.
+		info "WARNING: SKU " + skuVal + " not found in Zoho";
+		return;
+	}
+	respItem = invokeurl
+	[
+		url :"https://www.zohoapis.com/inventory/v1/items/" + zohoItemId + "?organization_id=" + orgId
+		type :GET
+		connection:"zoho_inventory_connection"
+	];
+	full_item = respItem.get('item');
+	location = Map();
+	warehouses = full_item.get('warehouses');
+	for each  warehouse in warehouses
+	{
+		if(warehouse.get("warehouse_id") == locationId)
+		{
+			location = warehouse;
+			break;
+		}
+	}
+	// Build line item
+	physical_soh = location.get('warehouse_actual_available_stock');
+	// e.g. 16
+	committed_stock = location.get('warehouse_actual_committed_stock');
+	// e.g. 2
+	adjustment_qty = qtyVal;
+	// e.g. 10 or 15 (qty to subtract), or positive kung dinadagdagan
+	info location;
+	new_soh = physical_soh + adjustment_qty;
+	// NEW: kung POSITIVE ang iaadjust (nagdadagdag ng stock), laging allowed.
+	// Walang risk sa committed stock kasi hindi nababawasan ang physical stock --
+	// kaya diretso na itong i-allow, hindi na kailangan dumaan pa sa PO lookup
+	// at sa committed-stock checks sa ibaba.
+	if(adjustment_qty > 0)
+	{
+		is_allowed = true;
+		message = "Adjustment allowed. Positive adjustment (+" + adjustment_qty + "). New Stock on Hand: " + new_soh + ", Committed Stock: " + committed_stock + ".";
+		info message;
+	}
+	else
+	{
+		// kunin ang lahat ng open Purchase Order para sa item na ito, tapos i-sum ang
+		// natitirang (hindi pa natatanggap) na quantity ng bawat isa. Ito ang gagamitin
+		// bilang karagdagang "coverage" laban sa committed stock shortage sa ibaba --
+		// dahil kung darating naman ang PO stock, hindi na dapat basta ma-block ang
+		// adjustment kahit mukhang kulang ang bagong stock on hand vs committed.
+		totalIncomingPO = 0;
+		poResp = invokeurl
+		[
+			url :"https://www.zohoapis.com/inventory/v1/purchaseorders?status=open&organization_id=" + orgId + "&item_id=" + zohoItemId + "&per_page=200"
+			type :GET
+			connection:"zoho_inventory_connection"
+		];
+		openPOs = poResp.get("purchaseorders");
+		for each  po in openPOs
+		{
+			poQuantity = po.get("total_ordered_quantity");
+			poReceived = po.get("quantity_marked_as_received");
+			// natitirang quantity na darating pa (ordered minus already-received)
+			remainingPO = poQuantity - poReceived;
+			totalIncomingPO = totalIncomingPO + remainingPO;
+		}
+		info "Total incoming PO for " + skuVal + ": " + totalIncomingPO;
+		if(new_soh >= committed_stock)
+		{
+			is_allowed = true;
+			message = "Adjustment allowed. New Stock on Hand: " + new_soh + ", Committed Stock: " + committed_stock + " is still accommodated.";
+			info message;
+		}
+		else if(committed_stock == 0)
+		{
+			// walang committed stock (walang open SO na kailangang protektahan) --
+			// kahit magnegative ang new_soh, dapat payagan pa rin dahil walang risk na
+			// ma-overpromise. Consistent ito sa fix na ginawa sa onSubmitAdjustmentForm.
+			is_allowed = true;
+			message = "Adjustment allowed. New Stock on Hand: " + new_soh + " but no committed stock (no open transaction) -- decrease allowed.";
+			info message;
+		}
+		else
+		{
+			shortage = committed_stock - new_soh;
+			// kahit kulang ang new_soh laban sa committed, kung ang shortage na iyon
+			// ay covered naman ng total incoming PO (natitirang open PO quantity), payagan
+			// pa rin ang adjustment -- dahil darating din naman ang PO stock para takpan
+			// ang committed.
+			if(totalIncomingPO >= shortage)
+			{
+				is_allowed = true;
+				message = "Adjustment allowed. New Stock on Hand: " + new_soh + " is short by " + shortage + " pcs vs Committed Stock: " + committed_stock + ", but covered by incoming PO (" + totalIncomingPO + ").";
+				info message;
+			}
+			else
+			{
+				is_allowed = false;
+				message = "Adjustment NOT allowed. New Stock on Hand: " + new_soh + " is short by " + shortage + " pcs to cover Committed Stock: " + committed_stock + ". Incoming PO (" + totalIncomingPO + ") insufficient.";
+				info message;
+				return;
+			}
+		}
+	}
+	lineItem = Map();
+	lineItem.put("item_id",zohoItemId);
+	lineItem.put("quantity_adjusted",qtyVal);
+	lineItem.put("adjustment_account_id",2680178000075155002);
+	storageList = List();
+	storageDetail = Map();
+	storageDetail.put("storage_id",2680178000042173183);
+	if(qtyVal > 0)
+	{
+		storageDetail.put("in_quantity",qtyVal);
+	}
+	else
+	{
+		storageDetail.put("out_quantity",abs(qtyVal));
+	}
+	storageList.add(storageDetail);
+	lineItem.put("storages",storageList);
+	lineItemsPayload.add(lineItem);
+}
+if(!is_allowed)
+{
+	info "ERROR";
+	return;
+}
+info "Line items: " + lineItemsPayload.toString();
+// Step 3: Build adjustment payload with standard fields
+adjustmentPayload = Map();
+adjustmentPayload.put("date",input.Date_field.toString("yyyy-MM-dd"));
+adjustmentPayload.put("reference_number",input.Ref);
+adjustmentPayload.put("reason",input.Reason);
+adjustmentPayload.put("description",input.Description);
+adjustmentPayload.put("adjustment_account_id","2680178000075155002");
+adjustmentPayload.put("adjustment_type","quantity");
+adjustmentPayload.put("location_id",locationId);
+customFields = List();
+customFieldsDetail = Map();
+customFieldsDetail.put("api_name","cf_sub_reason");
+customFieldsDetail.put("label","Sub-reason");
+customFieldsDetail.put("value",input.Sub_reason);
+customFields.add(customFieldsDetail);
+adjustmentPayload.put("custom_fields",customFields);
+// Step 4: Add custom fields for account, branch, sub_reason
+customFields = List();
+if(input.Account != null && input.Account != "")
+{
+	customField1 = Map();
+	customField1.put("api_name","cf_account");
+	customField1.put("value",input.Account);
+	customFields.add(customField1);
+}
+if(input.Branch != null && input.Branch != "")
+{
+	customField2 = Map();
+	customField2.put("api_name","cf_branch");
+	customField2.put("value",input.Branch);
+	customFields.add(customField2);
+}
+if(input.Sub_reason != null && input.Sub_reason != "")
+{
+	customField3 = Map();
+	customField3.put("api_name","cf_sub_reason");
+	customField3.put("label","Sub-reason");
+	customField3.put("value",input.Sub_reason);
+	customFields.add(customField3);
+}
+// ===== FOR SO # =====
+// Kung ang napiling Sub-reason ay "For SO#", ipasa ang laman ng "For SO #" field
+// ng Creator form papunta sa cf_for_so custom field ng Zoho Inventory.
+// Lookup field ang cf_for_so (naka-link sa Sales Order module), kaya hindi ang
+// SO number ang ipapasa kundi ang salesorder_id -- hahanapin muna natin ito.
+subReasonNorm = "";
+if(input.Sub_reason != null)
+{
+	subReasonNorm = input.Sub_reason.toString().trim().toLowerCase().replaceAll(" ","");
+}
+if(subReasonNorm == "forso#" || subReasonNorm == "forso")
+{
+	if(input.For_SO != null && input.For_SO.toString().trim() != "")
+	{
+		soNumber = input.For_SO.toString().trim();
+		soId = "";
+		soResp = invokeurl
+		[
+			url :"https://www.zohoapis.com/inventory/v1/salesorders?organization_id=" + orgId + "&salesorder_number=" + zoho.encryption.urlEncode(soNumber)
+			type :GET
+			connection:"zoho_inventory_connection"
+		];
+		soList = soResp.get("salesorders");
+		if(soList != null)
+		{
+			for each  so in soList
+			{
+				if(so.get("salesorder_number").toString().trim() == soNumber)
+				{
+					soId = so.get("salesorder_id").toString();
+					break;
+				}
+			}
+			// fallback: kung may nakuhang resulta pero walang exact match sa number,
+			// kunin na lang ang unang hit para hindi mawala ang linkage
+			if(soId == "" && soList.size() > 0)
+			{
+				soId = soList.get(0).get("salesorder_id").toString();
+			}
+		}
+		if(soId != "")
+		{
+			info "For SO # -> " + soNumber + " (salesorder_id: " + soId + ")";
+			customField4 = Map();
+			customField4.put("api_name","cf_for_so");
+			customField4.put("label","For SO #");
+			customField4.put("value",soId);
+			customFields.add(customField4);
+		}
+		else
+		{
+			// hindi natagpuan ang SO -- huwag i-block ang push, ilagay na lang sa log.
+			info "WARNING: Sales Order " + soNumber + " not found in Zoho. cf_for_so skipped.";
+		}
+	}
+	else
+	{
+		info "WARNING: Sub-reason is 'For SO#' but the For SO # field is blank.";
+	}
+}
+if(customFields.length() > 0)
+{
+	adjustmentPayload.put("custom_fields",customFields);
+}
+adjustmentPayload.put("line_items",lineItemsPayload);
+info "===== PAYLOAD =====";
+info adjustmentPayload.toString();
+// Step 5: Push to Zoho Inventory
+pushResp = invokeurl
+[
+	url :"https://www.zohoapis.com/inventory/v1/inventoryadjustments?organization_id=" + orgId
+	type :POST
+	body:adjustmentPayload.toString()
+	connection:"zoho_inventory_connection"
+];
+info "===== RESPONSE =====";
+info pushResp.toString();
+// Step 6: Update form record with result
+thisRecord = Inventory_Adjustment[ID == input.ID];
+pushSuccess = false;
+adjustmentId = "";
+if(pushResp.get("code") == 0)
+{
+	adjustmentData = pushResp.get("inventory_adjustment");
+	if(adjustmentData != null)
+	{
+		adjustmentId = adjustmentData.get("inventory_adjustment_id").toString();
+		status = adjustmentData.get("status").toString();
+		pushSuccess = true;
+		info "✓ SUCCESS! Adjustment created as DRAFT";
+		info "Adjustment ID: " + adjustmentId;
+		info "Status: " + status;
+	}
+}
+else
+{
+	errorMsg = pushResp.get("message").toString();
+	info "✗ Create failed: " + errorMsg;
+}
+for each  rec in thisRecord
+{
+	if(pushSuccess)
+	{
+		rec.Inventory_Adjustment_ID=adjustmentId;
+		rec.Push_Status="Success";
+	}
+	else
+	{
+		rec.Push_Status="Failed";
+		rec.Inventory_Adjustment_ID=if(adjustmentId != "",adjustmentId,pushResp.get("message").toString());
+	}
+}
+// Step 7: Log to Validation_Logs
+recordDetail = Map();
+recordDetail.put("Adjustment_Reference",input.Ref);
+recordDetail.put("Requested_By",input.Requested_by);
+recordDetail.put("Event_Type",if(pushSuccess,"Pushed_Success","Pushed_Failed"));
+recordDetail.put("Reason_Detail",if(pushSuccess,"Created: " + adjustmentId,pushResp.get("message").toString()));
+logPayload = Map();
+logPayload.put("data",recordDetail);
+logResp = invokeurl
+[
+	url :"https://creator.zoho.com/api/v2/homecartel/inventory-adjuster/form/Validation_Logs"
+	type :POST
+	body:logPayload.toString()
+	connection:"zoho_creator_connection"
+];
+info "Validation log pushed";

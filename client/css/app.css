@@ -365,3 +365,7 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
   .lines-wrap { overflow-x: auto; }
   .grid.cols-3 { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); }
 }
+
+/* The stock figures the checks recorded for one adjustment line. */
+.line-check td { border-top: 0; padding-top: 0; font-size: 13.5px; }
+.line-check .pill { margin-right: 6px; }

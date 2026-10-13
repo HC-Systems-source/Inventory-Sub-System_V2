@@ -119,7 +119,7 @@ function makeService(def) {
     if (!EDITABLE.includes(request.status)) throw conflict(`A ${request.status} request cannot be submitted.`);
     request = await ctx.db.update(T, request.ROWID, { submitted_at: time.now() });
 
-    const check = await runGuardrails(ctx, { requestType: def.type, request, lines, rules: def.rules, phase: 'SUBMIT' });
+    const check = await runGuardrails(ctx, { requestType: def.type, request, lines, rules: def.rules, phase: 'SUBMIT', extra: { table: T, linesTable: L } });
     const lastCheck = JSON.stringify(check.summary).slice(0, 30000);
 
     if (check.blocked) {
@@ -224,7 +224,7 @@ function makeService(def) {
     const { request, lines } = await load(ctx, requestId);
     if (request.status !== 'APPROVED' && request.status !== 'PUSH_FAILED') return;
 
-    const pre = await runGuardrails(ctx, { requestType: def.type, request, lines, rules: def.rules, phase: 'PRE_PUSH' });
+    const pre = await runGuardrails(ctx, { requestType: def.type, request, lines, rules: def.rules, phase: 'PRE_PUSH', extra: { table: T, linesTable: L } });
     if (pre.blocked) {
       await ctx.db.update(T, request.ROWID, { status: 'BLOCKED', last_check: JSON.stringify(pre.summary).slice(0, 30000) });
       await notify(ctx, {

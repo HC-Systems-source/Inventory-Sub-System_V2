@@ -25,6 +25,9 @@ function fields() {
       listPath: '/settings/warehouses', listKey: 'warehouses',
       id: 'warehouse_id', name: 'warehouse_name',
       itemStockArray: 'warehouses', stockOnHand: 'warehouse_stock_on_hand',
+      availableForSale: 'warehouse_actual_available_for_sale_stock',
+      committed: 'warehouse_actual_committed_stock',
+      actualAvailable: 'warehouse_actual_available_stock',
       toFrom: 'from_warehouse_id', toTo: 'to_warehouse_id',
     };
   }
@@ -32,6 +35,9 @@ function fields() {
     listPath: '/locations', listKey: 'locations',
     id: 'location_id', name: 'location_name',
     itemStockArray: 'locations', stockOnHand: 'location_stock_on_hand',
+    availableForSale: 'location_actual_available_for_sale_stock',
+    committed: 'location_actual_committed_stock',
+    actualAvailable: 'location_actual_available_stock',
     toFrom: 'from_location_id', toTo: 'to_location_id',
   };
 }
@@ -204,18 +210,139 @@ class Zoho {
     };
   }
 
+  // Everything the Creator form's own checks read about one item in one
+  // warehouse, in a single item call: stock on hand, the stock Zoho will still
+  // sell (available for sale), what open sales orders have committed, and
+  // whether the item is bin tracked at all. `bin_enabled` is null when Zoho
+  // does not report the flag, so a missing field never counts as "switched off".
+  async itemCommitments(itemId, warehouseId) {
+    const item = await this.getItem(itemId);
+    const row = (item[this.f.itemStockArray] || []).find((w) => String(w[this.f.id]) === String(warehouseId));
+    const num = (v, fallback = 0) => (v === undefined || v === null || v === '' || isNaN(Number(v)) ? fallback : Number(v));
+    const stock = num(row && row[this.f.stockOnHand]);
+    return {
+      item_id: String(itemId),
+      name: item.name,
+      sku: item.sku || '',
+      found: !!row,
+      stock_on_hand: stock,
+      // Older orgs do not return the "actual" figures; stock on hand is the honest fallback.
+      available_for_sale: row && row[this.f.availableForSale] !== undefined ? num(row[this.f.availableForSale]) : stock,
+      actual_available: row && row[this.f.actualAvailable] !== undefined ? num(row[this.f.actualAvailable]) : stock,
+      committed: num(row && row[this.f.committed]),
+      bin_enabled: item.is_storage_location_enabled === undefined ? null : item.is_storage_location_enabled === true,
+    };
+  }
+
+  // Quantity still to arrive on open purchase orders for one item (ordered minus
+  // received, summed). The Creator checks treat this as cover for committed stock.
+  async incomingPurchaseOrders(itemId) {
+    const pos = await this.openPurchaseOrdersForItem(itemId);
+    const num = (v) => (isNaN(Number(v)) ? 0 : Number(v));
+    const rows = pos.map((p) => {
+      const ordered = num(p.total_ordered_quantity !== undefined ? p.total_ordered_quantity : p.quantity);
+      const received = num(p.quantity_marked_as_received !== undefined ? p.quantity_marked_as_received : p.quantity_received);
+      return {
+        purchaseorder_number: p.purchaseorder_number, date: p.date, status: p.status || p.order_status,
+        ordered, received, remaining: Math.max(0, ordered - received),
+      };
+    });
+    return { total: rows.reduce((a, b) => a + b.remaining, 0), purchase_orders: rows };
+  }
+
+  // Transfer orders still in transit that carry this item (IA-11).
+  async inTransitTransfersForItem(itemId) {
+    const r = await this.call('GET', '/transferorders', { query: { status: 'in_transit', item_id: itemId, per_page: 200 } });
+    return (r.transfer_orders || []).map((t) => ({ transfer_order_number: t.transfer_order_number, date: t.date, status: t.status }));
+  }
+
+  // Sales orders that are still live (not closed, void, fulfilled or confirmed)
+  // and carry this item, with the packages of that customer that have not left
+  // the building yet (IA-12). The Creator checks read every candidate order in
+  // full; `maxOrders` keeps the number of Zoho calls bounded.
+  async openSalesCommitments(itemId, { maxOrders = 20, includePackages = true } = {}) {
+    const DONE = ['closed', 'void', 'fulfilled', 'confirmed'];
+    const r = await this.call('GET', '/salesorders', { query: { item_id: itemId, per_page: 200 } });
+    const live = (r.salesorders || []).filter((so) => !DONE.includes(String(so.status || '').toLowerCase()));
+    const orders = [];
+    const packages = [];
+    const seenCustomers = new Set();
+    for (const so of live.slice(0, Math.max(0, maxOrders))) {
+      const full = (await this.call('GET', `/salesorders/${so.salesorder_id}`)).salesorder || {};
+      const mine = (full.line_items || []).filter((l) => String(l.item_id) === String(itemId));
+      if (!mine.length) continue;
+      orders.push({
+        salesorder_number: so.salesorder_number, date: so.date, status: so.status,
+        quantity: mine.reduce((a, l) => a + (Number(l.quantity) || 0), 0),
+      });
+      if (!includePackages || !so.customer_id || seenCustomers.has(String(so.customer_id))) continue;
+      seenCustomers.add(String(so.customer_id));
+      const pr = await this.call('GET', '/packages', { query: { customer_id: so.customer_id, per_page: 200 } });
+      for (const pkg of (pr.packages || []).filter((p) => !['shipped', 'delivered'].includes(String(p.status || '').toLowerCase()))) {
+        const fullPkg = (await this.call('GET', `/packages/${pkg.package_id}`)).package || {};
+        const mineP = (fullPkg.line_items || []).filter((l) => String(l.item_id) === String(itemId));
+        if (mineP.length) {
+          packages.push({
+            package_number: pkg.package_number, date: pkg.date, status: pkg.status,
+            quantity: mineP.reduce((a, l) => a + (Number(l.quantity) || 0), 0),
+          });
+        }
+      }
+    }
+    return { orders, packages, checked: Math.min(live.length, maxOrders), total_live: live.length };
+  }
+
+  // "For SO #" on the form is a number; the Zoho custom field is a lookup, so
+  // the sales order ID is what has to be sent (Creator script, FOR SO # block).
+  async findSalesOrderIdByNumber(soNumber) {
+    const no = String(soNumber || '').trim();
+    if (!no) return '';
+    const r = await this.call('GET', '/salesorders', { query: { salesorder_number: no } });
+    const list = r.salesorders || [];
+    const exact = list.find((so) => String(so.salesorder_number || '').trim() === no);
+    return String((exact || list[0] || {}).salesorder_id || '');
+  }
+
   // ---- Inventory Adjustments (IA push + IA-7 verify) ----
   // Verified on the test org: quantity_adjusted + location_id per line. A line's
   // bin goes in `storages` with in_quantity (stock added) or out_quantity (removed).
-  buildAdjustmentPayload(reqRow, lines, reasonLabel) {
-    return {
-      date: String(reqRow.submitted_at || '').slice(0, 10) || undefined,
+  // `extra` carries what the Creator form sends besides the lines: the account
+  // the adjustment posts to and the four custom fields (account, branch,
+  // sub-reason, For SO #). The reference number stays the request number — the
+  // duplicate guard finds the adjustment by it — so the reference the requester
+  // typed rides along in the description.
+  buildAdjustmentPayload(reqRow, lines, reasonLabel, extra = {}) {
+    const type = String(reqRow.adjustment_type || 'quantity').toLowerCase() === 'value' ? 'value' : 'quantity';
+    const ref = String(reqRow.reference_no || '').trim();
+    const customFields = [];
+    const cf = (api_name, label, value) => { if (String(value || '').trim()) customFields.push({ api_name, label, value: String(value).trim() }); };
+    if (extra.sendCustomFields) {
+      cf('cf_account', 'Account', reqRow.account_label);
+      cf('cf_branch', 'Branch', reqRow.branch);
+      cf('cf_sub_reason', 'Sub-reason', reqRow.sub_reason);
+      cf('cf_for_so', 'For SO #', extra.forSalesOrderId);
+    }
+    const payload = {
+      date: String(reqRow.adjustment_date || reqRow.submitted_at || '').slice(0, 10) || undefined,
       reason: reasonLabel,
       reference_number: reqRow.request_no,
-      description: `${reqRow.request_no} — Inventory Subsystem${reqRow.notes ? ` — ${String(reqRow.notes).slice(0, 400)}` : ''}`,
-      adjustment_type: 'quantity',
+      description: [
+        `${reqRow.request_no} — Inventory Subsystem`,
+        ref ? `Ref: ${ref}` : '',
+        reqRow.notes ? String(reqRow.notes).slice(0, 400) : '',
+      ].filter(Boolean).join(' — '),
+      adjustment_type: type,
+      // Locations orgs take the warehouse on the header too (the Creator script
+      // sends location_id there); warehouses orgs only know it per line.
+      ...(this.f.id === 'location_id' ? { location_id: reqRow.warehouse_id } : {}),
       line_items: lines.map((l) => {
-        const li = { item_id: l.item_id, quantity_adjusted: Number(l.qty), [this.f.id]: reqRow.warehouse_id };
+        const li = { item_id: l.item_id, [this.f.id]: reqRow.warehouse_id };
+        if (type === 'value') {
+          li.adjusted_value = Number(l.qty);
+          return li;
+        }
+        li.quantity_adjusted = Number(l.qty);
+        if (extra.accountId) li.adjustment_account_id = String(extra.accountId);
         if (isBinId(l.bin_id)) {
           const n = Math.abs(Number(l.bin_qty === null || l.bin_qty === undefined || l.bin_qty === '' ? l.qty : l.bin_qty));
           li.storages = [{ storage_id: String(l.bin_id), [Number(l.qty) < 0 ? 'out_quantity' : 'in_quantity']: n }];
@@ -223,6 +350,9 @@ class Zoho {
         return li;
       }),
     };
+    if (extra.accountId) payload.adjustment_account_id = String(extra.accountId);
+    if (customFields.length) payload.custom_fields = customFields;
+    return payload;
   }
 
   async createAdjustment(payload) {

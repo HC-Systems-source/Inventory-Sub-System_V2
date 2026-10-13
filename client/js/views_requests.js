@@ -54,7 +54,17 @@
     set(key, value) { try { if (value === null) localStorage.removeItem(`is.${key}`); else localStorage.setItem(`is.${key}`, JSON.stringify(value)); } catch (e) { /* storage off */ } },
   };
   const activeWarehouses = () => S.meta.warehouses.filter((w) => w.active);
-  const hasContent = (st) => !!(st.header.reason_code || st.header.reference_no || st.header.notes || st.lines.some((l) => l.item_id));
+  // Today on this computer's clock (not UTC, which is yesterday here until 08:00).
+  const todayLocal = () => { const d = new Date(); const p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; };
+  // The Account / Branch / Sub-reason dropdowns an Admin set up in Settings.
+  const iaFields = () => (S.meta && S.meta.ia_fields) || { accounts: [], branches: [], sub_reasons: [], sub_reason_so_value: '', allow_value_adjustment: false };
+  const pickOptions = (list, selected) => `<option value="">— choose —</option>${list.map((v) => `<option value="${esc(v)}" ${String(v) === String(selected || '') ? 'selected' : ''}>${esc(v)}</option>`).join('')}`;
+  // Header fields that travel with a request: restored draft, copy as new.
+  const HEADER_KEYS = ['warehouse_id', 'source_wh', 'dest_wh', 'reason_code', 'reference_no', 'notes', 'so_number', 'sub_reason', 'account_label', 'branch', 'adjustment_type', 'adjustment_date'];
+  const pickHeader = (h) => Object.fromEntries(HEADER_KEYS.map((k) => [k, h[k]]).filter(([, v]) => v !== undefined));
+  const hasContent = (st) => !!(st.header.reason_code || st.header.reference_no || st.header.notes
+    || st.header.sub_reason || st.header.account_label || st.header.branch || st.header.so_number
+    || st.lines.some((l) => l.item_id));
 
 
   // The reason is never guessed from history — it is part of the audit trail (IA-2 / TO-3).
@@ -63,6 +73,11 @@
   // an adjustment or transfer must never land in a warehouse nobody picked.
   function applyDefaults(st) {
     st.prefilled = false;
+    // The adjustment's own date starts on today, the way the Creator form does.
+    if (st.mod === 'ia') {
+      st.header.adjustment_date = st.header.adjustment_date || todayLocal();
+      st.header.adjustment_type = st.header.adjustment_type || 'quantity';
+    }
   }
   function rememberChoices(st) {
     store.set(`last.${st.mod}`, null); // clears what earlier versions remembered
@@ -74,8 +89,7 @@
     st.unsaved = null; // typing a new request replaces the older unfinished one
     const banner = $('#f-restore');
     if (banner) banner.remove();
-    const { warehouse_id, source_wh, dest_wh, reason_code, reference_no, notes, so_number } = st.header;
-    store.set(`unsaved.${st.mod}`, hasContent(st) ? { at: new Date().toISOString(), header: { warehouse_id, source_wh, dest_wh, reason_code, reference_no, notes, so_number }, lines: st.lines } : null);
+    store.set(`unsaved.${st.mod}`, hasContent(st) ? { at: new Date().toISOString(), header: pickHeader(st.header), lines: st.lines } : null);
   }
 
   // ---- Stock on Hand next to each line (read from Zoho, cached while the form is open) ----
@@ -239,8 +253,22 @@
       <td class="cell-actions">${isPair ? '' : `<button class="btn btn-plain btn-sm btn-icon f-del" type="button" title="Remove this line" aria-label="Remove line ${i + 1}">✕</button>`}</td></tr>`).join('');
 
     const sameWh = mod === 'to' && h.source_wh && String(h.source_wh) === String(h.dest_wh);
+    // The Creator form's own header fields. A dropdown with nothing configured
+    // in Settings is not part of this org's process, so it is not shown at all.
+    const iaf = iaFields();
+    const iaHeadFields = mod !== 'ia' ? '' : `
+      <div><label for="f-date">Date ${req}</label><input id="f-date" type="date" value="${esc(h.adjustment_date || todayLocal())}"></div>
+      ${iaf.allow_value_adjustment ? `<div><label for="f-type">Type ${req}</label><select id="f-type">
+        <option value="quantity" ${String(h.adjustment_type || 'quantity') === 'quantity' ? 'selected' : ''}>Quantity Adjustment</option>
+        <option value="value" ${h.adjustment_type === 'value' ? 'selected' : ''}>Value Adjustment</option></select>
+        ${h.adjustment_type === 'value' ? '<p class="hint">A value adjustment changes what the stock is worth, not how many there are. Quantities and bins are ignored.</p>' : ''}</div>` : ''}`;
+    const iaExtraFields = mod !== 'ia' ? '' : `
+      ${iaf.sub_reasons.length ? `<div><label for="f-subreason">Sub-reason ${req}</label><select id="f-subreason">${pickOptions(iaf.sub_reasons, h.sub_reason)}</select></div>` : ''}
+      ${iaf.sub_reason_so_value && String(h.sub_reason || '') === iaf.sub_reason_so_value ? `<div><label for="f-so">For SO # ${req}</label><input id="f-so" value="${esc(h.so_number)}"></div>` : ''}
+      ${iaf.accounts.length ? `<div><label for="f-account">Account ${req}</label><select id="f-account">${pickOptions(iaf.accounts, h.account_label)}</select></div>` : ''}
+      ${iaf.branches.length ? `<div><label for="f-branch">Branch ${req}</label><select id="f-branch">${pickOptions(iaf.branches, h.branch)}</select></div>` : ''}`;
     const headerFields = mod === 'ia'
-      ? `<div><label for="f-wh">Warehouse ${req}</label><select id="f-wh">${warehouseOptions(h.warehouse_id)}</select></div>`
+      ? `${iaHeadFields}<div><label for="f-wh">Warehouse ${req}</label><select id="f-wh">${warehouseOptions(h.warehouse_id)}</select></div>`
       : `<div><label for="f-src">Source warehouse ${req}</label><select id="f-src">${warehouseOptions(h.source_wh)}</select></div>
          <div><label for="f-dst">Destination warehouse ${req}</label><select id="f-dst" class="${sameWh ? 'invalid' : ''}">${warehouseOptions(h.dest_wh)}</select>
          ${sameWh ? '<p class="hint" style="color:var(--bad)">Same as the source — TO-2 will block this.</p>' : ''}</div>`;
@@ -259,6 +287,7 @@
       <div class="${st.popup ? '' : 'card'}"><div class="form-grid">
         ${headerFields}
         <div><label for="f-reason">Reason ${req}</label><select id="f-reason">${reasonOptions(mod.toUpperCase(), h.reason_code)}</select></div>
+        ${iaExtraFields}
         ${mod === 'to' ? `<div id="soWrap" class="${r.requires_so_number ? '' : 'hidden'}"><label for="f-so">Sales Order number ${req}</label><input id="f-so" value="${esc(h.so_number)}"></div>` : ''}
         <div><label for="f-ref">Reference number${star(r.requires_reference)}</label><input id="f-ref" value="${esc(h.reference_no)}"></div>
         <div class="field-full"><label for="f-notes">Notes</label><textarea id="f-notes">${esc(h.notes)}</textarea></div>
@@ -290,7 +319,7 @@
     // Wire inputs back into state.
     const sync = () => { collect(st); st.dirty = true; keepUnsaved(st); };
     $$('select, input, textarea', rootEl).forEach((el) => el.addEventListener('change', sync));
-    $$('#f-reason, #f-wh, #f-src, #f-dst').forEach((el) => el.addEventListener('change', () => {
+    $$('#f-reason, #f-wh, #f-src, #f-dst, #f-subreason, #f-type').forEach((el) => el.addEventListener('change', () => {
       // With only two warehouses, choosing the source decides the destination.
       const active = activeWarehouses();
       if (el.id === 'f-src' && active.length === 2 && h.source_wh && (!h.dest_wh || String(h.dest_wh) === String(h.source_wh))) {
@@ -372,8 +401,15 @@
     // Read a field only while it is on screen. The transfer confirmation
     // replaces the pop-up form, and submitting from there must keep what was entered.
     const take = (key, sel) => { const el = $(sel); if (el) h[key] = el.value; };
-    if (st.mod === 'ia') take('warehouse_id', '#f-wh');
-    else { take('source_wh', '#f-src'); take('dest_wh', '#f-dst'); take('so_number', '#f-so'); }
+    if (st.mod === 'ia') {
+      take('warehouse_id', '#f-wh');
+      take('adjustment_date', '#f-date');
+      take('adjustment_type', '#f-type');
+      take('sub_reason', '#f-subreason');
+      take('account_label', '#f-account');
+      take('branch', '#f-branch');
+      take('so_number', '#f-so');
+    } else { take('source_wh', '#f-src'); take('dest_wh', '#f-dst'); take('so_number', '#f-so'); }
     take('reason_code', '#f-reason');
     take('reference_no', '#f-ref');
     take('notes', '#f-notes');
@@ -543,9 +579,17 @@
     try { lastCheck = r.last_check ? JSON.parse(r.last_check) : null; } catch (e) { /* ignore */ }
 
     const bin = (v) => esc((d.bins || {})[v] || v || '—');
-    const lines = d.lines.map((l, i) => (mod === 'ia'
-      ? `<tr><td>${i + 1}</td><td class="nowrap"><b>${esc(l.sku || '—')}</b></td><td>${esc(l.item_name || '—')}</td><td class="num">${esc(l.qty)}</td><td>${bin(l.bin_id)}</td><td class="num">${esc(l.bin_qty === null || l.bin_qty === undefined || l.bin_qty === '' ? '—' : l.bin_qty)}</td></tr>`
-      : `<tr><td>${i + 1}</td><td class="nowrap"><b>${esc(l.sku || '—')}</b></td><td>${esc(l.item_name || '—')}</td><td class="num">${esc(l.qty)}</td><td>${bin(l.source_bin)}</td><td>${bin(l.dest_bin)}</td></tr>`));
+    const num = (v) => (v === null || v === undefined || v === '' ? '—' : esc(v));
+    // What the checks read from Zoho for this line, the way the Creator grid keeps it.
+    const checkedLines = mod === 'ia' && d.lines.some((l) => l.validation_status);
+    const snapshot = (l) => `<tr class="line-check"><td></td><td colspan="5">
+      <span class="pill ${l.validation_status === 'Blocked' ? 'BLOCKED' : 'OK'}">${esc(l.validation_status)}</span>
+      <span class="muted">On hand ${num(l.system_qty)} · committed ${num(l.committed_stock)} · incoming PO ${num(l.incoming_po)}${l.bin_location ? ` · bins: ${esc(l.bin_location)}` : ''}</span>
+      ${l.validation_notes ? `<div class="step-sub">${esc(l.validation_notes)}</div>` : ''}</td></tr>`;
+    const lines = d.lines.flatMap((l, i) => (mod === 'ia'
+      ? [`<tr><td>${i + 1}</td><td class="nowrap"><b>${esc(l.sku || '—')}</b></td><td>${esc(l.item_name || '—')}</td><td class="num">${esc(l.qty)}</td><td>${bin(l.bin_id)}</td><td class="num">${num(l.bin_qty)}</td></tr>`,
+        ...(checkedLines && l.validation_status ? [snapshot(l)] : [])]
+      : [`<tr><td>${i + 1}</td><td class="nowrap"><b>${esc(l.sku || '—')}</b></td><td>${esc(l.item_name || '—')}</td><td class="num">${esc(l.qty)}</td><td>${bin(l.source_bin)}</td><td>${bin(l.dest_bin)}</td></tr>`]));
 
     // Least destructive on the left, the main action on the right.
     const btn = [];
@@ -569,7 +613,11 @@
       <div class="card"><dl class="kv">
         ${mod === 'ia' ? `<dt>Warehouse</dt><dd>${esc(whName(r.warehouse_id))}</dd>` : `<dt>Route</dt><dd>${esc(whName(r.source_wh))} → ${esc(whName(r.dest_wh))}</dd>`}
         <dt>Reason</dt><dd>${esc((reason(mod.toUpperCase(), r.reason_code) || {}).label || r.reason_code)}</dd>
-        ${r.so_number ? `<dt>Sales Order</dt><dd>${esc(r.so_number)}</dd>` : ''}
+        ${r.sub_reason ? `<dt>Sub-reason</dt><dd>${esc(r.sub_reason)}</dd>` : ''}
+        ${r.so_number ? `<dt>${mod === 'ia' ? 'For SO #' : 'Sales Order'}</dt><dd>${esc(r.so_number)}</dd>` : ''}
+        ${mod === 'ia' && r.adjustment_date ? `<dt>Date</dt><dd>${esc(r.adjustment_date)}${r.adjustment_type === 'value' ? ' · value adjustment' : ''}</dd>` : ''}
+        ${r.account_label ? `<dt>Account</dt><dd>${esc(r.account_label)}</dd>` : ''}
+        ${r.branch ? `<dt>Branch</dt><dd>${esc(r.branch)}</dd>` : ''}
         <dt>Reference</dt><dd>${esc(r.reference_no || '—')}</dd>
         <dt>Notes</dt><dd>${esc(r.notes || '—')}</dd>
         <dt>Submitted by</dt><dd>${esc(r.submitter_name)} · ${dt(r.submitted_at)}</dd>
@@ -585,9 +633,8 @@
     $$('[data-a]').forEach((b) => b.addEventListener('click', () => act(b, async () => {
       const a = b.dataset.a;
       if (a === 'copy') {
-        const { warehouse_id, source_wh, dest_wh, reason_code, reference_no, notes, so_number } = r;
         const copyLine = ({ item_id, sku, item_name, qty, bin_id, bin_qty, source_bin, dest_bin }) => (mod === 'ia' ? { item_id, sku, item_name, qty, bin_id, bin_qty } : { item_id, sku, item_name, qty, source_bin, dest_bin });
-        await form(mod, null, null, true, { header: { warehouse_id, source_wh, dest_wh, reason_code, reference_no, notes, so_number }, lines: d.lines.map(copyLine) });
+        await form(mod, null, null, true, { header: pickHeader(r), lines: d.lines.map(copyLine) });
         return;
       }
       if (a === 'reject') {

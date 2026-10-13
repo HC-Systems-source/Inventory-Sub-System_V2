@@ -3,8 +3,11 @@
 const { makeService } = require('./requests');
 const { rules } = require('../guardrails/ia_rules');
 const { q } = require('../lib/db');
+const time = require('../lib/time');
+const { boolSetting } = require('../lib/settings');
 
 const str = (v, max = 255) => String(v === undefined || v === null ? '' : v).trim().slice(0, max);
+const day = (v) => (/^\d{4}-\d{2}-\d{2}/.test(String(v || '')) ? String(v).slice(0, 10) : '');
 
 async function reasonLabel(ctx, code) {
   const r = (await ctx.db.query(`SELECT * FROM reason_codes WHERE module = 'IA' AND code = ${q(code)}`))[0];
@@ -17,6 +20,8 @@ function compareAdjustment(adj, request, lines, whField) {
   const mismatches = [];
   const status = String(adj.status || '').toLowerCase();
   if (status && status !== 'adjusted') mismatches.push(`Zoho status is "${adj.status}", expected "adjusted".`);
+  // A value adjustment carries no quantities, so only its items are compared.
+  const isValue = String(request.adjustment_type || '').toLowerCase() === 'value';
   const want = new Map();
   for (const l of lines) want.set(String(l.item_id), (want.get(String(l.item_id)) || 0) + Number(l.qty));
   const got = new Map();
@@ -27,7 +32,7 @@ function compareAdjustment(adj, request, lines, whField) {
   }
   for (const [item, qty] of want) {
     if (!got.has(item)) mismatches.push(`Item ${item} missing in Zoho.`);
-    else if (Math.abs(got.get(item) - qty) > 1e-9) mismatches.push(`Item ${item}: Zoho qty ${got.get(item)}, requested ${qty}.`);
+    else if (!isValue && Math.abs(got.get(item) - qty) > 1e-9) mismatches.push(`Item ${item}: Zoho qty ${got.get(item)}, requested ${qty}.`);
   }
   for (const item of got.keys()) if (!want.has(item)) mismatches.push(`Zoho has an extra item ${item}.`);
   return { ok: mismatches.length === 0, evidence: { zoho_adjustment_id: adj.inventory_adjustment_id, zoho_status: adj.status, mismatches } };
@@ -42,6 +47,14 @@ const service = makeService({
   normalizeHeader: (b) => ({
     warehouse_id: str(b.warehouse_id),
     reason_code: str(b.reason_code),
+    // The Creator form's own header fields: sub-reason, account and branch ride
+    // along to Zoho as custom fields; the date is the adjustment's own date.
+    sub_reason: str(b.sub_reason),
+    so_number: str(b.so_number, 100),
+    account_label: str(b.account_label),
+    branch: str(b.branch),
+    adjustment_type: String(b.adjustment_type || '').toLowerCase() === 'value' ? 'value' : 'quantity',
+    adjustment_date: day(b.adjustment_date) || time.today(),
     reference_no: str(b.reference_no),
     notes: str(b.notes, 5000),
   }),
@@ -61,7 +74,25 @@ const service = makeService({
       await log('ADOPT_EXISTING', { reference_number: request.request_no, is_retry: isRetry }, existing, 'OK');
       return { fields: { zoho_adjustment_id: String(existing.inventory_adjustment_id) } };
     }
-    const payload = ctx.zoho.buildAdjustmentPayload(request, lines, await reasonLabel(ctx, request.reason_code));
+    const s = await ctx.settings();
+    const extra = {
+      accountId: String(s.ia_adjustment_account_id || '').trim(),
+      sendCustomFields: boolSetting(s, 'ia_send_custom_fields'),
+      forSalesOrderId: '',
+    };
+    // "For SO #" is a lookup in Zoho, so the sales order ID has to be sent, not
+    // its number. A number Zoho does not know is logged and left out — it never
+    // stops the adjustment (same as the Creator script).
+    const soValue = String(s.ia_sub_reason_so_value || '').trim();
+    if (extra.sendCustomFields && request.so_number && (!soValue || String(request.sub_reason || '').trim() === soValue)) {
+      try {
+        extra.forSalesOrderId = await ctx.zoho.findSalesOrderIdByNumber(request.so_number);
+        if (!extra.forSalesOrderId) await log('FOR_SO_LOOKUP', { so_number: request.so_number }, { message: 'Sales order not found in Zoho — cf_for_so left out.' }, 'MISMATCH');
+      } catch (e) {
+        await log('FOR_SO_LOOKUP', { so_number: request.so_number }, { message: e.message }, 'FAILED');
+      }
+    }
+    const payload = ctx.zoho.buildAdjustmentPayload(request, lines, await reasonLabel(ctx, request.reason_code), extra);
     const adj = await ctx.zoho.createAdjustment(payload);
     await log('CREATE_ADJUSTMENT', payload, adj, 'OK');
     return { fields: { zoho_adjustment_id: String(adj.inventory_adjustment_id) } };

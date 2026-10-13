@@ -11,6 +11,22 @@ const DEFAULTS = {
   ia4_pending_outcome: { value: 'BLOCK', help: 'IA-4 (OPEN-2): outcome when a pending adjustment already exists for the same item/warehouse: BLOCK or NEEDS_APPROVAL' },
   ia4_recent_hours: { value: '24', help: 'IA-4: a prior adjustment within this many hours needs approval' },
   ia5_require_equal_qty: { value: 'true', help: 'IA-5: source and target quantity must be equal (one unit repainted = one unit of the target variant)' },
+  // ---- Creator parity (the Zoho Creator "Inventory Adjustment" form and its Deluge checks) ----
+  ia8_item_warehouse_check: { value: 'true', help: 'IA-8: block an item that is not enabled at the chosen warehouse in Zoho' },
+  ia8_item_bin_tracking: { value: 'true', help: 'IA-8: block an item whose bin (storage location) tracking is switched off in Zoho. Only blocks when Zoho actually reports it off' },
+  ia9_stock_outcome: { value: 'BLOCK', help: 'IA-9: outcome when a decrease would leave stock negative, or committed sales orders are not covered by incoming purchase orders: BLOCK, NEEDS_APPROVAL, FLAG or OFF' },
+  ia10_open_po_outcome: { value: 'BLOCK', help: 'IA-10: outcome when an open purchase order on the item does not cover the adjustment: BLOCK, NEEDS_APPROVAL, FLAG or OFF' },
+  ia11_intransit_outcome: { value: 'BLOCK', help: 'IA-11: outcome when the item sits on a transfer order still in transit (decreases only): BLOCK, NEEDS_APPROVAL, FLAG or OFF' },
+  ia12_open_so_outcome: { value: 'BLOCK', help: 'IA-12: outcome when the item sits on an open sales order or an unshipped package (decreases only): BLOCK, NEEDS_APPROVAL, FLAG or OFF' },
+  ia12_check_packages: { value: 'true', help: 'IA-12: also check packages of the sales order customer that are not shipped or delivered yet' },
+  ia12_max_sales_orders: { value: '20', help: 'IA-12: most sales orders read in full per item (each one costs a Zoho call)' },
+  ia_adjustment_account_id: { value: '', help: 'Zoho account ID the adjustment posts to (adjustment_account_id — e.g. Inventory Adjustment Expense). BLANK = not sent, Zoho uses its own default' },
+  ia_account_options: { value: '', help: 'Account dropdown on the adjustment form, comma separated (sent to Zoho as the cf_account custom field). BLANK = the field is not shown' },
+  ia_branch_options: { value: '', help: 'Branch dropdown on the adjustment form, comma separated (sent as cf_branch). BLANK = the field is not shown' },
+  ia_sub_reason_options: { value: '', help: 'Sub-reason dropdown on the adjustment form, comma separated (sent as cf_sub_reason). BLANK = the field is not shown' },
+  ia_sub_reason_so_value: { value: 'For SO#', help: 'The sub-reason that makes "For SO #" required. The sales order is looked up and sent as the cf_for_so custom field' },
+  ia_send_custom_fields: { value: 'true', help: 'Send account, branch, sub-reason and For SO # to Zoho as custom fields (cf_account, cf_branch, cf_sub_reason, cf_for_so). Turn off if the Zoho org does not have them' },
+  ia_allow_value_adjustment: { value: 'false', help: 'Offer "Value Adjustment" next to "Quantity Adjustment" on the form. Quantity is what the live process uses' },
   flag_mode: { value: 'WARN', help: 'OPEN-3: what a FLAG does: WARN (warning only, logged) or APPROVAL (FLAG needs an Approver)' },
   push_auto_retries: { value: '0', help: 'OPEN-4: automatic retries after a failed push before it becomes a manual task' },
   to_create_mode: { value: 'in_transit', help: 'OPEN-5: create Zoho Transfer Orders as in_transit (receipt confirmed in the subsystem) or transferred' },
@@ -62,4 +78,13 @@ function numSetting(s, key) {
 
 const boolSetting = (s, key) => String(s[key]).toLowerCase() === 'true';
 
-module.exports = { DEFAULTS, loadSettings, numSetting, boolSetting };
+// A comma separated setting read as a dropdown list ("a, b, c" -> ['a','b','c']).
+const listSetting = (s, key) => String(s[key] || '').split(',').map((x) => x.trim()).filter(Boolean);
+
+// A rule whose severity an Admin can change: BLOCK, NEEDS_APPROVAL, FLAG or OFF.
+function outcomeSetting(s, key, fallback = 'BLOCK') {
+  const v = String(s[key] || fallback).toUpperCase().replace(/[\s-]/g, '_');
+  return ['BLOCK', 'NEEDS_APPROVAL', 'FLAG', 'OFF'].includes(v) ? v : fallback;
+}
+
+module.exports = { DEFAULTS, loadSettings, numSetting, boolSetting, listSetting, outcomeSetting };

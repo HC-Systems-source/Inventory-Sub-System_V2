@@ -7,7 +7,7 @@ Use exactly these names (lowercase, underscores). ROWID, CREATORID, CREATEDTIME 
 
 Column settings: leave **Mandatory** and **Unique** OFF for every column. For Boolean columns set **Default value = false**. Var Char max length: 255.
 
-Total: 14 tables, 134 columns.
+Total: 14 tables, 146 columns.
 
 ## 1. `users_roles`
 
@@ -72,23 +72,29 @@ _Inventory Adjustment requests (Section 7)_
 | 1 | `request_no` | Var Char | IA-YYYYMMDD-xxxxxx — also the Zoho reference number |
 | 2 | `warehouse_id` | Var Char | Zoho warehouse/location ID |
 | 3 | `reason_code` | Var Char | reason_codes.code |
-| 4 | `reference_no` | Var Char | Reference number |
-| 5 | `notes` | Text | Notes |
-| 6 | `status` | Var Char | DRAFT, BLOCKED, PENDING_APPROVAL, APPROVED, REJECTED, CANCELLED, PUSHED, VERIFIED, PUSH_FAILED, VERIFY_FAILED |
-| 7 | `submitter_id` | Var Char | Catalyst user ID |
-| 8 | `submitter_name` | Var Char | Name |
-| 9 | `approver_id` | Var Char | Catalyst user ID |
-| 10 | `approver_name` | Var Char | Name |
-| 11 | `decision_notes` | Text | Rejection reason |
-| 12 | `finding_id` | Var Char | Finding ROWID when this is a corrective IA |
-| 13 | `zoho_adjustment_id` | Var Char | Zoho inventory_adjustment_id |
-| 14 | `last_check` | Text | Last guardrail summary (JSON) |
-| 15 | `last_error` | Text | Last push/verify error |
-| 16 | `created_at` | DateTime |  |
-| 17 | `submitted_at` | DateTime |  |
-| 18 | `approved_at` | DateTime |  |
-| 19 | `pushed_at` | DateTime |  |
-| 20 | `verified_at` | DateTime |  |
+| 4 | `sub_reason` | Var Char | Sub-reason (Zoho custom field cf_sub_reason) |
+| 5 | `so_number` | Var Char | Sales Order number when the sub-reason is For SO# (cf_for_so) |
+| 6 | `account_label` | Var Char | Account chosen on the form (cf_account) |
+| 7 | `branch` | Var Char | Branch chosen on the form (cf_branch) |
+| 8 | `adjustment_type` | Var Char | quantity or value |
+| 9 | `adjustment_date` | Var Char | Adjustment date (YYYY-MM-DD) — the date sent to Zoho |
+| 10 | `reference_no` | Var Char | Reference number |
+| 11 | `notes` | Text | Notes |
+| 12 | `status` | Var Char | DRAFT, BLOCKED, PENDING_APPROVAL, APPROVED, REJECTED, CANCELLED, PUSHED, VERIFIED, PUSH_FAILED, VERIFY_FAILED |
+| 13 | `submitter_id` | Var Char | Catalyst user ID |
+| 14 | `submitter_name` | Var Char | Name |
+| 15 | `approver_id` | Var Char | Catalyst user ID |
+| 16 | `approver_name` | Var Char | Name |
+| 17 | `decision_notes` | Text | Rejection reason |
+| 18 | `finding_id` | Var Char | Finding ROWID when this is a corrective IA |
+| 19 | `zoho_adjustment_id` | Var Char | Zoho inventory_adjustment_id |
+| 20 | `last_check` | Text | Last guardrail summary (JSON) |
+| 21 | `last_error` | Text | Last push/verify error |
+| 22 | `created_at` | DateTime |  |
+| 23 | `submitted_at` | DateTime |  |
+| 24 | `approved_at` | DateTime |  |
+| 25 | `pushed_at` | DateTime |  |
+| 26 | `verified_at` | DateTime |  |
 
 - [ ] Table created and all columns added
 
@@ -105,6 +111,12 @@ _Lines of an Inventory Adjustment_
 | 5 | `qty` | Double | + adds stock, − removes stock |
 | 6 | `bin_id` | Var Char | Bin |
 | 7 | `bin_qty` | Double | Bin quantity |
+| 8 | `system_qty` | Double | IA-9 snapshot: stock Zoho showed when the checks ran |
+| 9 | `committed_stock` | Double | IA-9 snapshot: quantity committed to open sales orders |
+| 10 | `incoming_po` | Double | IA-9 snapshot: quantity still to arrive on open purchase orders |
+| 11 | `bin_location` | Text | IA-9 snapshot: the bins holding this item and how many each holds |
+| 12 | `validation_status` | Var Char | Pass or Blocked at the last check |
+| 13 | `validation_notes` | Text | What the checks found for this line |
 
 - [ ] Table created and all columns added
 
