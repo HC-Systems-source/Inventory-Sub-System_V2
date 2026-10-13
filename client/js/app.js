@@ -75,7 +75,12 @@
 
   // `quiet` redraws the numbers in place (the once-a-minute refresh) without the loading placeholder.
   async function dashboard(quiet) {
-    const head = pageHead(`Welcome back, ${esc(S.me.name.split(' ')[0])}`, { sub: 'What needs your attention today.' });
+    // The dashboard opens with a banner instead of a plain heading; the two
+    // things people come here to start are right inside it.
+    const canStart = has('REQUESTER') || has('RESOLVER');
+    const head = `<div class="hero"><h1>Welcome back, ${esc(S.me.name.split(' ')[0])}</h1>
+      <p>Adjustments and transfers are raised here, checked against Zoho, approved, and only then written. What needs your attention is below.</p>
+      ${canStart ? `<div class="hero-actions"><a class="btn btn-plain" href="#/ia/new">${icon('plus')} New Adjustment</a><a class="btn btn-plain" href="#/to/new">${icon('swap')} New Transfer Order</a></div>` : ''}</div>`;
     const setView = quiet ? (html) => { $('#view').innerHTML = html; } : UI.setView;
     if (!quiet) setView(`${head}<p class="muted">Loading…</p>`);
     const d = await refreshBell();
@@ -85,7 +90,7 @@
     const stat = (href, n, label, tone, ic) => `<a class="stat${n ? (tone === true ? ' alert' : tone ? ` ${tone}` : '') : ' zero'}" href="${href}">
       <span class="stat-top"><span class="stat-label">${label}</span><span class="stat-ic">${icon(ic || 'list')}</span></span><b>${n}</b></a>`;
     setView(`${head}
-      ${canRequest ? `<div class="section-head" style="margin-top:0"><h2>My requests</h2><div class="page-actions"><a class="btn btn-plain" href="#/to/new">${icon('swap')} New Transfer Order</a><a class="btn" href="#/ia/new">${icon('plus')} New Adjustment</a></div></div><div class="grid cols-3">
+      ${canRequest ? `<div class="section-head" style="margin-top:0"><h2>My requests</h2></div><div class="grid cols-3">
         ${stat('#/ia/mine', d.my.ia_pending, 'Adjustments waiting', 'attn', 'clock')}
         ${stat('#/ia/mine', d.my.ia_blocked, 'Adjustments blocked / draft', true, 'alert')}
         ${stat('#/ia/mine', d.my.ia_failed, 'Adjustments failed', true, 'xcircle')}

@@ -504,6 +504,58 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
 [data-theme="dark"] .alert.info { background: var(--info-bg); color: #bfdbfe; border-color: #1e3a73; border-left-color: #3b82f6; }
 [data-theme="dark"] .brand-mark { background: linear-gradient(135deg, #a78bfa, #7c3aed); }
 
+
+/* ---------- Modern shell ----------
+   The app sits in a gutter as two rounded panels, the way the reference does:
+   a floating menu rail on the left and the work surface on the right. Only
+   surfaces, corners and depth change here - no form, table or column moves. */
+:root { --radius: 16px; --radius-sm: 10px; --gutter: 14px; }
+.app { gap: var(--gutter); padding: var(--gutter); background: var(--bg); }
+.side { top: var(--gutter); height: calc(100vh - var(--gutter) * 2); border-radius: 20px; overflow: hidden; box-shadow: var(--shadow-lg); }
+.brand { border-bottom-color: rgba(255, 255, 255, .07); }
+.main { border: 1px solid var(--line); border-radius: 20px; background: var(--panel); overflow: clip; }
+.topbar { top: 0; padding: 0 24px; background: color-mix(in srgb, var(--panel) 88%, transparent); border-radius: 20px 20px 0 0; }
+.view { padding: 26px 24px 48px; }
+
+/* A menu item reads as a pill, and the one you are on glows. */
+.sidebar a { border-radius: 10px; }
+.sidebar a.active { box-shadow: 0 6px 18px -6px color-mix(in srgb, var(--accent) 70%, transparent); }
+
+/* Cards and numbers get more air and a softer edge. */
+.card { border-radius: var(--radius); padding: 24px; }
+.stat { border-radius: var(--radius); padding: 18px 20px; }
+.stat-ic { border-radius: 12px; }
+.stat b { font-size: 30px; }
+.view h1 { font-size: 26px; }
+
+/* The primary action carries the accent as a gradient, like the reference. */
+.btn { border-radius: var(--radius-sm); background-image: linear-gradient(180deg, color-mix(in srgb, var(--accent) 88%, #fff 12%), var(--accent)); }
+.btn:hover { background-image: linear-gradient(180deg, var(--accent), var(--accent-dark)); }
+.btn-plain, .btn-ghost, .btn-danger, .btn-ok { background-image: none; }
+input, select, textarea { border-radius: var(--radius-sm); }
+.modal-box { border-radius: 20px; }
+.modal-foot { border-radius: 0 0 20px 20px; }
+.table-wrap { border-radius: var(--radius); }
+.tabs { border-radius: 12px; }
+
+/* Dashboard banner: the one piece of the reference that fits a work tool. */
+.hero { position: relative; overflow: hidden; margin: 0 0 20px; padding: 26px 28px; border-radius: 20px; color: #fff;
+  background: linear-gradient(120deg, #7c3aed 0%, #6366f1 45%, #4f46e5 100%); box-shadow: 0 18px 40px -20px rgba(99, 102, 241, .8); }
+.hero::after { content: ""; position: absolute; right: -60px; top: -80px; width: 260px; height: 260px; border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 255, 255, .22), transparent 70%); pointer-events: none; }
+.hero h1 { margin: 0; font-size: 26px; font-weight: 700; letter-spacing: -.02em; color: #fff; }
+.hero p { margin: 6px 0 0; color: rgba(255, 255, 255, .86); max-width: 720px; }
+.hero .hero-actions { position: relative; z-index: 1; display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.hero .btn-plain { background: rgba(255, 255, 255, .16); border-color: rgba(255, 255, 255, .3); color: #fff; backdrop-filter: blur(4px); }
+.hero .btn-plain:hover { background: rgba(255, 255, 255, .26); border-color: rgba(255, 255, 255, .45); }
+
+@media (max-width: 760px) {
+  .app { padding: 0; gap: 0; }
+  .side { top: 0; height: 100vh; border-radius: 0; }
+  .main { border: 0; border-radius: 0; }
+  .topbar { border-radius: 0; }
+}
+
 .demo-tag { background: #fef3c7; color: #b45309; border-radius: 999px; padding: 3px 10px; font-size: 11px; font-weight: 600; white-space: nowrap; }
 .demo-role { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #64748b; white-space: nowrap; }
 .demo-role select { width: auto; height: 32px; font-size: 12.5px; }
@@ -2638,7 +2690,12 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
 
   // `quiet` redraws the numbers in place (the once-a-minute refresh) without the loading placeholder.
   async function dashboard(quiet) {
-    const head = pageHead(`Welcome back, ${esc(S.me.name.split(' ')[0])}`, { sub: 'What needs your attention today.' });
+    // The dashboard opens with a banner instead of a plain heading; the two
+    // things people come here to start are right inside it.
+    const canStart = has('REQUESTER') || has('RESOLVER');
+    const head = `<div class="hero"><h1>Welcome back, ${esc(S.me.name.split(' ')[0])}</h1>
+      <p>Adjustments and transfers are raised here, checked against Zoho, approved, and only then written. What needs your attention is below.</p>
+      ${canStart ? `<div class="hero-actions"><a class="btn btn-plain" href="#/ia/new">${icon('plus')} New Adjustment</a><a class="btn btn-plain" href="#/to/new">${icon('swap')} New Transfer Order</a></div>` : ''}</div>`;
     const setView = quiet ? (html) => { $('#view').innerHTML = html; } : UI.setView;
     if (!quiet) setView(`${head}<p class="muted">Loading…</p>`);
     const d = await refreshBell();
@@ -2648,7 +2705,7 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
     const stat = (href, n, label, tone, ic) => `<a class="stat${n ? (tone === true ? ' alert' : tone ? ` ${tone}` : '') : ' zero'}" href="${href}">
       <span class="stat-top"><span class="stat-label">${label}</span><span class="stat-ic">${icon(ic || 'list')}</span></span><b>${n}</b></a>`;
     setView(`${head}
-      ${canRequest ? `<div class="section-head" style="margin-top:0"><h2>My requests</h2><div class="page-actions"><a class="btn btn-plain" href="#/to/new">${icon('swap')} New Transfer Order</a><a class="btn" href="#/ia/new">${icon('plus')} New Adjustment</a></div></div><div class="grid cols-3">
+      ${canRequest ? `<div class="section-head" style="margin-top:0"><h2>My requests</h2></div><div class="grid cols-3">
         ${stat('#/ia/mine', d.my.ia_pending, 'Adjustments waiting', 'attn', 'clock')}
         ${stat('#/ia/mine', d.my.ia_blocked, 'Adjustments blocked / draft', true, 'alert')}
         ${stat('#/ia/mine', d.my.ia_failed, 'Adjustments failed', true, 'xcircle')}
