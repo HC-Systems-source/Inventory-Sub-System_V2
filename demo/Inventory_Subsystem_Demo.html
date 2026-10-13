@@ -395,7 +395,7 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
 .toast.bad::before { background: #fecaca; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } }
 
-.modal { position: fixed; inset: 0; z-index: 50; background: rgba(15, 23, 42, .55); backdrop-filter: blur(3px); display: flex; align-items: flex-start; justify-content: center; padding: 72px 16px; overflow: auto; animation: fade-in .15s ease; }
+.modal { position: fixed; inset: 0; z-index: 50; background: rgba(15, 23, 42, .55); backdrop-filter: blur(3px); display: flex; align-items: flex-start; justify-content: center; padding: 36px 16px; overflow: auto; animation: fade-in .15s ease; }
 .modal-box { background: var(--panel); border-radius: 14px; width: 100%; max-width: 880px; box-shadow: var(--shadow-lg); animation: pop-in .18s ease; }
 .modal-box.sm { max-width: 480px; }
 .modal-box.lg { max-width: 1240px; }
@@ -406,8 +406,10 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
 .modal-x:hover { background: var(--head); color: var(--ink); }
 .modal-body { padding: 20px 24px; }
 .modal-body > p:first-child { margin-top: 0; color: var(--ink-2); }
-/* The buttons stay in reach while a long form is scrolled. */
-.modal-foot { position: sticky; bottom: 0; box-shadow: 0 -4px 12px rgba(15, 23, 42, .07); display: flex; justify-content: flex-end; gap: 8px; padding: 14px 24px; border-top: 1px solid var(--line); background: var(--head); border-radius: 0 0 14px 14px; }
+/* The buttons sit after the form, never over it: a sticky bar covered the
+   first line of the item table and the note under it. The dialog scrolls as a
+   whole instead, the way the Zoho screen does. */
+.modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 14px 24px; border-top: 1px solid var(--line); background: var(--head); border-radius: 0 0 14px 14px; }
 @keyframes fade-in { from { opacity: 0; } }
 @keyframes pop-in { from { opacity: 0; transform: translateY(10px) scale(.98); } }
 
