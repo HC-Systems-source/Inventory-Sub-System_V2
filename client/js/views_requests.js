@@ -377,7 +377,7 @@
       <div class="${st.popup ? '' : 'card'}"><div class="form-rows">
         ${mod === 'ia' ? iaHeader : toHeader}
       </div>${st.prefilled && !st.id ? '<p class="hint">Warehouse filled in from your last request — change it if this one is different.</p>' : ''}</div>
-      <div class="section-head"><h2>${mod === 'ia' ? 'Item table' : 'Lines'}</h2></div>
+      <div class="section-head"><h2>Item table</h2></div>
       ${isPair ? '<div class="alert info">Repaint / Variant Conversion: exactly two lines — the source SKU going out and the target SKU coming in. Enter both quantities as positive numbers; the source is sent as a minus.</div>' : ''}
       <div class="table-wrap lines-wrap"><table class="lines"><thead><tr>${lineHead}</tr></thead><tbody>${lineRows}</tbody></table></div>
       ${mod === 'ia' && !isPair ? '<p class="hint">Quantity: positive adds stock, negative removes stock (a write-down needs approval).</p>' : ''}`;
