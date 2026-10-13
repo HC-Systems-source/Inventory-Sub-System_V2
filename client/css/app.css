@@ -120,16 +120,17 @@ svg.ic { width: 18px; height: 18px; flex-shrink: 0; fill: none; stroke: currentC
 
 /* Adjustment header: one field per row, label on the left, like the Zoho
    "New Adjustment" screen the warehouse already works in. */
-.form-rows > div { display: flex; align-items: center; gap: 18px; padding: 7px 0; }
-.form-rows > div > label { flex: none; width: 170px; margin: 0; padding-top: 0; }
-.form-rows > div > input, .form-rows > div > select, .form-rows > div > textarea { flex: none; width: 320px; max-width: 100%; }
+.form-rows > div { display: flex; align-items: center; gap: 18px; padding: 5px 0; }
+.form-rows > div > label { flex: none; width: 180px; margin: 0; padding-top: 0; }
+.form-rows > div > input, .form-rows > div > select, .form-rows > div > textarea { flex: none; width: 360px; max-width: 100%; }
 .form-rows > div.row-top { align-items: flex-start; }
 .form-rows > div.row-top > label { padding-top: 9px; }
 .form-rows textarea { min-height: 76px; }
 .form-rows .row-extra { display: flex; align-items: center; gap: 10px; }
 .form-rows .row-extra label { margin: 0; white-space: nowrap; }
 .form-rows .row-extra input { width: 240px; }
-.radio-set { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 20px; }
+.radio-set { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 20px; }
+.radio-set .hint { flex-basis: 100%; }
 .radio-set .radio { display: inline-flex; align-items: center; gap: 7px; margin: 0; font-weight: 400; color: var(--text); cursor: pointer; }
 .radio-set .radio input { width: auto; margin: 0; }
 .radio-set .radio input:disabled { cursor: not-allowed; }
@@ -229,6 +230,17 @@ tr.filtered-out { display: none; }
 .col-item { min-width: 230px; }
 /* Read-only numbers (what is there now, what will be there after). */
 .col-read { width: 92px; text-align: right; }
+/* On a smaller screen the adjustment grid tightens instead of spilling out of
+   the dialog: the item picker must not be put inside a scrolling box or its
+   results list gets clipped. */
+@media (max-width: 1360px) {
+  .col-item { min-width: 140px; }
+  .col-read { width: 76px; }
+  .col-qty { width: 88px; }
+  .col-bin { width: 140px; }
+  .lines td, .lines th { padding-left: 6px; padding-right: 6px; }
+  .lines th { font-size: 10.5px; }
+}
 .lines td.num { text-align: right; white-space: nowrap; padding-top: 16px; }
 .lines td.num .neg { color: var(--bad); }
 .col-bin { width: 190px; }
@@ -369,7 +381,8 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
 .modal-x:hover { background: var(--head); color: var(--ink); }
 .modal-body { padding: 20px 24px; }
 .modal-body > p:first-child { margin-top: 0; color: var(--ink-2); }
-.modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 14px 24px; border-top: 1px solid var(--line); background: var(--head); border-radius: 0 0 14px 14px; }
+/* The buttons stay in reach while a long form is scrolled. */
+.modal-foot { position: sticky; bottom: 0; box-shadow: 0 -4px 12px rgba(15, 23, 42, .07); display: flex; justify-content: flex-end; gap: 8px; padding: 14px 24px; border-top: 1px solid var(--line); background: var(--head); border-radius: 0 0 14px 14px; }
 @keyframes fade-in { from { opacity: 0; } }
 @keyframes pop-in { from { opacity: 0; transform: translateY(10px) scale(.98); } }
 
