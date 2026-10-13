@@ -37,6 +37,10 @@ r.get('/meta', wrap(async (req, res) => {
       sub_reason_so_value: String(s.ia_sub_reason_so_value || '').trim(),
       allow_value_adjustment: String(s.ia_allow_value_adjustment).toLowerCase() === 'true',
     },
+    to_fields: {
+      sub_reasons: list(s.to_sub_reason_options),
+      sub_reason_so_value: String(s.to_sub_reason_so_value || '').trim(),
+    },
   });
 }));
 

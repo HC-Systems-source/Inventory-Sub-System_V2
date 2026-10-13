@@ -103,6 +103,8 @@ const SCHEMA = {
       source_wh: ['varchar', 'Source warehouse ID'],
       dest_wh: ['varchar', 'Destination warehouse ID'],
       reason_code: ['varchar', 'reason_codes.code'],
+      sub_reason: ['varchar', 'Sub-reason chosen on the form'],
+      transfer_date: ['varchar', 'Transfer date (YYYY-MM-DD) - the date sent to Zoho'],
       so_number: ['varchar', 'Sales Order number (SO Fulfillment reason)'],
       reference_no: ['varchar', 'Reference number'],
       notes: ['text', 'Notes'],

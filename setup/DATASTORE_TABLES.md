@@ -7,7 +7,7 @@ Use exactly these names (lowercase, underscores). ROWID, CREATORID, CREATEDTIME 
 
 Column settings: leave **Mandatory** and **Unique** OFF for every column. For Boolean columns set **Default value = false**. Var Char max length: 255.
 
-Total: 14 tables, 146 columns.
+Total: 14 tables, 148 columns.
 
 ## 1. `users_roles`
 
@@ -130,29 +130,31 @@ _Transfer Order requests (Section 8)_
 | 2 | `source_wh` | Var Char | Source warehouse ID |
 | 3 | `dest_wh` | Var Char | Destination warehouse ID |
 | 4 | `reason_code` | Var Char | reason_codes.code |
-| 5 | `so_number` | Var Char | Sales Order number (SO Fulfillment reason) |
-| 6 | `reference_no` | Var Char | Reference number |
-| 7 | `notes` | Text | Notes |
-| 8 | `status` | Var Char | DRAFT, BLOCKED, PENDING_APPROVAL, APPROVED, REJECTED, CANCELLED, PUSHED, TRANSFERRED, PUSH_FAILED, VERIFY_FAILED |
-| 9 | `submitter_id` | Var Char |  |
-| 10 | `submitter_name` | Var Char |  |
-| 11 | `approver_id` | Var Char |  |
-| 12 | `approver_name` | Var Char |  |
-| 13 | `decision_notes` | Text |  |
-| 14 | `finding_id` | Var Char | Finding ROWID when corrective |
-| 15 | `balances_shown` | Text | TO-7: balances shown on the confirmation screen (JSON) |
-| 16 | `confirmed_at` | DateTime | TO-7 confirmation time |
-| 17 | `zoho_to_id` | Var Char | Zoho transfer_order_id |
-| 18 | `zoho_status` | Var Char | in_transit / transferred |
-| 19 | `received_by` | Var Char | Who confirmed receipt |
-| 20 | `last_check` | Text |  |
-| 21 | `last_error` | Text |  |
-| 22 | `created_at` | DateTime |  |
-| 23 | `submitted_at` | DateTime |  |
-| 24 | `approved_at` | DateTime |  |
-| 25 | `pushed_at` | DateTime |  |
-| 26 | `verified_at` | DateTime |  |
-| 27 | `transferred_at` | DateTime |  |
+| 5 | `sub_reason` | Var Char | Sub-reason chosen on the form |
+| 6 | `transfer_date` | Var Char | Transfer date (YYYY-MM-DD) - the date sent to Zoho |
+| 7 | `so_number` | Var Char | Sales Order number (SO Fulfillment reason) |
+| 8 | `reference_no` | Var Char | Reference number |
+| 9 | `notes` | Text | Notes |
+| 10 | `status` | Var Char | DRAFT, BLOCKED, PENDING_APPROVAL, APPROVED, REJECTED, CANCELLED, PUSHED, TRANSFERRED, PUSH_FAILED, VERIFY_FAILED |
+| 11 | `submitter_id` | Var Char |  |
+| 12 | `submitter_name` | Var Char |  |
+| 13 | `approver_id` | Var Char |  |
+| 14 | `approver_name` | Var Char |  |
+| 15 | `decision_notes` | Text |  |
+| 16 | `finding_id` | Var Char | Finding ROWID when corrective |
+| 17 | `balances_shown` | Text | TO-7: balances shown on the confirmation screen (JSON) |
+| 18 | `confirmed_at` | DateTime | TO-7 confirmation time |
+| 19 | `zoho_to_id` | Var Char | Zoho transfer_order_id |
+| 20 | `zoho_status` | Var Char | in_transit / transferred |
+| 21 | `received_by` | Var Char | Who confirmed receipt |
+| 22 | `last_check` | Text |  |
+| 23 | `last_error` | Text |  |
+| 24 | `created_at` | DateTime |  |
+| 25 | `submitted_at` | DateTime |  |
+| 26 | `approved_at` | DateTime |  |
+| 27 | `pushed_at` | DateTime |  |
+| 28 | `verified_at` | DateTime |  |
+| 29 | `transferred_at` | DateTime |  |
 
 - [ ] Table created and all columns added
 

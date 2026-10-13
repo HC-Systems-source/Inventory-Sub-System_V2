@@ -33,6 +33,23 @@ Names lowercase, exactly as written. Mandatory **OFF**, Unique **OFF**, Var Char
 
 - [x] All 6 added — confirmed in the Data Store 2026-10-13
 
+## Table `to_requests` - 2 new columns (2026-10-13, Zoho transfer screen)
+
+The transfer form was given the same treatment as the adjustment one, after the
+Zoho "New Transfer Order" screen. Until these exist, saving a transfer fails.
+
+| # | Column name | Data type | What it holds |
+|---|---|---|---|
+| 1 | `sub_reason` | Var Char | Sub-reason chosen on the transfer form |
+| 2 | `transfer_date` | Var Char | Transfer date YYYY-MM-DD - the date Zoho gets |
+
+- [ ] Both added
+
+Optional, in Settings > Transfer Order rules: `to_sub_reason_options` (comma list;
+blank hides the field), `to_sub_reason_so_value` and `to_send_custom_fields`
+(left **false** until the `cf_sub_reason` / `cf_for_so` names are confirmed on the
+Zoho org - the sub-reason is written into the transfer description either way).
+
 ## Then fill in Settings → Adjustment form
 
 App → Admin → Settings → card **Adjustment form (same fields as the Zoho Creator form)**.

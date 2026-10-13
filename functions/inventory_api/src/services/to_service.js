@@ -5,8 +5,10 @@ const { rules, sourceBalances, mapLimit } = require('../guardrails/to_rules');
 const time = require('../lib/time');
 const { notify } = require('../lib/notify');
 const { forbidden, conflict, badRequest } = require('../lib/errors');
+const { boolSetting } = require('../lib/settings');
 
 const str = (v, max = 255) => String(v === undefined || v === null ? '' : v).trim().slice(0, max);
+const day = (v) => (/^\d{4}-\d{2}-\d{2}/.test(String(v || '')) ? String(v).slice(0, 10) : '');
 
 const inTransitMode = async (ctx) => String((await ctx.settings()).to_create_mode || 'in_transit').toLowerCase() !== 'transferred';
 
@@ -39,6 +41,10 @@ const service = makeService({
     source_wh: str(b.source_wh),
     dest_wh: str(b.dest_wh),
     reason_code: str(b.reason_code),
+    // The Zoho transfer screen's own fields: a sub-reason, and the date the
+    // transfer carries (not the day it happened to be submitted).
+    sub_reason: str(b.sub_reason),
+    transfer_date: day(b.transfer_date) || time.today(),
     so_number: str(b.so_number),
     reference_no: str(b.reference_no),
     notes: str(b.notes, 5000),
@@ -63,7 +69,19 @@ const service = makeService({
         return { fields: { zoho_to_id: String(existing.transfer_order_id), zoho_status: existing.status || '' } };
       }
     }
-    const payload = ctx.zoho.buildTransferPayload(request, lines, await inTransitMode(ctx));
+    const s = await ctx.settings();
+    const extra = { sendCustomFields: boolSetting(s, 'to_send_custom_fields'), forSalesOrderId: '' };
+    // "For SO #" is a lookup in Zoho, so the number has to become an ID first.
+    // A number Zoho does not know is logged and left out, never fatal.
+    if (extra.sendCustomFields && request.so_number) {
+      try {
+        extra.forSalesOrderId = await ctx.zoho.findSalesOrderIdByNumber(request.so_number);
+        if (!extra.forSalesOrderId) await log('FOR_SO_LOOKUP', { so_number: request.so_number }, { found: false }, 'MISMATCH');
+      } catch (e) {
+        await log('FOR_SO_LOOKUP', { so_number: request.so_number }, { error: e.message }, 'FAILED');
+      }
+    }
+    const payload = ctx.zoho.buildTransferPayload(request, lines, await inTransitMode(ctx), extra);
     const t = await ctx.zoho.createTransfer(payload);
     await log('CREATE_TRANSFER', payload, t, 'OK');
     return { fields: { zoho_to_id: String(t.transfer_order_id), zoho_status: t.status || '' } };

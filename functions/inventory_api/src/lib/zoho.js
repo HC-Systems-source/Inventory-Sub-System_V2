@@ -373,15 +373,22 @@ class Zoho {
 
   // ---- Transfer Orders ----
   // VERIFY: quantity_transfer, is_intransit_order, markastransferred.
-  buildTransferPayload(reqRow, lines, inTransit) {
+  buildTransferPayload(reqRow, lines, inTransit, extra = {}) {
+    const customFields = [];
+    if (extra.sendCustomFields) {
+      const cf = (api_name, label, value) => { if (String(value || '').trim()) customFields.push({ api_name, label, value: String(value).trim() }); };
+      cf('cf_sub_reason', 'Sub-Reason', reqRow.sub_reason);
+      cf('cf_for_so', 'For SO #', extra.forSalesOrderId);
+    }
     return {
       // Zoho refuses a transfer without a number (verified on the test org).
       // The request number is used, so the two systems share one reference.
       transfer_order_number: reqRow.request_no,
-      date: String(reqRow.submitted_at || '').slice(0, 10) || undefined,
+      date: String(reqRow.transfer_date || reqRow.submitted_at || '').slice(0, 10) || undefined,
       [this.f.toFrom]: reqRow.source_wh,
       [this.f.toTo]: reqRow.dest_wh,
-      description: `${reqRow.request_no} — Inventory Subsystem${reqRow.so_number ? ` — SO ${reqRow.so_number}` : ''}`,
+      description: [`${reqRow.request_no} — Inventory Subsystem`, reqRow.sub_reason, reqRow.so_number ? `SO ${reqRow.so_number}` : ''].filter(Boolean).join(' — '),
+      ...(customFields.length ? { custom_fields: customFields } : {}),
       is_intransit_order: !!inTransit,
       // Where bins are on, Zoho refuses the transfer ("Associate bin details")
       // unless each line says which bin the stock leaves and which it enters.

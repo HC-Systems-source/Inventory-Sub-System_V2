@@ -2,7 +2,7 @@
 // Transfer Order rules (architecture Section 8.3).
 const { pass, block, needsApproval, flag } = require('./engine');
 const { warehouseMap, reasonRow, skuLockRule, relatedRequests, bool } = require('./common');
-const { numSetting } = require('../lib/settings');
+const { numSetting, listSetting } = require('../lib/settings');
 const time = require('../lib/time');
 
 const itemIds = (rctx) => rctx.lines.map((l) => String(l.item_id));
@@ -42,6 +42,17 @@ const rules = [
       const problems = [];
       if (!rctx.request.source_wh) problems.push('Source warehouse is required.');
       if (!rctx.request.dest_wh) problems.push('Destination warehouse is required.');
+      const date = String(rctx.request.transfer_date || '').trim();
+      if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) problems.push('Date must be a day in the form YYYY-MM-DD.');
+      // The sub-reason is only demanded when this org has one configured.
+      const subs = listSetting(rctx.s, 'to_sub_reason_options');
+      if (subs.length) {
+        const chosen = String(rctx.request.sub_reason || '').trim();
+        if (!chosen) problems.push('Sub-reason is required.');
+        else if (!subs.includes(chosen)) problems.push(`Sub-reason "${chosen}" is not one of: ${subs.join(', ')}.`);
+        const soValue = String(rctx.s.to_sub_reason_so_value || '').trim();
+        if (soValue && chosen === soValue && !String(rctx.request.so_number || '').trim()) problems.push('For SO # is required for this sub-reason.');
+      }
       if (!rctx.lines.length) problems.push('At least one line is required.');
       rctx.lines.forEach((l, i) => {
         if (!l.item_id) problems.push(`Line ${i + 1}: item is required.`);

@@ -400,8 +400,13 @@ async function expectOk(res, label) {
   assert.ok(r.check.results.some((x) => x.rule_id === 'TO-3' && x.outcome === 'BLOCK'));
 
   // Good TO -> PUSHED (in transit) -> receive -> TRANSFERRED
-  r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', lines: [{ item_id: 'I1', sku: 'SOFA-GRY', qty: 3, source_bin: '9001', dest_bin: '9002' }], confirmed: true, balances_shown: [{ item_id: 'I1', stock_on_hand: 10 }], submit: true }), 'to ok');
+  r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', transfer_date: '2026-10-09', sub_reason: 'Branch rebalance', lines: [{ item_id: 'I1', sku: 'SOFA-GRY', qty: 3, source_bin: '9001', dest_bin: '9002' }], confirmed: true, balances_shown: [{ item_id: 'I1', stock_on_hand: 10 }], submit: true }), 'to ok');
   assert.strictEqual(r.request.status, 'PUSHED', JSON.stringify(r.check && r.check.summary));
+  // The transfer form's own date and sub-reason reach Zoho (Zoho's New Transfer Order screen)
+  const sentTo = zoho.transfers[zoho.transfers.length - 1];
+  assert.strictEqual(sentTo.date, '2026-10-09', 'transfer date is the one on the form');
+  assert.ok(/Branch rebalance/.test(sentTo.description), `sub-reason in the description: ${sentTo.description}`);
+  assert.strictEqual(sentTo.custom_fields, undefined, 'custom fields stay off until the Zoho field names are confirmed');
   // Bins chosen in the form (Zoho storage IDs) go to Zoho on each line
   const sentLine = zoho.transfers[zoho.transfers.length - 1].line_items[0];
   assert.deepStrictEqual(sentLine.from_storages, [{ storage_id: '9001', out_quantity: 3 }]);

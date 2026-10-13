@@ -129,6 +129,12 @@ svg.ic { width: 18px; height: 18px; flex-shrink: 0; fill: none; stroke: currentC
 .form-rows .row-extra { display: flex; align-items: center; gap: 10px; }
 .form-rows .row-extra label { margin: 0; white-space: nowrap; }
 .form-rows .row-extra input { width: 240px; }
+.form-rows .read-only { color: var(--ink); padding: 8px 0; }
+.form-rows .row-rule { width: 100%; height: 0; margin: 14px 0; border: 0; border-top: 1px solid var(--line); }
+/* Source and destination sit side by side with the swap between them. */
+.form-rows .row-pair { flex-wrap: wrap; }
+.form-rows .row-pair .lbl-dst { flex: none; width: auto; margin: 0 0 0 4px; }
+.form-rows .row-pair > button { flex: none; }
 .radio-set { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 20px; }
 .radio-set .hint { flex-basis: 100%; }
 .radio-set .radio { display: inline-flex; align-items: center; gap: 7px; margin: 0; font-weight: 400; color: var(--text); cursor: pointer; }
