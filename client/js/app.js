@@ -103,7 +103,39 @@
         ${stat('#/findings/IA/open', d.findings.IA, 'IA inbox', '', 'inbox')}${stat('#/findings/TO/open', d.findings.TO, 'TO inbox', '', 'inbox')}
         ${stat('#/findings/PO/open', d.findings.PO, 'PO inbox', '', 'file')}${stat('#/findings/SR/open', d.findings.SR, 'SR inbox', '', 'undo')}
         ${stat('#/locks', d.findings.locked, 'SKUs locked', true, 'lock')}
-      </div>`);
+      </div>
+      <h2>The numbers</h2>
+      <div id="charts" class="chart-grid"><p class="muted">Loading charts…</p></div>`);
+    drawCharts();
+  }
+
+  // The charts come second: the counts above are what people act on, and the
+  // chart figures are one more Data Store pass, so a slow answer must not hold
+  // the page back. A failure here leaves the dashboard standing.
+  async function drawCharts() {
+    const box = $('#charts');
+    if (!box) return;
+    let c;
+    try { c = await API.get('/dashboard/charts'); } catch (e) {
+      box.innerHTML = `<p class="muted">The charts could not be loaded. ${esc(e.message)}</p>`;
+      return;
+    }
+    if (!$('#charts')) return; // the user moved on while it loaded
+    const card = (title, sub, body) => `<div class="card chart-card"><h3>${title}</h3>${sub ? `<p class="chart-sub">${sub}</p>` : ''}${body}</div>`;
+    const whName = (id) => (((S.meta && S.meta.warehouses) || []).find((w) => String(w.id) === String(id)) || {}).name || id;
+    const reasonName = (code) => (((S.meta && S.meta.reasons) || []).find((r) => r.code === code) || {}).label || code;
+    $('#charts').innerHTML = [
+      card('Adjustments by status', `${c.totals.ia} in all`, Charts.donut(c.ia_status, { centreLabel: 'adjustments' })),
+      card('Transfers by status', `${c.totals.to} in all`, Charts.donut(c.to_status, { centreLabel: 'transfers' })),
+      card('Open findings by inbox', `${c.totals.findings_open} open of ${c.totals.findings_all}`, Charts.donut(c.findings_module, { centreLabel: 'open' })),
+      card('Raised over the last 14 days', 'Adjustments and transfers, by the day they were created',
+        Charts.columns(c.activity, [{ key: 'ia', name: 'Adjustments', colour: '#7c3aed' }, { key: 'to', name: 'Transfers', colour: '#22c55e' }])),
+      card('Adjustments by reason', 'Which reason codes are actually used',
+        Charts.bars((c.ia_reason || []).map((x) => ({ label: reasonName(x.label), value: x.value })))),
+      card('Adjustments by warehouse', 'Where stock is being corrected',
+        Charts.bars((c.ia_warehouse || []).map((x) => ({ label: whName(x.label), value: x.value })))),
+      card('Open findings by type', 'What the Balance Audit keeps finding', Charts.bars(c.findings_type, { max: 8 })),
+    ].join('');
   }
 
   async function notifications() {

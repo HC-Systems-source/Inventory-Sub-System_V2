@@ -381,6 +381,32 @@
         settings: { to_create_mode: db.settings.to_create_mode[0], flag_mode: db.settings.flag_mode[0], ia3_qty_threshold: db.settings.ia3_qty_threshold[0] },
       };
     }
+    if (path === '/dashboard/charts') {
+      const tally = (rows, key) => {
+        const m = new Map();
+        rows.forEach((r) => { const k = String((typeof key === 'function' ? key(r) : r[key]) || '').trim() || '-'; m.set(k, (m.get(k) || 0) + 1); });
+        return [...m.entries()].map(([label, value]) => ({ label, value })).sort((a, b) => b.value - a.value);
+      };
+      const open = db.findings.filter(openFinding);
+      const days = [];
+      for (let i = 13; i >= 0; i--) {
+        const d = new Date(Date.now() - i * 86400000);
+        days.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`);
+      }
+      const per = (rows) => { const m = new Map(); rows.forEach((r) => { const d = String(r.created_at || '').slice(0, 10); if (d) m.set(d, (m.get(d) || 0) + 1); }); return m; };
+      const iaDay = per(db.ia);
+      const toDay = per(db.to);
+      return {
+        ia_status: tally(db.ia, 'status'),
+        to_status: tally(db.to, 'status'),
+        ia_reason: tally(db.ia, 'reason_code'),
+        ia_warehouse: tally(db.ia, 'warehouse_id'),
+        findings_module: tally(open, 'module'),
+        findings_type: tally(open, 'finding_type'),
+        activity: days.map((d) => ({ day: d, ia: iaDay.get(d) || 0, to: toDay.get(d) || 0 })),
+        totals: { ia: db.ia.length, to: db.to.length, findings_open: open.length, findings_all: db.findings.length },
+      };
+    }
     if (path === '/dashboard') {
       const count = (rows, st) => rows.filter((r) => r.submitter_id === ME.id && st.includes(r.status)).length;
       const waiting = (rows) => rows.filter((r) => r.status === 'PENDING_APPROVAL' && r.submitter_id !== ME.id).length;

@@ -571,6 +571,44 @@ input, select, textarea { border-radius: var(--radius-sm); }
   .topbar { border-radius: 0; }
 }
 
+/* ---------- Dashboard charts ----------
+   Hand-drawn SVG and plain boxes, coloured from the theme variables so the
+   dark look needs nothing of its own. */
+.chart-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 16px; align-items: start; }
+.chart-card { margin: 0; }
+.chart-card h3 { margin: 0; font-size: 14.5px; font-weight: 600; letter-spacing: -.01em; }
+.chart-sub { margin: 3px 0 16px; font-size: 12.5px; color: var(--muted); }
+.chart-empty { margin: 18px 0 6px; color: var(--muted); font-size: 13px; }
+
+.chart-donut { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+.chart-donut svg { width: 140px; height: 140px; flex: none; }
+.chart-donut .seg { transition: opacity .12s; }
+.chart-donut svg:hover .seg { opacity: .45; }
+.chart-donut svg .seg:hover { opacity: 1; }
+.c-total { text-anchor: middle; font-size: 24px; font-weight: 700; fill: var(--ink); }
+.c-sub { text-anchor: middle; font-size: 9px; fill: var(--muted); text-transform: uppercase; letter-spacing: .08em; }
+.chart-legend { flex: 1; min-width: 130px; list-style: none; margin: 0; padding: 0; font-size: 12.5px; }
+.chart-legend li { display: flex; align-items: center; gap: 8px; padding: 3px 0; }
+.chart-legend .k { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
+.chart-legend b { font-variant-numeric: tabular-nums; }
+.dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+
+.chart-bars { list-style: none; margin: 0; padding: 0; font-size: 12.5px; }
+.chart-bars li { display: flex; align-items: center; gap: 10px; padding: 5px 0; }
+.chart-bars .k { flex: 0 0 38%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
+.chart-bars .track { flex: 1; height: 9px; border-radius: 999px; background: var(--head); overflow: hidden; }
+.chart-bars .fill { display: block; height: 100%; border-radius: 999px; transition: width .3s ease; }
+.chart-bars b { flex: none; min-width: 26px; text-align: right; font-variant-numeric: tabular-nums; }
+
+.chart-cols ul { display: flex; align-items: flex-end; gap: 6px; height: 150px; margin: 0; padding: 0; list-style: none; }
+.chart-cols li { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 6px; height: 100%; min-width: 0; }
+.chart-cols .cols { flex: 1; display: flex; align-items: flex-end; justify-content: center; gap: 2px; width: 100%; }
+.chart-cols .col { width: 44%; min-height: 2px; border-radius: 3px 3px 0 0; transition: opacity .12s; }
+.chart-cols .col:hover { opacity: .65; }
+.chart-cols .d { font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.chart-key { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 12px; font-size: 12px; color: var(--muted); }
+.chart-key span { display: inline-flex; align-items: center; gap: 6px; }
+
 .demo-tag { background: #fef3c7; color: #b45309; border-radius: 999px; padding: 3px 10px; font-size: 11px; font-weight: 600; white-space: nowrap; }
 .demo-role { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #64748b; white-space: nowrap; }
 .demo-role select { width: auto; height: 32px; font-size: 12.5px; }
@@ -989,6 +1027,32 @@ input, select, textarea { border-radius: var(--radius-sm); }
         settings: { to_create_mode: db.settings.to_create_mode[0], flag_mode: db.settings.flag_mode[0], ia3_qty_threshold: db.settings.ia3_qty_threshold[0] },
       };
     }
+    if (path === '/dashboard/charts') {
+      const tally = (rows, key) => {
+        const m = new Map();
+        rows.forEach((r) => { const k = String((typeof key === 'function' ? key(r) : r[key]) || '').trim() || '-'; m.set(k, (m.get(k) || 0) + 1); });
+        return [...m.entries()].map(([label, value]) => ({ label, value })).sort((a, b) => b.value - a.value);
+      };
+      const open = db.findings.filter(openFinding);
+      const days = [];
+      for (let i = 13; i >= 0; i--) {
+        const d = new Date(Date.now() - i * 86400000);
+        days.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`);
+      }
+      const per = (rows) => { const m = new Map(); rows.forEach((r) => { const d = String(r.created_at || '').slice(0, 10); if (d) m.set(d, (m.get(d) || 0) + 1); }); return m; };
+      const iaDay = per(db.ia);
+      const toDay = per(db.to);
+      return {
+        ia_status: tally(db.ia, 'status'),
+        to_status: tally(db.to, 'status'),
+        ia_reason: tally(db.ia, 'reason_code'),
+        ia_warehouse: tally(db.ia, 'warehouse_id'),
+        findings_module: tally(open, 'module'),
+        findings_type: tally(open, 'finding_type'),
+        activity: days.map((d) => ({ day: d, ia: iaDay.get(d) || 0, to: toDay.get(d) || 0 })),
+        totals: { ia: db.ia.length, to: db.to.length, findings_open: open.length, findings_all: db.findings.length },
+      };
+    }
     if (path === '/dashboard') {
       const count = (rows, st) => rows.filter((r) => r.submitter_id === ME.id && st.includes(r.status)).length;
       const waiting = (rows) => rows.filter((r) => r.status === 'PENDING_APPROVAL' && r.submitter_id !== ME.id).length;
@@ -1397,6 +1461,91 @@ input, select, textarea { border-radius: var(--radius-sm); }
   }
 
   window.UI = { S, esc, $, $$, icon, pill, dt, nice, shortId, evidence, facts, statusBar, has, setView, toast, modal, closeModal, formModal, ask, pageHead, req, check, act, whName, warehouseOptions, reasonOptions, reason, checkBox, table, attachItemPicker };
+})();
+
+</script>
+  <script>
+/* Small SVG charts drawn by hand.
+
+   No chart library: the app already loads from a slow warehouse connection and
+   a library would be larger than everything else here put together. These three
+   shapes cover what the dashboard needs, they take their colours from the CSS
+   variables so both themes work, and every slice carries its own <title> so the
+   figure is readable on hover and to a screen reader. */
+(function () {
+  const { esc } = UI;
+
+  // Violet first, then the status colours, then quieter tints for the long tail.
+  const PALETTE = ['#7c3aed', '#a78bfa', '#22c55e', '#f59e0b', '#ef4444', '#3b82f6', '#14b8a6', '#c084fc', '#64748b'];
+  // A status keeps the same colour wherever it appears, so the eye can follow it.
+  const STATUS_COLOUR = {
+    VERIFIED: '#22c55e', TRANSFERRED: '#22c55e', APPROVED: '#16a34a',
+    PENDING_APPROVAL: '#f59e0b', PUSHED: '#3b82f6',
+    BLOCKED: '#ef4444', PUSH_FAILED: '#dc2626', VERIFY_FAILED: '#dc2626', REJECTED: '#b91c1c',
+    DRAFT: '#94a3b8', CANCELLED: '#94a3b8',
+  };
+  const colourFor = (label, i) => STATUS_COLOUR[label] || PALETTE[i % PALETTE.length];
+
+  const nice = (s) => String(s).replace(/_/g, ' ').toLowerCase().replace(/^./, (c) => c.toUpperCase());
+  const sum = (rows) => rows.reduce((t, r) => t + Number(r.value || 0), 0);
+
+  function empty(msg) {
+    return `<p class="chart-empty">${esc(msg || 'Nothing to show yet.')}</p>`;
+  }
+
+  /* Doughnut. One ring, drawn with stroke-dasharray so there is no path maths,
+     and the total in the middle where people look first. */
+  function donut(rows, { total, centreLabel } = {}) {
+    const data = (rows || []).filter((r) => Number(r.value) > 0);
+    if (!data.length) return empty();
+    const whole = total === undefined ? sum(data) : total;
+    const r = 54;
+    const c = 2 * Math.PI * r;
+    let at = 0;
+    const ring = data.map((d, i) => {
+      const part = whole ? (Number(d.value) / whole) * c : 0;
+      const seg = `<circle class="seg" cx="70" cy="70" r="${r}" fill="none" stroke="${colourFor(d.label, i)}" stroke-width="16"
+        stroke-dasharray="${part.toFixed(2)} ${(c - part).toFixed(2)}" stroke-dashoffset="${(-at).toFixed(2)}" transform="rotate(-90 70 70)"
+        ><title>${esc(nice(d.label))}: ${d.value}</title></circle>`;
+      at += part;
+      return seg;
+    }).join('');
+    const legend = data.map((d, i) => `<li><span class="dot" style="background:${colourFor(d.label, i)}"></span>
+      <span class="k">${esc(nice(d.label))}</span><b>${d.value}</b></li>`).join('');
+    return `<div class="chart-donut"><svg viewBox="0 0 140 140" role="img" aria-label="Doughnut chart">${ring}
+      <text x="70" y="66" class="c-total">${whole}</text><text x="70" y="84" class="c-sub">${esc(centreLabel || 'total')}</text></svg>
+      <ul class="chart-legend">${legend}</ul></div>`;
+  }
+
+  /* Horizontal bars for names that need room (reasons, warehouses, finding types). */
+  function bars(rows, { max } = {}) {
+    const data = (rows || []).filter((r) => Number(r.value) > 0).slice(0, max || 6);
+    if (!data.length) return empty();
+    const top = Math.max(...data.map((d) => Number(d.value)));
+    return `<ul class="chart-bars">${data.map((d, i) => `<li>
+      <span class="k" title="${esc(nice(d.label))}">${esc(nice(d.label))}</span>
+      <span class="track"><span class="fill" style="width:${top ? (d.value / top) * 100 : 0}%;background:${colourFor(d.label, i)}"></span></span>
+      <b>${d.value}</b></li>`).join('')}</ul>`;
+  }
+
+  /* Columns over time. Two series side by side; a day with nothing still gets
+     its slot, so a quiet week looks quiet instead of disappearing. */
+  function columns(days, series) {
+    const rows = days || [];
+    if (!rows.length) return empty();
+    const top = Math.max(1, ...rows.map((d) => Math.max(...series.map((s) => Number(d[s.key]) || 0))));
+    const body = rows.map((d) => {
+      const pair = series.map((s) => {
+        const v = Number(d[s.key]) || 0;
+        return `<span class="col" style="height:${(v / top) * 100}%;background:${s.colour}"><title>${esc(d.day)} · ${esc(s.name)}: ${v}</title></span>`;
+      }).join('');
+      return `<li><span class="cols">${pair}</span><span class="d">${esc(String(d.day).slice(8))}</span></li>`;
+    }).join('');
+    const key = series.map((s) => `<span><span class="dot" style="background:${s.colour}"></span>${esc(s.name)}</span>`).join('');
+    return `<div class="chart-cols"><ul>${body}</ul><div class="chart-key">${key}</div></div>`;
+  }
+
+  window.Charts = { donut, bars, columns, colourFor, PALETTE };
 })();
 
 </script>
@@ -2733,7 +2882,39 @@ input, select, textarea { border-radius: var(--radius-sm); }
         ${stat('#/findings/IA/open', d.findings.IA, 'IA inbox', '', 'inbox')}${stat('#/findings/TO/open', d.findings.TO, 'TO inbox', '', 'inbox')}
         ${stat('#/findings/PO/open', d.findings.PO, 'PO inbox', '', 'file')}${stat('#/findings/SR/open', d.findings.SR, 'SR inbox', '', 'undo')}
         ${stat('#/locks', d.findings.locked, 'SKUs locked', true, 'lock')}
-      </div>`);
+      </div>
+      <h2>The numbers</h2>
+      <div id="charts" class="chart-grid"><p class="muted">Loading charts…</p></div>`);
+    drawCharts();
+  }
+
+  // The charts come second: the counts above are what people act on, and the
+  // chart figures are one more Data Store pass, so a slow answer must not hold
+  // the page back. A failure here leaves the dashboard standing.
+  async function drawCharts() {
+    const box = $('#charts');
+    if (!box) return;
+    let c;
+    try { c = await API.get('/dashboard/charts'); } catch (e) {
+      box.innerHTML = `<p class="muted">The charts could not be loaded. ${esc(e.message)}</p>`;
+      return;
+    }
+    if (!$('#charts')) return; // the user moved on while it loaded
+    const card = (title, sub, body) => `<div class="card chart-card"><h3>${title}</h3>${sub ? `<p class="chart-sub">${sub}</p>` : ''}${body}</div>`;
+    const whName = (id) => (((S.meta && S.meta.warehouses) || []).find((w) => String(w.id) === String(id)) || {}).name || id;
+    const reasonName = (code) => (((S.meta && S.meta.reasons) || []).find((r) => r.code === code) || {}).label || code;
+    $('#charts').innerHTML = [
+      card('Adjustments by status', `${c.totals.ia} in all`, Charts.donut(c.ia_status, { centreLabel: 'adjustments' })),
+      card('Transfers by status', `${c.totals.to} in all`, Charts.donut(c.to_status, { centreLabel: 'transfers' })),
+      card('Open findings by inbox', `${c.totals.findings_open} open of ${c.totals.findings_all}`, Charts.donut(c.findings_module, { centreLabel: 'open' })),
+      card('Raised over the last 14 days', 'Adjustments and transfers, by the day they were created',
+        Charts.columns(c.activity, [{ key: 'ia', name: 'Adjustments', colour: '#7c3aed' }, { key: 'to', name: 'Transfers', colour: '#22c55e' }])),
+      card('Adjustments by reason', 'Which reason codes are actually used',
+        Charts.bars((c.ia_reason || []).map((x) => ({ label: reasonName(x.label), value: x.value })))),
+      card('Adjustments by warehouse', 'Where stock is being corrected',
+        Charts.bars((c.ia_warehouse || []).map((x) => ({ label: whName(x.label), value: x.value })))),
+      card('Open findings by type', 'What the Balance Audit keeps finding', Charts.bars(c.findings_type, { max: 8 })),
+    ].join('');
   }
 
   async function notifications() {

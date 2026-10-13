@@ -75,6 +75,51 @@ r.get('/dashboard', wrap(async (req, res) => {
 }));
 
 // ---- Zoho lookups for the forms ----
+// Numbers behind the dashboard charts. One pass over each table, counted in
+// memory: the Data Store is billed per read, so this must not grow a query per
+// slice. Everything here is org-wide, which is what a chart is for.
+r.get('/dashboard/charts', wrap(async (req, res) => {
+  const db = req.ctx.db;
+  const [ia, to, findings] = await Promise.all([
+    db.query('SELECT status, reason_code, warehouse_id, created_at FROM ia_requests'),
+    db.query('SELECT status, reason_code, source_wh, created_at FROM to_requests'),
+    db.queryAll('findings'),
+  ]);
+
+  const tally = (rows, key) => {
+    const m = new Map();
+    rows.forEach((r2) => { const k = String((typeof key === 'function' ? key(r2) : r2[key]) || '').trim() || '—'; m.set(k, (m.get(k) || 0) + 1); });
+    return [...m.entries()].map(([label, value]) => ({ label, value })).sort((a, b) => b.value - a.value);
+  };
+
+  // The last 14 days, including the days nothing happened: a gap in a bar chart
+  // has to be a visible zero, not a missing column.
+  const days = [];
+  const today = new Date();
+  for (let i = 13; i >= 0; i--) {
+    const d = new Date(today.getTime() - i * 86400000);
+    days.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`);
+  }
+  const perDay = (rows) => {
+    const m = new Map();
+    rows.forEach((r2) => { const d = String(r2.created_at || '').slice(0, 10); if (d) m.set(d, (m.get(d) || 0) + 1); });
+    return m;
+  };
+  const iaDay = perDay(ia);
+  const toDay = perDay(to);
+
+  res.json({
+    ia_status: tally(ia, 'status'),
+    to_status: tally(to, 'status'),
+    ia_reason: tally(ia, 'reason_code'),
+    ia_warehouse: tally(ia, 'warehouse_id'),
+    findings_module: tally(findings.filter((f) => OPEN_FINDING.includes(f.status)), 'module'),
+    findings_type: tally(findings.filter((f) => OPEN_FINDING.includes(f.status)), 'finding_type'),
+    activity: days.map((d) => ({ day: d, ia: iaDay.get(d) || 0, to: toDay.get(d) || 0 })),
+    totals: { ia: ia.length, to: to.length, findings_open: findings.filter((f) => OPEN_FINDING.includes(f.status)).length, findings_all: findings.length },
+  });
+}));
+
 r.get('/zoho/items', wrap(async (req, res) => {
   const text = String(req.query.search || '').trim();
   if (text.length < 2) return res.json({ items: [] });
