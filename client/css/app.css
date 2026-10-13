@@ -51,9 +51,13 @@ svg.ic { width: 18px; height: 18px; flex-shrink: 0; fill: none; stroke: currentC
 .brand-mark { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 9px; background: linear-gradient(135deg, #6366f1, #4f46e5); color: #fff; font-weight: 700; font-size: 13px; letter-spacing: .02em; }
 .brand-text { display: flex; flex-direction: column; font-weight: 600; font-size: 14px; line-height: 1.25; }
 .brand-text small { font-weight: 400; font-size: 11px; color: var(--side-muted); }
-.sidebar { flex: 1; overflow-y: auto; padding: 8px 10px 20px; scrollbar-width: thin; scrollbar-color: #334155 transparent; }
-.sidebar h4 { margin: 18px 10px 6px; font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .09em; color: var(--side-muted); }
-.sidebar a { display: flex; align-items: center; gap: 10px; margin: 1px 0; padding: 8px 10px; border-radius: var(--radius-sm); color: var(--side-ink); text-decoration: none; font-weight: 500; font-size: 13.5px; transition: background .12s, color .12s; }
+/* The whole menu has to fit a laptop screen: Corrections and Admin sit at the
+   bottom and were being cut off, and a stray sideways scrollbar appeared
+   under them. Nothing scrolls sideways; long names are already cut with a
+   dash by .label. */
+.sidebar { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 8px 10px 12px; scrollbar-width: thin; scrollbar-color: #334155 transparent; }
+.sidebar h4 { margin: 13px 10px 5px; font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .09em; color: var(--side-muted); }
+.sidebar a { display: flex; align-items: center; gap: 10px; margin: 1px 0; padding: 6px 10px; border-radius: var(--radius-sm); color: var(--side-ink); text-decoration: none; font-weight: 500; font-size: 13.5px; transition: background .12s, color .12s; }
 .sidebar a svg.ic { color: #7c8aa3; transition: color .12s; }
 .sidebar a:hover { background: var(--side-2); color: #fff; }
 .sidebar a:hover svg.ic { color: #cbd5e1; }
