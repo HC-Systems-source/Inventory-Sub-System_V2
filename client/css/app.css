@@ -1,5 +1,5 @@
 :root {
-  --bg: #f4f6fa;
+  --bg: #f5f3fb;
   --panel: #ffffff;
   --ink: #0f172a;
   --ink-2: #334155;
@@ -7,13 +7,13 @@
   --line: #e5e9f0;
   --line-strong: #d0d7e2;
   --head: #f8fafc;
-  --side: #0f172a;
-  --side-2: #1e293b;
-  --side-ink: #cbd5e1;
-  --side-muted: #64748b;
-  --accent: #4f46e5;
-  --accent-dark: #4338ca;
-  --accent-bg: #eef2ff;
+  --side: #ffffff;
+  --side-2: #f4efff;
+  --side-ink: #475467;
+  --side-muted: #98a2b3;
+  --accent: #7c3aed;
+  --accent-dark: #6d28d9;
+  --accent-bg: #f3ebff;
   --ok: #15803d;
   --ok-bg: #dcfce7;
   --warn: #b45309;
@@ -47,26 +47,26 @@ svg.ic { width: 18px; height: 18px; flex-shrink: 0; fill: none; stroke: currentC
 /* ---------- App shell ---------- */
 .app { display: flex; min-height: 100vh; }
 .side { position: sticky; top: 0; display: flex; flex-direction: column; width: var(--side-w); height: 100vh; flex-shrink: 0; background: var(--side); color: var(--side-ink); }
-.brand { display: flex; align-items: center; gap: 12px; height: var(--topbar-h); padding: 0 18px; color: #fff; text-decoration: none; flex-shrink: 0; border-bottom: 1px solid rgba(255, 255, 255, .06); }
-.brand-mark { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 9px; background: linear-gradient(135deg, #6366f1, #4f46e5); color: #fff; font-weight: 700; font-size: 13px; letter-spacing: .02em; }
+.brand { display: flex; align-items: center; gap: 12px; height: var(--topbar-h); padding: 0 18px; color: var(--ink); text-decoration: none; flex-shrink: 0; border-bottom: 1px solid var(--line); }
+.brand-mark { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; background: linear-gradient(135deg, #a78bfa, #7c3aed); color: #fff; font-weight: 700; font-size: 13px; letter-spacing: .02em; }
 .brand-text { display: flex; flex-direction: column; font-weight: 600; font-size: 14px; line-height: 1.25; }
 .brand-text small { font-weight: 400; font-size: 11px; color: var(--side-muted); }
 /* The whole menu has to fit a laptop screen: Corrections and Admin sit at the
    bottom and were being cut off, and a stray sideways scrollbar appeared
    under them. Nothing scrolls sideways; long names are already cut with a
    dash by .label. */
-.sidebar { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 8px 10px 12px; scrollbar-width: thin; scrollbar-color: #334155 transparent; }
+.sidebar { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 8px 10px 12px; scrollbar-width: thin; scrollbar-color: #d7d2e6 transparent; }
 .sidebar h4 { margin: 13px 10px 5px; font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .09em; color: var(--side-muted); }
 .sidebar a { display: flex; align-items: center; gap: 10px; margin: 1px 0; padding: 6px 10px; border-radius: var(--radius-sm); color: var(--side-ink); text-decoration: none; font-weight: 500; font-size: 13.5px; transition: background .12s, color .12s; }
-.sidebar a svg.ic { color: #7c8aa3; transition: color .12s; }
-.sidebar a:hover { background: var(--side-2); color: #fff; }
-.sidebar a:hover svg.ic { color: #cbd5e1; }
-.sidebar a.active { background: var(--accent); color: #fff; }
-.sidebar a.active svg.ic { color: #fff; }
+.sidebar a svg.ic { color: var(--side-muted); transition: color .12s; }
+.sidebar a:hover { background: var(--side-2); color: var(--accent); }
+.sidebar a:hover svg.ic { color: var(--accent); }
+.sidebar a.active { background: var(--accent-bg); color: var(--accent); font-weight: 600; }
+.sidebar a.active svg.ic { color: var(--accent); }
 .sidebar a .label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.nav-badge { min-width: 20px; padding: 0 6px; border-radius: 10px; background: rgba(255, 255, 255, .12); color: #fff; font-size: 11px; font-weight: 600; line-height: 20px; text-align: center; }
+.nav-badge { min-width: 20px; padding: 0 6px; border-radius: 10px; background: var(--accent-bg); color: var(--accent); font-size: 11px; font-weight: 600; line-height: 20px; text-align: center; }
 .nav-badge.hot { background: #ef4444; }
-.sidebar a.active .nav-badge { background: rgba(255, 255, 255, .25); }
+.sidebar a.active .nav-badge { background: var(--accent); color: #fff; }
 .scrim { display: none; }
 
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -465,6 +465,11 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
 [data-theme="dark"] .icon-btn:hover { background: var(--head); }
 [data-theme="dark"] .badge { border-color: var(--panel); }
 [data-theme="dark"] .sidebar a svg.ic { color: #8b84b4; }
+[data-theme="dark"] .side { border-color: #221b4a; box-shadow: var(--shadow-lg); }
+[data-theme="dark"] .brand, [data-theme="dark"] .brand:hover { color: #fff; }
+[data-theme="dark"] .sidebar a.active { background: var(--accent); color: #fff; }
+[data-theme="dark"] .sidebar a.active svg.ic, [data-theme="dark"] .sidebar a:hover { color: #fff; }
+[data-theme="dark"] .nav-badge { background: rgba(255, 255, 255, .12); color: #fff; }
 [data-theme="dark"] input, [data-theme="dark"] select, [data-theme="dark"] textarea { background: var(--head); color: var(--ink); }
 [data-theme="dark"] input::placeholder, [data-theme="dark"] textarea::placeholder { color: #7d76a6; }
 [data-theme="dark"] input:hover, [data-theme="dark"] select:hover, [data-theme="dark"] textarea:hover { border-color: #4b4190; }
@@ -500,8 +505,8 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
    surfaces, corners and depth change here - no form, table or column moves. */
 :root { --radius: 16px; --radius-sm: 10px; --gutter: 14px; }
 .app { gap: var(--gutter); padding: var(--gutter); background: var(--bg); }
-.side { top: var(--gutter); height: calc(100vh - var(--gutter) * 2); border-radius: 20px; overflow: hidden; box-shadow: var(--shadow-lg); }
-.brand { border-bottom-color: rgba(255, 255, 255, .07); }
+.side { top: var(--gutter); height: calc(100vh - var(--gutter) * 2); border: 1px solid var(--line); border-radius: 20px; overflow: hidden; box-shadow: var(--shadow); }
+.brand { border-bottom-color: var(--line); }
 .main { border: 1px solid var(--line); border-radius: 20px; background: var(--panel); overflow: clip; }
 .topbar { top: 0; padding: 0 24px; background: color-mix(in srgb, var(--panel) 88%, transparent); border-radius: 20px 20px 0 0; }
 .view { padding: 26px 24px 48px; }
