@@ -60,7 +60,7 @@ const DEFAULTS = {
   llm_max_words: { value: '90', help: 'Longest answer asked for, in words' },
   llm_timeout_ms: { value: '8000', help: 'How long a QuickML call may take before it is abandoned and the plain text is used (milliseconds)' },
   llm_digest_runs: { value: '1', help: 'How many of the most recent Balance Audit runs the paragraph may talk about' },
-  llm_payload_style: { value: 'messages', help: 'Request body the QuickML endpoint expects: messages (chat), prompt or input. Confirm against the sample call in the QuickML console' },
+  llm_payload_style: { value: 'prompt', help: 'Request body the QuickML endpoint expects: prompt (the QuickML LLM call takes one prompt string), data-prompt, messages (chat) or input. Confirm against the sample call in the QuickML console' },
   llm_response_path: { value: '', help: 'Dot path to the answer in the endpoint\'s reply, e.g. data.output. BLANK = the usual fields are tried (choices.0.message.content, output, response, …)' },
   owner_ia: { value: '', help: 'OPEN-16: email of the IA module owner (receives IA findings)' },
   owner_to: { value: '', help: 'OPEN-16: email of the TO module owner' },

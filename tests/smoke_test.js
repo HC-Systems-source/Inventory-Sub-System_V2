@@ -118,7 +118,7 @@ const zoho = {
 // The fake Qwen endpoint on QuickML. `mode` is what the test is proving:
 // 'ok' answers like a chat server, 'odd' puts the text somewhere the client
 // does not know about, 'http500' refuses, 'hang' never answers (timeout).
-const quickml = { mode: 'ok', calls: 0, lastPrompt: '' };
+const quickml = { mode: 'ok', calls: 0, lastPrompt: '', lastBody: null, lastKey: undefined };
 global.fetch = async (url, opts = {}) => {
   const u = new URL(url);
   const p = u.pathname.replace('/inventory/v1', '');
@@ -126,10 +126,16 @@ global.fetch = async (url, opts = {}) => {
   const ok = (j) => ({ ok: true, status: 200, text: async () => JSON.stringify({ code: 0, ...j }), json: async () => ({ code: 0, ...j }) });
   if (u.hostname === 'quickml.test') {
     quickml.calls++;
-    quickml.lastPrompt = body && (body.messages ? body.messages[0].content : body.prompt || body.input) || '';
+    quickml.lastBody = body;
+    quickml.lastKey = opts.headers && opts.headers['X-ZIAHUB-ENDPOINT-KEY'];
+    quickml.lastPrompt = body && (body.messages ? body.messages[0].content : body.prompt || body.input || (body.data && body.data.prompt)) || '';
     const plain = (j) => ({ ok: true, status: 200, text: async () => JSON.stringify(j), json: async () => j });
     if (quickml.mode === 'http500') return { ok: false, status: 500, text: async () => 'model unavailable' };
     if (quickml.mode === 'odd') return plain({ data: { nested: { surprise: 'text in a field nobody knows' } } });
+    // The shape QuickML's own LLM serving documents.
+    if (quickml.mode === 'quickml') {
+      return plain({ status: 'success', result: [{ content: 'Last night\'s audit finished PARTIAL with nothing new. Four findings stay open and three SKUs are locked.', finish_reason: 'stop', usage: { total_tokens: 118 } }] });
+    }
     if (quickml.mode === 'hang') {
       // Resolves only when the client's AbortController fires.
       return new Promise((resolve, reject) => {
@@ -615,6 +621,17 @@ async function expectOk(res, label) {
   // The prompt carries the figures and forbids inventing any.
   assert.ok(/Balance Audit run/.test(quickml.lastPrompt), 'prompt carries the run figures');
   assert.ok(/Do not add, estimate, infer or round any number/.test(quickml.lastPrompt), 'prompt forbids new numbers');
+
+  // 2b. QuickML's own documented reply shape parses with no response path set,
+  //     and the default body style sends a single prompt string as its API takes.
+  quickml.mode = 'quickml';
+  quickml.lastBody = null;
+  dg = await digest('digest, QuickML reply shape');
+  assert.strictEqual(dg.summary_generated, true, 'result[0].content is read without llm_response_path');
+  assert.ok(/three SKUs are locked/.test(lastMail()));
+  assert.ok(quickml.lastBody && typeof quickml.lastBody.prompt === 'string', 'the default body carries a prompt string');
+  assert.ok(!quickml.lastBody.messages, 'no chat wrapper by default');
+  quickml.mode = 'ok';
 
   // 3. The Admin test button reports a working endpoint.
   r = await expectOk(await call('POST', '/api/admin/llm-test'), 'llm-test');

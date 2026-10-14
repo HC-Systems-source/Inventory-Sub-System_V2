@@ -67,9 +67,18 @@ function atPath(obj, path) {
   return String(path).split('.').reduce((o, k) => (o === null || o === undefined ? o : o[k]), obj);
 }
 
-// The shapes an OpenAI-compatible server, a plain text-generation server and
-// QuickML's own wrapper put the answer in. First string wins.
+// The shapes an answer can arrive in, most likely first. QuickML's own
+// documented reply is
+//   { "status": "success", "result": [ { "content": "…", "finish_reason": "stop" } ] }
+// so `result.0.content` leads; `result.0` as a bare string is what the older
+// predict() endpoints return. The OpenAI-compatible shapes follow, for an
+// endpoint that fronts a vLLM-style server. First string wins.
 const KNOWN_PATHS = [
+  'result.0.content',
+  'result.0.text',
+  'result.0.generated_text',
+  'result.0',
+  'result.content',
   'choices.0.message.content',
   'choices.0.text',
   'output',
@@ -98,13 +107,19 @@ function extractText(json, override) {
 }
 
 function buildBody(prompt, s, maxTokens) {
-  const style = String((s && s.llm_payload_style) || 'messages').toLowerCase();
+  const style = String((s && s.llm_payload_style) || 'prompt').toLowerCase();
   // Temperature and Max Tokens are fixed on the endpoint when it is created and
   // cannot be overridden per call, so they are not sent. max_tokens is included
   // only for a server that honours it; an endpoint that ignores it is unharmed.
-  if (style === 'prompt') return { prompt, max_tokens: maxTokens };
+  //
+  // `prompt` is the default because QuickML's own LLM call takes a single
+  // prompt string (askLlm(endpointKey, prompt)); `data-prompt` matches the
+  // wrapper its predict endpoints use; `messages` is for an endpoint fronting
+  // an OpenAI-compatible server.
+  if (style === 'data-prompt') return { data: { prompt } };
   if (style === 'input') return { input: prompt };
-  return { messages: [{ role: 'user', content: prompt }], max_tokens: maxTokens };
+  if (style === 'messages') return { messages: [{ role: 'user', content: prompt }], max_tokens: maxTokens };
+  return { prompt, max_tokens: maxTokens };
 }
 
 // Returns the model's prose, or null. NEVER throws, and never logs the prompt
@@ -133,10 +148,18 @@ async function complete(ctx, prompt, { maxWords } = {}) {
       console.error('LLM is enabled but no QuickML/Zoho OAuth credentials are set.');
       return null;
     }
+    // QuickML identifies the endpoint by a key, which the console shows beside
+    // the URL. It is sent when it is set; an endpoint that does not want it is
+    // unharmed by the extra header.
+    const key = String(config.get('QUICKML_ENDPOINT_KEY') || '').trim();
     const res = await fetch(endpointUrl(), {
       method: 'POST',
       signal: ac.signal,
-      headers: { Authorization: `Zoho-oauthtoken ${token}`, 'Content-Type': 'application/json' },
+      headers: {
+        Authorization: `Zoho-oauthtoken ${token}`,
+        'Content-Type': 'application/json',
+        ...(key ? { 'X-ZIAHUB-ENDPOINT-KEY': key } : {}),
+      },
       body: JSON.stringify(buildBody(text, s, Math.round(words * 2))),
     });
     const raw = await res.text();

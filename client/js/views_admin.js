@@ -189,7 +189,7 @@
     // Settings with a fixed set of answers get a dropdown, not a text box: a
     // mistyped "Block" or "yes" would otherwise switch a guardrail off silently.
     const PICKS = {
-      llm_payload_style: ['messages', 'prompt', 'input'],
+      llm_payload_style: ['prompt', 'data-prompt', 'messages', 'input'],
       ia4_pending_outcome: ['BLOCK', 'NEEDS_APPROVAL'],
       flag_mode: ['WARN', 'APPROVAL'],
       to_create_mode: ['in_transit', 'transferred'],
