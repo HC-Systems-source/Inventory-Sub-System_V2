@@ -6,6 +6,7 @@ Staff create **Inventory Adjustments** and **Transfer Orders** here instead of d
 - **How to set it up: `STEP_BY_STEP_CATALYST_GUIDE.md`** ← start here
 - Tables to create: `setup/DATASTORE_TABLES.md`
 - Offline test: `node tests/smoke_test.js` (from `functions/inventory_api` after `npm install`)
+- Optional AI text: `setup/QUICKML_QWEN_SETUP.md` (off by default)
 
 | Part | Catalyst component | Folder |
 |---|---|---|

@@ -7,6 +7,7 @@ const { numSetting } = require('../lib/settings');
 const { OPEN_FINDING } = require('../guardrails/common');
 const { notify, ownerEmail } = require('../lib/notify');
 const { escapeHtml } = require('../lib/notify');
+const digestSummary = require('./digest_summary');
 
 // TO-6: transfers still pending or in transit after N days.
 async function floatingTransfers(ctx) {
@@ -53,11 +54,30 @@ async function toMonitor(ctx) {
   return { overdue: overdue.length, stuck: stuck.length };
 }
 
+// The overview paragraph. Text a model wrote is always labelled as such, and
+// it sits above the lists that are the actual record — never instead of them.
+function summaryHtml(summary) {
+  if (!summary || !summary.text) return '';
+  const note = summary.generated
+    ? '<p style="font-size:12px;color:#6b7280;margin:4px 0 0">Written by Qwen from the figures in this email. The lists below are the record.</p>'
+    : '';
+  return `<p style="margin:12px 0 0">${escapeHtml(summary.text)}</p>${note}`;
+}
+
 // Morning email to each module owner: open findings and overdue items.
 async function dailyDigest(ctx) {
   const s = await ctx.settings();
   const open = await ctx.db.queryAll('findings', `status IN ${inList(OPEN_FINDING)}`);
   const overdue = await floatingTransfers(ctx);
+  // The opening paragraph: counted here, phrased by Qwen only when that is
+  // switched on. Built once for all four modules — it is about the audit run,
+  // not about one inbox — and it can never stop the digest going out.
+  let summary = { text: '', generated: false };
+  try {
+    summary = await digestSummary.build(ctx, open);
+  } catch (e) {
+    console.error('Digest summary failed, sending the digest without it:', e.message);
+  }
   const sent = [];
   for (const module of ['IA', 'TO', 'PO', 'SR']) {
     const owner = s[`owner_${module.toLowerCase()}`];
@@ -73,7 +93,7 @@ async function dailyDigest(ctx) {
       try {
         await ctx.capp.email().sendMail({
           from_email: s.mail_from, to_email: [owner], subject: `[Inventory Subsystem] ${module} daily digest — ${time.today()}`, html_mode: true,
-          content: `<p>${escapeHtml(message)}</p>${rows.length ? `<h4>Open findings</h4><ul>${rows.join('')}</ul>` : ''}${toRows.length ? `<h4>Overdue transfers (TO-6)</h4><ul>${toRows.join('')}</ul>` : ''}${s.app_url ? `<p><a href="${s.app_url}">Open the Inventory Subsystem</a></p>` : ''}`,
+          content: `<p>${escapeHtml(message)}</p>${summaryHtml(summary)}${rows.length ? `<h4>Open findings</h4><ul>${rows.join('')}</ul>` : ''}${toRows.length ? `<h4>Overdue transfers (TO-6)</h4><ul>${toRows.join('')}</ul>` : ''}${s.app_url ? `<p><a href="${s.app_url}">Open the Inventory Subsystem</a></p>` : ''}`,
         });
       } catch (e) {
         console.error('Digest email failed:', e.message);
@@ -81,7 +101,7 @@ async function dailyDigest(ctx) {
     }
     sent.push(module);
   }
-  return { sent };
+  return { sent, summary_generated: !!summary.generated };
 }
 
 module.exports = { toMonitor, dailyDigest, floatingTransfers };

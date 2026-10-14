@@ -7,7 +7,9 @@ const { ROLES, parseRoles } = require('../lib/context');
 const { DEFAULTS, loadSettings } = require('../lib/settings');
 const { checkSchema, errorText } = require('../schema');
 const config = require('../lib/config');
+const llm = require('../lib/llm');
 const samples = require('../services/samples_service');
+const digestSummary = require('../services/digest_summary');
 
 const r = express.Router();
 r.use((req, res, next) => (req.ctx.has('ADMIN') ? next() : next(forbidden('Admin only.'))));
@@ -163,6 +165,44 @@ r.post('/email-test', wrap(async (req, res) => {
     res.json({ ok: true, from: s.mail_from, to });
   } catch (e) {
     res.json({ ok: false, from: s.mail_from, to, message: errorText(e) });
+  }
+}));
+
+// Builds the digest paragraph now and reports what happened, so a wrong
+// endpoint URL, a missing scope or an unrecognised answer shape shows up here
+// instead of silently falling back at 07:00. Reads only.
+r.post('/llm-test', wrap(async (req, res) => {
+  const s = await req.ctx.settings();
+  const started = Date.now();
+  const out = {
+    enabled: String(s.llm_enabled).toLowerCase() === 'true',
+    digest_summary_on: String(s.llm_digest_summary).toLowerCase() === 'true',
+    endpoint_set: llm.configured(),
+    payload_style: s.llm_payload_style,
+    response_path: s.llm_response_path || '(the usual fields)',
+  };
+  if (!out.endpoint_set) {
+    return res.json({ ...out, ok: false, message: 'QUICKML_ENDPOINT_URL is not set in secrets.json. Create the Qwen endpoint in the QuickML console first — see setup/QUICKML_QWEN_SETUP.md.' });
+  }
+  if (!out.enabled) {
+    return res.json({ ...out, ok: false, message: 'Setting llm_enabled is false, so no call was made. Turn it on in Admin → Settings → AI summaries.' });
+  }
+  try {
+    const built = await digestSummary.build(req.ctx);
+    res.json({
+      ...out,
+      ok: built.generated,
+      ms: Date.now() - started,
+      message: built.generated
+        ? 'Qwen answered. The paragraph below is what the morning digest would carry.'
+        : 'No answer came back, so the digest would use the plain sentence below. The function logs say why (Catalyst Console → Functions → inventory_api → Logs).',
+      generated: built.generated,
+      text: built.text,
+      plain: built.plain,
+      facts: built.facts,
+    });
+  } catch (e) {
+    res.json({ ...out, ok: false, ms: Date.now() - started, message: errorText(e) });
   }
 }));
 

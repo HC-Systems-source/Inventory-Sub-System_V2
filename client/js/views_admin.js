@@ -175,6 +175,7 @@
       ['Approvals and writing to Zoho', { flag_mode: 'What a warning (FLAG) does', push_auto_retries: 'Automatic retries after a failed write', zoho_send_bins: 'Send bins to Zoho', corrective_through_lock: 'Corrections may pass the SKU lock' }],
       ['Findings and Balance Audit', { po5_bill_days: 'Received PO with no bill (days)', po5_receive_days: 'PO not received (days)', preorder_days: 'Pre-order overdue (days)', sr2_days: 'Sales return with no credit note (days)', draft_bill_qty_basis: 'Draft bill quantity', auto_resolve_on_recheck: 'Close findings no longer detected', corrective_reason_ia: 'Reason for a recommended corrective adjustment', corrective_reason_to: 'Reason for a recommended corrective transfer' }],
       ['Physical-stock checks (Balance Audit)', { negative_stock_preorder_aware: 'Ignore negative stock covered by a pre-order', phantom_outside_subsystem: 'Report adjustments made outside this subsystem', phantom_ignore_before: 'Ignore adjustments before (YYYY-MM-DD)', phantom_min_qty: 'Smallest quantity that counts', receipt_over_tolerance: 'Units over the order before a duplicate receipt', discrepancy_sum_check: 'Check that warehouses add up to the item total', discrepancy_bin_check: 'Check that bins add up to the warehouse total' }],
+      ['AI summaries (Qwen on Catalyst QuickML)', { llm_enabled: 'Use AI text at all', llm_digest_summary: 'Let Qwen write the digest paragraph', llm_max_words: 'Longest answer (words)', llm_timeout_ms: 'Give up after (milliseconds)', llm_digest_runs: 'Audit runs the paragraph may cover', llm_payload_style: 'Request body the endpoint expects', llm_response_path: 'Where the answer sits in the reply' }],
       ['People and email', { owner_ia: 'Adjustment owner (email)', owner_to: 'Transfer owner (email)', owner_po: 'Purchase Order owner (email)', owner_sr: 'Sales Return owner (email)', mail_from: 'Sender email', app_url: 'Link to this app' }],
     ];
     const known = new Set(GROUPS.flatMap(([, items]) => Object.keys(items)));
@@ -188,6 +189,7 @@
     // Settings with a fixed set of answers get a dropdown, not a text box: a
     // mistyped "Block" or "yes" would otherwise switch a guardrail off silently.
     const PICKS = {
+      llm_payload_style: ['messages', 'prompt', 'input'],
       ia4_pending_outcome: ['BLOCK', 'NEEDS_APPROVAL'],
       flag_mode: ['WARN', 'APPROVAL'],
       to_create_mode: ['in_transit', 'transferred'],
@@ -240,7 +242,9 @@
       ${section('3. Email', 'Sends one test email to your own address, from the sender set in Settings (mail_from).', '<button class="btn" id="mail" type="button">Send test email</button>', '<div id="mailOut"></div>')}
       ${section('4. Balance Audit runs', '', '', '<div id="runsOut" class="muted">Loading…</div>')}
       ${section('5. Recent Zoho writes', '', '', '<div id="pushOut" class="muted">Loading…</div>')}
-      ${section('6. Sample data', 'Fills every module with example records (marked SAMPLE) so the screens can be reviewed before Zoho is connected. Remove them before real use.',
+      ${section('6. AI summary (Qwen)', 'Builds the morning digest paragraph now, using the Qwen endpoint in your QuickML console. Reads only — nothing is sent and nothing is saved. The figures are counted by the subsystem either way; only the wording comes from the model.',
+        '<button class="btn" id="llm" type="button">Test AI summary</button>', '<div id="llmOut"></div>')}
+      ${section('7. Sample data', 'Fills every module with example records (marked SAMPLE) so the screens can be reviewed before Zoho is connected. Remove them before real use.',
         '<div class="page-actions"><button class="btn btn-plain" id="sampleClear" type="button">Remove sample data</button><button class="btn" id="sampleSeed" type="button">Add sample data</button></div>', '')}`);
     const total = (o) => Object.values(o).reduce((a, b) => a + b, 0);
     $('#sampleSeed').addEventListener('click', (e) => act(e.target, async () => {
@@ -271,6 +275,16 @@
     $('#mail').addEventListener('click', (e) => act(e.target, async () => {
       const r = await API.post('/admin/email-test');
       $('#mailOut').innerHTML = `<div class="alert ${r.ok ? 'ok' : 'bad'}">${r.ok ? `Sent from <b>${esc(r.from)}</b> to <b>${esc(r.to)}</b>. Check that inbox (and Spam).` : `<b>Not sent.</b> ${esc(r.message)}`}</div>`;
+    }));
+    $('#llm').addEventListener('click', (e) => act(e.target, async () => {
+      const r = await API.post('/admin/llm-test');
+      // Always show the plain sentence as well: it is what the digest carries
+      // when the model is off or does not answer, and it is the wording that
+      // can be relied on.
+      $('#llmOut').innerHTML = `<div class="alert ${r.ok ? 'ok' : 'bad'}">${esc(r.message)}${r.ms ? ` <span class="small">(${r.ms} ms)</span>` : ''}</div>
+        <p class="small">Switch: <b>${r.enabled ? 'on' : 'off'}</b> · Digest paragraph: <b>${r.digest_summary_on ? 'on' : 'off'}</b> · Endpoint set: <b>${r.endpoint_set ? 'yes' : 'NO'}</b> · Body: <b>${esc(r.payload_style || '')}</b> · Answer field: <b>${esc(r.response_path || '')}</b></p>
+        ${r.text ? `<div class="card" style="margin-top:12px"><h4 style="margin:0 0 6px">${r.generated ? 'Written by Qwen' : 'Plain sentence (no model)'}</h4><p style="margin:0">${esc(r.text)}</p></div>` : ''}
+        ${r.generated && r.plain && r.plain !== r.text ? `<div class="card" style="margin-top:12px"><h4 style="margin:0 0 6px">The figures it was given</h4><p class="small" style="margin:0">${esc(r.plain)}</p></div>` : ''}`;
     }));
     API.get('/admin/runs').then(({ rows }) => {
       $('#runsOut').classList.remove('muted');

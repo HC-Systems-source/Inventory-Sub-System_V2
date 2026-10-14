@@ -52,6 +52,16 @@ const DEFAULTS = {
   corrective_reason_ia: { value: '', help: 'Reason code filled in on a corrective adjustment the system recommends from a finding. BLANK = filled in only when there is a single adjustment reason' },
   corrective_reason_to: { value: '', help: 'Reason code filled in on a corrective transfer the system recommends from a finding. BLANK = filled in only when there is a single transfer reason' },
   zoho_send_bins: { value: 'false', help: 'Send bin data in the Zoho payload. Turn on only after the bin payload is verified on the test org' },
+  // ---- AI summaries (Qwen on Catalyst QuickML). Off by default: a model may
+  // phrase figures the subsystem has already worked out, and nothing else. No
+  // guardrail, finding, severity or Zoho write passes through it. ----
+  llm_enabled: { value: 'false', help: 'Master switch for AI text. OFF means no QuickML call is ever made, whatever the settings below say' },
+  llm_digest_summary: { value: 'false', help: 'Let Qwen write the opening paragraph of the morning digest from the Balance Audit figures. A failure or a timeout falls back to the plain sentence, so the digest always goes out' },
+  llm_max_words: { value: '90', help: 'Longest answer asked for, in words' },
+  llm_timeout_ms: { value: '8000', help: 'How long a QuickML call may take before it is abandoned and the plain text is used (milliseconds)' },
+  llm_digest_runs: { value: '1', help: 'How many of the most recent Balance Audit runs the paragraph may talk about' },
+  llm_payload_style: { value: 'messages', help: 'Request body the QuickML endpoint expects: messages (chat), prompt or input. Confirm against the sample call in the QuickML console' },
+  llm_response_path: { value: '', help: 'Dot path to the answer in the endpoint\'s reply, e.g. data.output. BLANK = the usual fields are tried (choices.0.message.content, output, response, …)' },
   owner_ia: { value: '', help: 'OPEN-16: email of the IA module owner (receives IA findings)' },
   owner_to: { value: '', help: 'OPEN-16: email of the TO module owner' },
   owner_po: { value: '', help: 'OPEN-16: email of the PO module owner' },

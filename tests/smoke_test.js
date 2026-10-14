@@ -15,6 +15,12 @@ process.env.SUBSYSTEM_SECRET = 'test-secret-0123456789';
 process.env.BOOTSTRAP_ADMIN_EMAIL = 'admin@test.local';
 process.env.ZOHO_LOCATION_MODE = 'locations';
 process.env.PREVIEW_LOGIN = 'off'; // the test exercises real role checks
+// Qwen on QuickML: the endpoint and the OAuth credentials the client needs
+// before it will make a call at all (llm.js returns null without them).
+process.env.QUICKML_ENDPOINT_URL = 'https://quickml.test/llm/v1/endpoint/qwen14b';
+process.env.ZOHO_CLIENT_ID = 'test-client';
+process.env.ZOHO_CLIENT_SECRET = 'test-secret';
+process.env.ZOHO_REFRESH_TOKEN = 'test-refresh';
 
 // ---------------- Fake DataStore + ZCQL ----------------
 const tables = {};
@@ -109,11 +115,31 @@ const zoho = {
     line_items: [{ line_item_id: 'L1', item_id: 'I1', quantity: 5, quantity_received: 3, quantity_billed: 0, rate: 100, account_id: 'A1' }],
   },
 };
+// The fake Qwen endpoint on QuickML. `mode` is what the test is proving:
+// 'ok' answers like a chat server, 'odd' puts the text somewhere the client
+// does not know about, 'http500' refuses, 'hang' never answers (timeout).
+const quickml = { mode: 'ok', calls: 0, lastPrompt: '' };
 global.fetch = async (url, opts = {}) => {
   const u = new URL(url);
   const p = u.pathname.replace('/inventory/v1', '');
   const body = opts.body ? JSON.parse(opts.body) : null;
   const ok = (j) => ({ ok: true, status: 200, text: async () => JSON.stringify({ code: 0, ...j }), json: async () => ({ code: 0, ...j }) });
+  if (u.hostname === 'quickml.test') {
+    quickml.calls++;
+    quickml.lastPrompt = body && (body.messages ? body.messages[0].content : body.prompt || body.input) || '';
+    const plain = (j) => ({ ok: true, status: 200, text: async () => JSON.stringify(j), json: async () => j });
+    if (quickml.mode === 'http500') return { ok: false, status: 500, text: async () => 'model unavailable' };
+    if (quickml.mode === 'odd') return plain({ data: { nested: { surprise: 'text in a field nobody knows' } } });
+    if (quickml.mode === 'hang') {
+      // Resolves only when the client's AbortController fires.
+      return new Promise((resolve, reject) => {
+        const onAbort = () => { const e = new Error('aborted'); e.name = 'AbortError'; reject(e); };
+        if (opts.signal.aborted) return onAbort();
+        opts.signal.addEventListener('abort', onAbort);
+      });
+    }
+    return plain({ choices: [{ message: { role: 'assistant', content: 'Last night\'s audit finished PARTIAL with nothing new. Four findings stay open and three SKUs are locked.' } }] });
+  }
   if (p === '/oauth/v2/token') return ok({ access_token: 'fresh-token', expires_in: 3600 });
   // Zoho answers code 57 for a token it has dropped; the client must fetch a new one and retry
   if (zoho.dropTokenOnce) { zoho.dropTokenOnce = false; zoho.dropped = (zoho.dropped || 0) + 1; return { ok: false, status: 401, text: async () => JSON.stringify({ code: 57, message: 'You are not authorized to perform this operation' }) }; }
@@ -561,7 +587,78 @@ async function expectOk(res, label) {
   s = await expectOk(await call('POST', '/api/system/jobs/to-monitor', {}, SYS), 'to-monitor');
   assert.strictEqual(s.stuck, 1, 'interrupted push reported');
   assert.ok(tables.notifications.some((n) => n.type === 'IA_PUSH_INTERRUPTED' && n.reference === 'IA-STUCK-1'));
-  await expectOk(await call('POST', '/api/system/jobs/daily-digest', {}, SYS), 'digest');
+  // ---- Morning digest, and the Qwen paragraph on top of it ----------------
+  // The rule being proved throughout: the figures are the subsystem's, the
+  // wording may be the model's, and the digest goes out either way.
+  as(ADMIN);
+  await expectOk(await call('PUT', '/api/admin/settings', { values: { owner_ia: 'ia.owner@test.local' } }), 'owner_ia');
+  const lastMail = () => sentMails[sentMails.length - 1].content;
+  const digest = async (what) => expectOk(await call('POST', '/api/system/jobs/daily-digest', {}, SYS), what);
+
+  // 1. Off by default: no call is made at all, and the plain sentence is used.
+  quickml.calls = 0;
+  let dg = await digest('digest, model off');
+  assert.strictEqual(dg.summary_generated, false, 'no model text while llm_enabled is false');
+  assert.strictEqual(quickml.calls, 0, 'QuickML must not be called while the switch is off');
+  assert.ok(/finding/.test(lastMail()), 'digest still carries the figures');
+  assert.ok(!/Written by Qwen/.test(lastMail()), 'nothing is labelled as generated');
+
+  // 2. Switched on: the model writes the paragraph, labelled as generated.
+  await expectOk(await call('PUT', '/api/admin/settings', { values: { llm_enabled: 'true', llm_digest_summary: 'true', llm_timeout_ms: '1000' } }), 'llm on');
+  quickml.mode = 'ok';
+  quickml.calls = 0;
+  dg = await digest('digest, model on');
+  assert.strictEqual(dg.summary_generated, true, 'model text used');
+  assert.strictEqual(quickml.calls, 1, 'one call for the whole digest, not one per module');
+  assert.ok(/three SKUs are locked/.test(lastMail()), 'the model paragraph is in the email');
+  assert.ok(/Written by Qwen from the figures in this email/.test(lastMail()), 'generated text is labelled');
+  // The prompt carries the figures and forbids inventing any.
+  assert.ok(/Balance Audit run/.test(quickml.lastPrompt), 'prompt carries the run figures');
+  assert.ok(/Do not add, estimate, infer or round any number/.test(quickml.lastPrompt), 'prompt forbids new numbers');
+
+  // 3. The Admin test button reports a working endpoint.
+  r = await expectOk(await call('POST', '/api/admin/llm-test'), 'llm-test');
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(r.generated, true);
+  assert.ok(r.plain && /Balance Audit run|No Balance Audit run/.test(r.plain), 'the figures it was given are shown too');
+
+  // 4. The endpoint refuses: the digest still goes out, on the plain sentence.
+  quickml.mode = 'http500';
+  dg = await digest('digest, endpoint 500');
+  assert.strictEqual(dg.summary_generated, false, 'fails open on a 500');
+  assert.ok(/finding/.test(lastMail()) && !/Written by Qwen/.test(lastMail()), 'plain sentence, no label');
+
+  // 5. The endpoint times out: same again, and the wait is bounded.
+  quickml.mode = 'hang';
+  let started = Date.now();
+  dg = await digest('digest, endpoint hangs');
+  assert.strictEqual(dg.summary_generated, false, 'fails open on a timeout');
+  assert.ok(Date.now() - started < 6000, 'the timeout is honoured, the job is not held up');
+
+  // 6. An answer shape the client does not know: fails open, then is reached
+  //    through llm_response_path without a code change.
+  quickml.mode = 'odd';
+  dg = await digest('digest, unknown answer shape');
+  assert.strictEqual(dg.summary_generated, false, 'an unrecognised shape is not guessed at');
+  await expectOk(await call('PUT', '/api/admin/settings', { values: { llm_response_path: 'data.nested.surprise' } }), 'response path');
+  dg = await digest('digest, answer shape from settings');
+  assert.strictEqual(dg.summary_generated, true, 'llm_response_path reaches the text');
+  assert.ok(/text in a field nobody knows/.test(lastMail()));
+
+  // 7. The master switch overrides the surface switch.
+  await expectOk(await call('PUT', '/api/admin/settings', { values: { llm_enabled: 'false' } }), 'llm master off');
+  quickml.mode = 'ok';
+  quickml.calls = 0;
+  dg = await digest('digest, master switch off');
+  assert.strictEqual(dg.summary_generated, false);
+  assert.strictEqual(quickml.calls, 0, 'llm_enabled=false stops every call');
+  r = await expectOk(await call('POST', '/api/admin/llm-test'), 'llm-test, switch off');
+  assert.strictEqual(r.ok, false);
+  assert.strictEqual(quickml.calls, 0);
+
+  // 8. The audit record never carries generated text.
+  assert.ok(!tables.guardrail_audit_log.some((a) => JSON.stringify(a).includes('three SKUs are locked')), 'no model text in guardrail_audit_log');
+  assert.ok(!tables.findings.some((f) => String(f.evidence || '').includes('three SKUs are locked')), 'no model text in a finding\'s evidence');
 
   // Audit log is written for every check
   assert.ok(tables.guardrail_audit_log.length > 30);
