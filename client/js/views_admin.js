@@ -234,6 +234,56 @@
     }));
   }
 
+  // Balance Audit writes its notes as "Zoho API calls: N. <check> failed: <the
+  // whole exception> | ...", so a run with a problem put raw JSON and a Zoho
+  // document id in the table. Evidence reads in plain words here; the raw text
+  // stays one click away, because whoever chases the error still needs it.
+  const CHECK_LABELS = {
+    check_draft_adjustments: 'Draft adjustments',
+    check_negative_stock: 'Negative stock',
+    check_phantom_adjustments: 'Phantom adjustments',
+    check_purchase_orders: 'Purchase orders',
+    check_purchase_receipts: 'Purchase receipts',
+    check_sales_returns: 'Sales returns',
+    check_transfer_from_negative_source: 'Transfer from a negative source',
+    check_unexplained_discrepancy: 'Unexplained discrepancy',
+    check_wrong_warehouse_so: 'Wrong-warehouse sales orders',
+  };
+
+  // Zoho's own words where it gave any, the HTTP status where it gave one.
+  function shortReason(raw) {
+    const s = String(raw || '').replace(/\s+/g, ' ').trim();
+    const msg = (s.match(/"message"\s*:\s*"([^"]+)"/) || [])[1] || '';
+    const code = (s.match(/\((\d{3})\)/) || [])[1] || '';
+    let out = msg || s;
+    if (/not authoriz|not authoris/i.test(out)) out = 'Zoho refused the read: not authorised';
+    if (out.length > 140) out = `${out.slice(0, 137)}…`;
+    return code ? `${out} (${code})` : out;
+  }
+
+  function runNotes(raw) {
+    const text = String(raw === undefined || raw === null ? '' : raw).trim();
+    if (!text) return '';
+    const calls = (text.match(/Zoho API calls:\s*(\d+)/) || [])[1];
+    const rest = text.replace(/Zoho API calls:\s*\d+\.?/, '').trim();
+    const fails = [];
+    const plain = [];
+    rest.split('|').map((p) => p.trim()).filter(Boolean).forEach((p) => {
+      const m = p.match(/^(check_[a-z_]+)\s+failed:\s*([\s\S]*)$/);
+      if (m) fails.push({ label: CHECK_LABELS[m[1]] || nice(m[1].replace(/^check_/, '')), reason: shortReason(m[2]) });
+      else plain.push(p);
+    });
+    const head = [calls ? `${calls} Zoho API call${calls === '1' ? '' : 's'}` : '', ...plain].filter(Boolean).join(' · ');
+    if (!fails.length) return esc(head);
+    const unauthorised = fails.some((f) => /not authorised/.test(f.reason));
+    return `${head ? `<div>${esc(head)}</div>` : ''}
+      <div style="margin-top:6px"><b>${fails.length} check${fails.length === 1 ? '' : 's'} could not run</b>, so this run is not a complete picture.</div>
+      <ul style="margin:4px 0 0;padding-left:18px">${fails.map((f) => `<li>${esc(f.label)} — ${esc(f.reason)}</li>`).join('')}</ul>
+      ${unauthorised ? '<p class="hint" style="margin:6px 0 0">A 401 here means the Balance Audit token is missing that read scope — add it with the live-org Self Client.</p>' : ''}
+      <button type="button" class="btn-link" data-raw style="margin-top:6px">Show what Zoho said</button>
+      <pre class="mono" hidden style="white-space:pre-wrap;word-break:break-word;margin:6px 0 0;font-size:11px">${esc(text)}</pre>`;
+  }
+
   async function health() {
     const section = (title, help, btn, out) => `<div class="card"><div class="section-head" style="margin-top:0"><div><h2>${title}</h2>${help ? `<p class="page-sub">${help}</p>` : ''}</div>${btn || ''}</div>${out}</div>`;
     setView(`${pageHead('System Health', { sub: 'Checks to run after every deploy and before go-live.' })}
@@ -290,7 +340,14 @@
       $('#runsOut').classList.remove('muted');
       $('#runsOut').innerHTML = table(['Run', 'Started', 'Finished', 'Status', ['New', 'num'], ['Updated', 'num'], ['Auto-resolved', 'num'], 'Notes'],
         rows.slice(0, 30).map((x) => `<tr><td class="mono">${esc(x.run_id)}</td><td class="nowrap">${dt(x.started_at)}</td><td class="nowrap">${dt(x.finished_at)}</td><td>${pill(x.status)}</td>
-        <td class="num">${esc(x.findings_new)}</td><td class="num">${esc(x.findings_updated)}</td><td class="num">${esc(x.findings_auto_resolved)}</td><td class="small">${esc(x.notes)}</td></tr>`), 'No runs yet.');
+        <td class="num">${esc(x.findings_new)}</td><td class="num">${esc(x.findings_updated)}</td><td class="num">${esc(x.findings_auto_resolved)}</td><td class="small">${runNotes(x.notes)}</td></tr>`), 'No runs yet.');
+      // "Show what Zoho said" reveals the raw text for the one run, for anyone
+      // who has to chase the error itself.
+      $$('#runsOut [data-raw]').forEach((b) => b.addEventListener('click', () => {
+        const box = b.nextElementSibling;
+        box.hidden = !box.hidden;
+        b.textContent = box.hidden ? 'Show what Zoho said' : 'Hide what Zoho said';
+      }));
     }).catch((e) => { $('#runsOut').textContent = e.message; });
     API.get('/admin/push-log').then(({ rows }) => {
       $('#pushOut').classList.remove('muted');
