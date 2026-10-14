@@ -33,19 +33,60 @@ QuickML is only served from the **US, IN and EU** data centres. This project is
 on the US DC (`catalystserverless.com`), so it is available.
 
 1. Catalyst Console → your project → **QuickML**.
-2. Open **LLM serving** and deploy **Qwen 2.5 – 14B Instruct**
-   (the Coder and Vision-Language models are the wrong tool here).
+2. Open **LLM Serving**. The catalogue now offers two models, and
+   **Qwen 2.5 – 14B Instruct no longer exists**. Pick
+   **Qwen 3.6 – 35B Vision Language** (35B total, 3B active, 8-bit; its text
+   input cap is 3k tokens, which this prompt sits well inside). The other
+   option, GLM-4.7-Flash, is the text-native model with a 200k window.
 3. Set **Temperature low** — 0.1–0.2. These are stock figures; you want the
    same input to read the same way each morning. **Temperature and Max Tokens
    are fixed when the endpoint is created and cannot be overridden per call**,
-   which is why they are not in the subsystem's settings.
-4. Copy the **endpoint URL**, and note the **OAuth scope** the console shows
-   for calling it.
-5. Copy the console's **sample request and reply** — you need them for step 3
-   below.
+   which is why they are not in the subsystem's settings. Put the writing rules
+   in **Instructions (System Prompt)** and leave **Your Prompt** empty — the
+   subsystem sends the prompt. Leave **Conversation Mode** off: each digest is
+   a single shot with no history.
+4. Save the parameters as a **configuration**, then **Create Endpoint** from
+   it. The endpoint shows **Publish Status: Published** when it is live.
+5. Copy the **endpoint URL** and the **header** the console lists under its
+   integration details, and note the **OAuth scope** it shows.
+
+The console's sample request body for an LLM endpoint is:
+
+```json
+{ "images": ["<base64-encoded image>"], "prompt": "<Optional if saved in the configuration>" }
+```
+
+which is why `llm_payload_style` defaults to `prompt` and the subsystem sends
+`{"prompt": "…"}` and nothing else. `images` is never sent.
 
 QuickML bills its own credits, separately from the Catalyst Lite allowances in
 `SUBSYSTEM_AND_DEPLOYMENT_PLAN.md`. The digest makes **one call a day**.
+
+## What already exists (created 14 Oct 2026, Development)
+
+The endpoint has been created in the console and is live:
+
+| | |
+|---|---|
+| Endpoint / configuration name | `inventory-digest-paragraph` |
+| Endpoint id (from the console URL) | `4819000000005004` |
+| Model | Qwen 3.6 - 35B Vision Language (`VL-Qwen3.6-35B-A3B`) |
+| Endpoint type | LLM |
+| Publish status | **Published** |
+| Temperature / Max Tokens | 0.15 / 250 |
+| Top-P / Top-K | 0.9 / 50 |
+| Conversation mode | Disabled (single shot) |
+| Your Prompt (default) | empty - the subsystem sends the prompt |
+
+The system prompt saved on it is the writing rules: use only the figures given,
+never add, estimate, infer or round a number, no causes, no blame, no
+recommended actions, say plainly when a SKU is locked, one short paragraph of
+at most 90 words, no greeting or sign-off.
+
+**Still to fill in:** `QUICKML_ENDPOINT_URL` (and `QUICKML_ENDPOINT_KEY` if the
+console lists a key header) in `functions/inventory_api/secrets.json`. They are
+on the endpoint's own page in the console, under its integration details. Until
+they are set the subsystem makes no call and the digest uses the plain sentence.
 
 ## 2. Put the endpoint in secrets.json
 

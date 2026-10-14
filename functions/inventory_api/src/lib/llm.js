@@ -119,7 +119,10 @@ function buildBody(prompt, s, maxTokens) {
   if (style === 'data-prompt') return { data: { prompt } };
   if (style === 'input') return { input: prompt };
   if (style === 'messages') return { messages: [{ role: 'user', content: prompt }], max_tokens: maxTokens };
-  return { prompt, max_tokens: maxTokens };
+  // The console's own sample body for an LLM endpoint is {"images": [...],
+  // "prompt": "..."} and nothing else, so nothing else is sent: Max Tokens is
+  // already fixed on the endpoint, and an unexpected field risks a refusal.
+  return { prompt };
 }
 
 // Returns the model's prose, or null. NEVER throws, and never logs the prompt
