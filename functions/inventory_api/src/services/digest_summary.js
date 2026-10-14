@@ -15,6 +15,21 @@ const llm = require('../lib/llm');
 
 const MODULES = ['IA', 'TO', 'PO', 'SR'];
 
+// SKUs typed into Zoho sometimes carry a stray tab or double space (the same
+// cleaning services/investigation.js does). A raw tab must never reach an email.
+const clean = (v) => String(v === undefined || v === null ? '' : v).replace(/\s+/g, ' ').trim();
+
+// A run's `notes` is diagnostic text — Zoho API counts, and the full body of any
+// error, document ids and JSON included. None of that belongs in a module
+// owner's morning email, and none of it is a figure to hand a model. What the
+// owner needs is whether the run was complete, so the failures are counted and
+// the detail is left in the Admin → System Health runs table.
+function notesSummary(notes) {
+  const failed = (String(notes || '').match(/\bfailed:/g) || []).length;
+  if (!failed) return '';
+  return ` ${failed} of its checks could not run, so the run is not a complete picture.`;
+}
+
 // Everything the paragraph is allowed to talk about, counted from the Data
 // Store in one pass. Deterministic: the same data gives the same facts.
 async function runFacts(ctx, openFindings) {
@@ -34,7 +49,7 @@ async function runFacts(ctx, openFindings) {
     byType[t] = (byType[t] || 0) + 1;
   }
   const locked = open.filter((f) => f.blocks_sku === true || String(f.blocks_sku) === 'true');
-  const lockedSkus = [...new Set(locked.map((f) => String(f.sku || '').trim()).filter(Boolean))];
+  const lockedSkus = [...new Set(locked.map((f) => clean(f.sku)).filter(Boolean))];
 
   return {
     as_of: time.now(),
@@ -69,8 +84,7 @@ function factsText(f) {
   const last = f.runs[0];
   if (last) {
     const when = String(last.started_at || '').slice(0, 16) || 'unknown time';
-    bits.push(`Balance Audit run ${last.run_id} (${when}) finished ${last.status}: ${last.findings_new} new, ${last.findings_updated} updated, ${last.findings_auto_resolved} auto-resolved.`);
-    if (last.notes) bits.push(`Run notes: ${last.notes}`);
+    bits.push(`Balance Audit run ${last.run_id} (${when}) finished ${last.status}: ${last.findings_new} new, ${last.findings_updated} updated, ${last.findings_auto_resolved} auto-resolved.${notesSummary(last.notes)}`);
   } else {
     bits.push('No Balance Audit run has been recorded yet.');
   }

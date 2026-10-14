@@ -181,29 +181,34 @@ r.post('/llm-test', wrap(async (req, res) => {
     payload_style: s.llm_payload_style,
     response_path: s.llm_response_path || '(the usual fields)',
   };
-  if (!out.endpoint_set) {
-    return res.json({ ...out, ok: false, message: 'QUICKML_ENDPOINT_URL is not set in secrets.json. Create the Qwen endpoint in the QuickML console first — see setup/QUICKML_QWEN_SETUP.md.' });
-  }
-  if (!out.enabled) {
-    return res.json({ ...out, ok: false, message: 'Setting llm_enabled is false, so no call was made. Turn it on in Admin → Settings → AI summaries.' });
-  }
+  // The figures are built whatever the switches say: they need no endpoint and
+  // no model, and they are what the digest carries today. Only the last step —
+  // asking Qwen to phrase them — depends on any of the settings above.
+  let built;
   try {
-    const built = await digestSummary.build(req.ctx);
-    res.json({
-      ...out,
-      ok: built.generated,
-      ms: Date.now() - started,
-      message: built.generated
-        ? 'Qwen answered. The paragraph below is what the morning digest would carry.'
-        : 'No answer came back, so the digest would use the plain sentence below. The function logs say why (Catalyst Console → Functions → inventory_api → Logs).',
-      generated: built.generated,
-      text: built.text,
-      plain: built.plain,
-      facts: built.facts,
-    });
+    built = await digestSummary.build(req.ctx);
   } catch (e) {
-    res.json({ ...out, ok: false, ms: Date.now() - started, message: errorText(e) });
+    return res.json({ ...out, ok: false, ms: Date.now() - started, message: errorText(e) });
   }
+  const message = !out.endpoint_set
+    ? 'No endpoint yet: QUICKML_ENDPOINT_URL is not set in secrets.json, so no call was made. The sentence below is what the morning digest carries as it stands — check the figures in it are right. See setup/QUICKML_QWEN_SETUP.md.'
+    : !out.enabled
+      ? 'Setting llm_enabled is false, so no call was made. The sentence below is what the morning digest carries. Turn the setting on in Admin → Settings → AI summaries.'
+      : !out.digest_summary_on
+        ? 'Setting llm_digest_summary is false, so no call was made. The sentence below is what the morning digest carries.'
+        : built.generated
+          ? 'Qwen answered. The paragraph below is what the morning digest would carry, and the figures it was given are underneath.'
+          : 'No answer came back, so the digest would use the plain sentence below. The function logs say why (Catalyst Console → Functions → inventory_api → Logs).';
+  res.json({
+    ...out,
+    ok: built.generated,
+    ms: Date.now() - started,
+    message,
+    generated: built.generated,
+    text: built.text,
+    plain: built.plain,
+    facts: built.facts,
+  });
 }));
 
 // CLAIM rows are the push lock (services/requests.js), not writes to Zoho.

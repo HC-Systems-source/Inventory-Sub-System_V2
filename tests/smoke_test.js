@@ -622,6 +622,28 @@ async function expectOk(res, label) {
   assert.ok(/Balance Audit run/.test(quickml.lastPrompt), 'prompt carries the run figures');
   assert.ok(/Do not add, estimate, infer or round any number/.test(quickml.lastPrompt), 'prompt forbids new numbers');
 
+  // 2a. Dirty live data must not reach the email or the model: a SKU carrying a
+  //     stray tab (Zoho lets those through) and a run whose notes hold a raw
+  //     Zoho error body with document ids and JSON. Both were found on the real
+  //     dev app on 14 Oct.
+  tables.balance_audit_runs.push({
+    ROWID: nextId++, run_id: 'BA-DIRTY-1', status: 'PARTIAL', started_at: '2099-01-01 01:00:00',
+    findings_new: 0, findings_updated: 2, findings_auto_resolved: 0,
+    notes: 'Zoho API calls: 23. check_purchase_receipts failed: Zoho GET /purchasereceives/1484157000000114056 failed (401): {"code":57,"message":"You are not authorized"} | check_wrong_warehouse_so failed: Zoho GET /salesorders failed (401): {"code":57}',
+  });
+  tables.findings.push({
+    ROWID: nextId++, finding_type: 'PHANTOM_ADJUSTMENT', module: 'IA', status: 'OPEN',
+    sku: '10916P-GLD\t1', item_id: 'I9', warehouse_id: 'W1', blocks_sku: true,
+    dedup_key: 'DIRTY|10916P-GLD|W1', first_seen: '2099-01-01 01:00:00',
+  });
+  quickml.mode = 'ok';
+  r = await expectOk(await call('POST', '/api/admin/llm-test'), 'llm-test, dirty data');
+  assert.ok(!/\t/.test(r.plain), 'no raw tab reaches the sentence');
+  assert.ok(!/\t/.test(quickml.lastPrompt), 'no raw tab reaches the model');
+  assert.ok(!/purchasereceives\/\d+|"code":57|Zoho API calls/.test(r.plain), 'raw Zoho error bodies stay out of the sentence');
+  assert.ok(/2 of its checks could not run/.test(r.plain), 'failed checks are counted instead');
+  assert.ok(r.facts.runs[0].notes, 'the full notes are still kept in the facts for the Health screen');
+
   // 2b. QuickML's own documented reply shape parses with no response path set,
   //     and the default body style sends a single prompt string as its API takes.
   quickml.mode = 'quickml';
