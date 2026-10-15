@@ -84,17 +84,52 @@ function factsText(f) {
   const last = f.runs[0];
   if (last) {
     const when = String(last.started_at || '').slice(0, 16) || 'unknown time';
-    bits.push(`Balance Audit run ${last.run_id} (${when}) finished ${last.status}: ${last.findings_new} new, ${last.findings_updated} updated, ${last.findings_auto_resolved} auto-resolved.${notesSummary(last.notes)}`);
+    // The run id is for support, not for a picker reading this over coffee.
+    const counts = [
+      last.findings_new ? `${last.findings_new} new` : '',
+      last.findings_updated ? `${last.findings_updated} still open` : '',
+      last.findings_auto_resolved ? `${last.findings_auto_resolved} closed by itself` : '',
+    ].filter(Boolean).join(', ') || 'nothing new';
+    bits.push(`The overnight check (${when}) finished ${statusWords(last.status)}: ${counts}.${notesSummary(last.notes)}`);
   } else {
     bits.push('No Balance Audit run has been recorded yet.');
   }
   bits.push(`${plural(f.open_total, 'finding', 'findings')} open in all (IA ${f.open_by_module.IA}, TO ${f.open_by_module.TO}, PO ${f.open_by_module.PO}, SR ${f.open_by_module.SR}).`);
   const types = Object.entries(f.open_by_type).sort((a, b) => b[1] - a[1]).slice(0, 5);
-  if (types.length) bits.push(`By type: ${types.map(([t, n]) => `${t} ${n}`).join(', ')}.`);
+  if (types.length) bits.push(`That is ${types.map(([t, n]) => `${n} ${typeWords(t, n)}`).join(', ')}.`);
   if (f.skus_locked) bits.push(`${plural(f.skus_locked, 'SKU is', 'SKUs are')} locked${f.locked_skus.length ? ` (${f.locked_skus.join(', ')})` : ''} — no adjustment or transfer can be submitted for those except from inside the finding.`);
   if (f.oldest_open_days > 0) bits.push(`The oldest open finding was first seen ${plural(f.oldest_open_days, 'day', 'days')} ago.`);
   return bits.join(' ');
 }
+
+// The email goes to warehouse staff, so a finding is named the way a person
+// would say it, not by its database constant. Anything unmapped falls back to
+// the constant with its underscores opened out, so a new type still reads.
+const TYPE_WORDS = {
+  // [one, many] - a count of 1 must not read "1 adjustments".
+  PO_RECEIVED_NO_BILL: ['received with no bill', 'received with no bill'],
+  PO_NOT_RECEIVED: ['ordered but not received', 'ordered but not received'],
+  PREORDER_OVERDUE: ['pre-order overdue', 'pre-orders overdue'],
+  SR_NO_CREDIT_NOTE: ['return with no credit note', 'returns with no credit note'],
+  CN_QTY_MISMATCH: ['credit note that does not match the return', 'credit notes that do not match the return'],
+  UNPOSTED_ADJUSTMENT: ['adjustment left unposted', 'adjustments left unposted'],
+  NEGATIVE_STOCK: ['item with stock below zero', 'items with stock below zero'],
+  TRANSFER_FROM_NEGATIVE_SOURCE: ['transfer out of a location already below zero', 'transfers out of a location already below zero'],
+  PHANTOM_ADJUSTMENT: ['adjustment made straight in Zoho', 'adjustments made straight in Zoho'],
+  DUPLICATE_EARLY_RECEIPT: ['line with more received than ordered', 'lines with more received than ordered'],
+  RECEIVING_WAREHOUSE_MISMATCH: ['receipt into the wrong location', 'receipts into the wrong location'],
+  WRONG_WAREHOUSE_SO: ['sales order leaving the wrong location', 'sales orders leaving the wrong location'],
+  UNEXPLAINED_DISCREPANCY: ['item whose stock does not add up', 'items whose stock does not add up'],
+};
+const typeWords = (t, n) => {
+  const w = TYPE_WORDS[t];
+  if (w) return n === 1 ? w[0] : w[1];
+  return String(t).toLowerCase().replace(/_/g, ' ');
+};
+
+// "finished SUCCESS" is how the row is stored; this is how a person says it.
+const STATUS_WORDS = { SUCCESS: 'successfully', PARTIAL: 'but some checks could not run', FAILED: 'with an error' };
+const statusWords = (st) => STATUS_WORDS[String(st).toUpperCase()] || String(st).toLowerCase();
 
 // Deliberately tight. The model is told what it is reading, told the figures
 // are already correct, and told not to add anything of its own — the whole

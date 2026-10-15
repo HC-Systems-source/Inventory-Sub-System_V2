@@ -292,7 +292,7 @@
       ${section('3. Email', 'Sends one test email to your own address, from the sender set in Settings (mail_from).', '<button class="btn" id="mail" type="button">Send test email</button>', '<div id="mailOut"></div>')}
       ${section('4. Balance Audit runs', '', '', '<div id="runsOut" class="muted">Loading…</div>')}
       ${section('5. Recent Zoho writes', '', '', '<div id="pushOut" class="muted">Loading…</div>')}
-      ${section('6. AI summary (Qwen)', 'Builds the morning digest paragraph now, using the Qwen endpoint in your QuickML console. Reads only — nothing is sent and nothing is saved. The figures are counted by the subsystem either way; only the wording comes from the model.',
+      ${section('6. AI summary', 'Writes the morning digest paragraph now. Reads only — nothing is sent or saved, and the figures are counted by the subsystem either way. Only the wording comes from the model.',
         '<button class="btn" id="llm" type="button">Test AI summary</button>', '<div id="llmOut"></div>')}
       ${section('7. Sample data', 'Fills every module with example records (marked SAMPLE) so the screens can be reviewed before Zoho is connected. Remove them before real use.',
         '<div class="page-actions"><button class="btn btn-plain" id="sampleClear" type="button">Remove sample data</button><button class="btn" id="sampleSeed" type="button">Add sample data</button></div>', '')}`);
