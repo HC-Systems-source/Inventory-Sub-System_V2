@@ -38,6 +38,25 @@ locations, bins, items and stock below are what it really holds, read from the A
 4. Finish the wizard. The new org starts a **premium trial of about 14 days** — created
    today that ends around **2026-10-29**. Note that date; the same expiry will come back.
 
+## 1b. What the API cannot do for you
+
+Three things in this rebuild have to be done by hand in Zoho, because the API
+refuses them. They are the reason `setup/zoho_seed_test_org.js` stops where it does:
+
+- **Turning Locations on.** Not in `GET /settings/preferences`, and `PUT` there answers
+  `405`. With it off, creating a location answers
+  `400004 This feature has not been enabled for your organization`.
+- **Turning bin tracking on for a location.** `PUT /locations/<id>` with
+  `is_storage_location_enabled: true` returns *"Location has been updated"* but the flag
+  stays `false`. A location whose flag is false refuses bin details on documents:
+  `76014 Bin details can only be entered for bin tracked items and warehouses`.
+  Bins can exist under a location and the location still not be bin-tracked, so check the
+  flag, not the bin list.
+- **Naming.** A location created in the wizard is `type=general`; the first org's
+  *Warehouse QC* was `line_item_only` under Head Office. Nothing in the subsystem reads
+  `type`, so either is fine — but the **name** matters, because the history, the sample
+  data and the findings all say *Warehouse QC*.
+
 ## 2. Turn on locations and bins
 
 Both are premium features and both are needed: the subsystem runs on two locations
@@ -78,6 +97,12 @@ IDs up by itself after the sync in step 7 — the names only have to be recognis
 
 All three: type **Inventory item**, product type **Goods**, unit **cm**, track inventory on,
 returnable on, no description.
+
+> **Through the API this takes two calls, not one.** An item created in a single call is
+> filed by Zoho as *purchase-only*: it silently drops `rate` and `purchase_rate` to 0 and
+> refuses `is_returnable` with *"Purchase-Only items and Service items are not
+> returnable"*. A follow-up `PUT` with `can_be_sold` and `can_be_purchased` set to true,
+> carrying the rates again, fixes it. `setup/zoho_seed_test_org.js` does both.
 
 | SKU | Name | Selling rate | Cost rate |
 |---|---|---|---|
@@ -180,7 +205,15 @@ It clears ten tables — `ia_requests`, `ia_lines`, `to_requests`, `to_lines`, `
 `balance_audit_runs` — and never touches `users_roles`, `settings`, `reason_codes` or
 `warehouses`, which all survive an org change.
 
-## 9. Check it from this PC, before and after
+## 9. A word on Zoho's rate limit
+
+Zoho limits how often a refresh token may be exchanged for an access token, and answers
+*"You have made too many requests continuously"* for several minutes once that is hit. Each
+separate run of a script mints a new access token, so a burst of small runs trips it. The
+scripts here cache the token for its hour; when you do hit it, nothing is wrong — wait a
+few minutes and carry on.
+
+## 10. Check it from this PC, before and after
 
 `node setup/zoho_org_check.js <org id>` reads an organization with the keys already in
 `secrets.json` and writes nothing. It refreshes both tokens, lists the organizations the
