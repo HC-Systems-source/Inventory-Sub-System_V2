@@ -141,6 +141,24 @@ function buildBody(prompt, s, maxTokens) {
   return { prompt };
 }
 
+// A QuickML genai endpoint takes **multipart/form-data**, not JSON: its own
+// Connection Details say so, and a JSON body is answered with a bare 500 on
+// every field name, which is what cost the longest to find. The SDK's 'file'
+// type passes the form through and takes the boundary header from it.
+function quickmlForm(prompt) {
+  const FormData = require('form-data');
+  const build = () => {
+    const f = new FormData();
+    f.append('prompt', prompt);
+    // The SDK replays the body when it retries, and asks the stream for a
+    // fresh copy of itself to do it. form-data has no such method, so a form
+    // that can rebuild itself is handed over instead.
+    f.createClone = build;
+    return f;
+  };
+  return build();
+}
+
 // Returns the model's prose, or null. NEVER throws, and never logs the prompt
 // itself — the facts in it are warehouse data, and a function log is not the
 // place for them. Sizes and timings are logged instead.
@@ -179,11 +197,12 @@ async function complete(ctx, prompt, { maxWords } = {}) {
     let status = 0;
     if (isCatalystHost() && ctx && ctx.capp) {
       const { AuthorizedHttpClient } = require('zcatalyst-sdk-node/lib/utils/api-request');
+      const form = quickmlForm(text);
       const resp = await new AuthorizedHttpClient(ctx.capp).send({
         method: 'POST',
         url: endpointUrl(),
-        data: body,
-        type: 'json',
+        data: form,
+        type: 'file',
         catalyst: false,
         track: true,
         user: 'admin',
@@ -196,6 +215,8 @@ async function complete(ctx, prompt, { maxWords } = {}) {
           // endpoint that does not want one is unharmed by the extra header.
           ...(key ? { 'x-quickml-endpoint-key': key, 'X-ZIAHUB-ENDPOINT-KEY': key } : {}),
           ...(orgId() ? { 'CATALYST-ORG': orgId() } : {}),
+          // The endpoint is published per environment and says which it wants.
+          Environment: String(config.get('CATALYST_ENVIRONMENT') || 'Development'),
         },
       });
       // The client hands back different shapes depending on version; take the
@@ -258,12 +279,14 @@ async function rawCall(ctx, body, urlOverride) {
   try {
     if (isCatalystHost() && ctx && ctx.capp) {
       const { AuthorizedHttpClient } = require('zcatalyst-sdk-node/lib/utils/api-request');
+      const asForm = body && typeof body === 'object' && typeof body.getHeaders === 'function';
       const resp = await new AuthorizedHttpClient(ctx.capp).send({
-        method: 'POST', url: urlOverride || endpointUrl(), data: body, type: 'json',
+        method: 'POST', url: urlOverride || endpointUrl(), data: body, type: asForm ? 'file' : 'json',
         catalyst: false, track: true, user: 'admin',
         headers: {
           ...(key ? { 'x-quickml-endpoint-key': key, 'X-ZIAHUB-ENDPOINT-KEY': key } : {}),
           ...(orgId() ? { 'CATALYST-ORG': orgId() } : {}),
+          Environment: String(config.get('CATALYST_ENVIRONMENT') || 'Development'),
         },
       });
       const payload = (resp && (resp.data !== undefined ? resp.data : resp.body !== undefined ? resp.body : resp)) || null;
@@ -276,4 +299,4 @@ async function rawCall(ctx, body, urlOverride) {
   }
 }
 
-module.exports = { complete, configured, endpointUrl, extractText, KNOWN_PATHS, rawCall, lastError: () => lastError };
+module.exports = { complete, configured, endpointUrl, extractText, KNOWN_PATHS, rawCall, quickmlForm, lastError: () => lastError };

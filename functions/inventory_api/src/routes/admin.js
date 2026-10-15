@@ -220,34 +220,33 @@ r.post('/llm-test', wrap(async (req, res) => {
 // call instead of a deploy per guess. Reads only.
 r.post('/llm-probe', wrap(async (req, res) => {
   const prompt = String((req.body || {}).prompt || 'Reply with the single word OK.');
+  const FormData = require('form-data');
+  // A 1x1 transparent PNG: the smallest way to ask whether a vision model
+  // insists on an image when the question is entirely textual.
+  const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  const B64 = PNG.toString('base64');
+
+  const make = (fill) => {
+    const build = () => { const f = new FormData(); fill(f); f.createClone = build; return f; };
+    return build();
+  };
   const shapes = [
-    ['prompt only', { prompt }],
-    ['prompt + empty images', { prompt, images: [] }],
-    // A vision model may insist on an image even when the prompt is all text:
-    // a 1x1 transparent PNG is the smallest way to find out.
-    ['prompt + 1x1 png', { prompt, images: ['iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='] }],
-    ['prompt + data-uri png', { prompt, images: ['data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='] }],
-    ['prompt + max_tokens', { prompt, max_tokens: 100 }],
-    ['data.prompt', { data: { prompt } }],
-    ['input', { input: prompt }],
-    ['messages', { messages: [{ role: 'user', content: prompt }] }],
-    ['query', { query: prompt }],
-    ['text', { text: prompt }],
-    ['inputs', { inputs: prompt }],
+    ['prompt only', () => make((f) => f.append('prompt', prompt))],
+    ['prompt + png file', () => make((f) => { f.append('prompt', prompt); f.append('images', PNG, { filename: 'a.png', contentType: 'image/png' }); })],
+    ['prompt + base64 field', () => make((f) => { f.append('prompt', prompt); f.append('images', B64); })],
+    ['png file only', () => make((f) => f.append('images', PNG, { filename: 'a.png', contentType: 'image/png' }))],
+    ['prompt + images[] file', () => make((f) => { f.append('prompt', prompt); f.append('images[]', PNG, { filename: 'a.png', contentType: 'image/png' }); })],
+    ['json prompt (control)', () => ({ prompt })],
   ];
+
   const out = [];
-  // A path can be wrong as easily as a body: the console names the endpoint
-  // type (LLM) while the URL carries the model family (vlm), so try both.
-  const urls = Array.isArray((req.body || {}).urls) && req.body.urls.length
-    ? req.body.urls
-    : [llm.endpointUrl()];
+  const urls = Array.isArray((req.body || {}).urls) && req.body.urls.length ? req.body.urls : [llm.endpointUrl()];
   for (const url of urls) {
-    for (const [label, body] of shapes) {
+    for (const [label, bodyOf] of shapes) {
       // eslint-disable-next-line no-await-in-loop
-      const r2 = await llm.rawCall(req.ctx, body, url);
+      const r2 = await llm.rawCall(req.ctx, bodyOf(), url);
       out.push({ url, shape: label, status: r2.status, answer: r2.text || null, raw: r2.raw });
       if (r2.text) return res.json({ found: { url, shape: label }, tried: out });
-      if (!/INTERNAL_SERVER_ERROR/.test(r2.raw || '')) break; // a different error: stop guessing bodies on this url
     }
   }
   res.json({ endpoint: llm.endpointUrl(), tried: out });
