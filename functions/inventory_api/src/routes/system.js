@@ -7,6 +7,7 @@ const crypto = require('crypto');
 const { wrap, AppError } = require('../lib/errors');
 const config = require('../lib/config');
 const findings = require('../services/findings_service');
+const reset = require('../services/reset_service');
 const jobs = require('../services/jobs_service');
 const { DEFAULTS, loadSettings } = require('../lib/settings');
 const { checkSchema } = require('../schema');
@@ -41,6 +42,19 @@ r.post('/ingest/runs/finish', wrap(async (req, res) => res.json(await findings.f
 
 // Same schema check as Admin -> System Health, usable before anyone can log in.
 r.get('/schema-check', wrap(async (req, res) => res.json(await checkSchema(req.ctx.db))));
+
+// Clears the rows left behind by a previous Zoho organization (see
+// reset_service.js). It reports the counts and deletes nothing unless
+// apply=yes, and confirm must carry the organization id that is configured
+// right now, so it cannot fire while the subsystem points somewhere else.
+r.post('/reset-test-data', wrap(async (req, res) => {
+  const org = String(config.zohoOrgId() || '');
+  if (!org) throw new AppError(400, 'ZOHO_ORG_ID is not configured.');
+  const given = String((req.query && req.query.confirm) || (req.body && req.body.confirm) || '');
+  if (given !== org) throw new AppError(400, 'Pass confirm=<the organization id configured now> to run this.');
+  const apply = String((req.query && req.query.apply) || (req.body && req.body.apply) || '') === 'yes';
+  res.json(await reset.reset(req.ctx, { apply }));
+}));
 
 r.all('/jobs/to-monitor', wrap(async (req, res) => res.json(await jobs.toMonitor(req.ctx))));
 r.all('/jobs/daily-digest', wrap(async (req, res) => res.json(await jobs.dailyDigest(req.ctx))));
