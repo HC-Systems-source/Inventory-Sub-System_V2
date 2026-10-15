@@ -215,6 +215,44 @@ r.post('/llm-test', wrap(async (req, res) => {
 }));
 
 // CLAIM rows are the push lock (services/requests.js), not writes to Zoho.
+// Tries a handful of request bodies against the QuickML endpoint and reports
+// what each one answers, so the shape a new endpoint wants is found in one
+// call instead of a deploy per guess. Reads only.
+r.post('/llm-probe', wrap(async (req, res) => {
+  const prompt = String((req.body || {}).prompt || 'Reply with the single word OK.');
+  const shapes = [
+    ['prompt only', { prompt }],
+    ['prompt + empty images', { prompt, images: [] }],
+    // A vision model may insist on an image even when the prompt is all text:
+    // a 1x1 transparent PNG is the smallest way to find out.
+    ['prompt + 1x1 png', { prompt, images: ['iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='] }],
+    ['prompt + data-uri png', { prompt, images: ['data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='] }],
+    ['prompt + max_tokens', { prompt, max_tokens: 100 }],
+    ['data.prompt', { data: { prompt } }],
+    ['input', { input: prompt }],
+    ['messages', { messages: [{ role: 'user', content: prompt }] }],
+    ['query', { query: prompt }],
+    ['text', { text: prompt }],
+    ['inputs', { inputs: prompt }],
+  ];
+  const out = [];
+  // A path can be wrong as easily as a body: the console names the endpoint
+  // type (LLM) while the URL carries the model family (vlm), so try both.
+  const urls = Array.isArray((req.body || {}).urls) && req.body.urls.length
+    ? req.body.urls
+    : [llm.endpointUrl()];
+  for (const url of urls) {
+    for (const [label, body] of shapes) {
+      // eslint-disable-next-line no-await-in-loop
+      const r2 = await llm.rawCall(req.ctx, body, url);
+      out.push({ url, shape: label, status: r2.status, answer: r2.text || null, raw: r2.raw });
+      if (r2.text) return res.json({ found: { url, shape: label }, tried: out });
+      if (!/INTERNAL_SERVER_ERROR/.test(r2.raw || '')) break; // a different error: stop guessing bodies on this url
+    }
+  }
+  res.json({ endpoint: llm.endpointUrl(), tried: out });
+}));
+
 r.get('/push-log', wrap(async (req, res) => {
   const rows = newestFirst((await req.ctx.db.queryAll('zoho_push_log', '', 5)).filter((p) => p.operation !== 'CLAIM'), 'logged_at').slice(0, 50);
   // Show the request number people know, not the row ID.

@@ -251,4 +251,29 @@ async function complete(ctx, prompt, { maxWords } = {}) {
   }
 }
 
-module.exports = { complete, configured, endpointUrl, extractText, KNOWN_PATHS, lastError: () => lastError };
+// Sends one body exactly as given and reports what came back. Used by the
+// Admin probe to find the shape a new endpoint wants, without a deploy per try.
+async function rawCall(ctx, body, urlOverride) {
+  const key = String(config.get('QUICKML_ENDPOINT_KEY') || '').trim();
+  try {
+    if (isCatalystHost() && ctx && ctx.capp) {
+      const { AuthorizedHttpClient } = require('zcatalyst-sdk-node/lib/utils/api-request');
+      const resp = await new AuthorizedHttpClient(ctx.capp).send({
+        method: 'POST', url: urlOverride || endpointUrl(), data: body, type: 'json',
+        catalyst: false, track: true, user: 'admin',
+        headers: {
+          ...(key ? { 'x-quickml-endpoint-key': key, 'X-ZIAHUB-ENDPOINT-KEY': key } : {}),
+          ...(orgId() ? { 'CATALYST-ORG': orgId() } : {}),
+        },
+      });
+      const payload = (resp && (resp.data !== undefined ? resp.data : resp.body !== undefined ? resp.body : resp)) || null;
+      const raw = typeof payload === 'string' ? payload : JSON.stringify(payload);
+      return { ok: true, status: (resp && (resp.statusCode || resp.status)) || 200, raw: String(raw).slice(0, 600), text: extractText(payload, '') };
+    }
+    return { ok: false, status: 0, raw: 'not a Catalyst host' };
+  } catch (e) {
+    return { ok: false, status: 0, raw: String(e.message || e).slice(0, 600) };
+  }
+}
+
+module.exports = { complete, configured, endpointUrl, extractText, KNOWN_PATHS, rawCall, lastError: () => lastError };
