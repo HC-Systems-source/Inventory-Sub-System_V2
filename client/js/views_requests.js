@@ -731,6 +731,7 @@
         ${r.received_by ? `<dt>Received by</dt><dd>${esc(r.received_by)} · ${dt(r.transferred_at)}</dd>` : ''}
       </dl></div>
       <h2>Lines</h2>${table(mod === 'ia' ? [['#', 'col-n'], 'SKU', 'Item name', ['Qty', 'num'], 'Bin', ['Bin qty', 'num']] : [['#', 'col-n'], 'SKU', 'Item name', ['Qty', 'num'], 'Source bin', 'Destination bin'], lines)}
+      ${d.why_blocked ? `<div class="card inv"><div class="inv-head"><h2>Why this was stopped</h2></div><p class="inv-say bad">${esc(d.why_blocked)}</p></div>` : ''}
       <h2>Checks</h2>${checksSection(d.audit)}
       <h2>What happened in Zoho</h2>${zohoSection(d.pushes)}`);
 

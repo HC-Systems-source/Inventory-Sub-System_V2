@@ -96,7 +96,7 @@
         const corrective = a && ['CORRECTIVE_IA', 'CORRECTIVE_TO'].includes(a.kind);
         const can = resolver && a && !inv.failed && (!corrective || has('RESOLVER'));
         box.innerHTML = `<div class="inv-head"><h2>What to do</h2><span class="muted">Checked by the system at ${dt(inv.checked_at)}</span></div>
-          <p class="inv-say ${inv.failed ? 'bad' : ''}">${esc(inv.conclusion)}</p>
+          <p class="inv-say ${inv.failed ? 'bad' : ''}">${esc(inv.conclusion_plain || inv.conclusion)}</p>
           ${can ? `<div class="actions"><button class="btn" id="invDo" type="button">${esc(a.label)}</button></div>` : ''}
           ${inv.facts.length ? `<details open><summary>What the system looked at</summary><dl class="tech inv-facts">${inv.facts.map((x) => `<dt>${esc(x.label)}</dt><dd class="${esc(x.tone || '')}">${esc(x.value)}</dd>`).join('')}</dl></details>` : ''}`;
         const go = $('#invDo');

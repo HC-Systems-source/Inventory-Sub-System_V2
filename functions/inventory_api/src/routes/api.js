@@ -8,6 +8,7 @@ const { OPEN_FINDING } = require('../guardrails/common');
 const ia = require('../services/ia_service');
 const to = require('../services/to_service');
 const findings = require('../services/findings_service');
+const explain = require('../services/explain');
 const { floatingTransfers } = require('../services/jobs_service');
 
 const r = express.Router();
@@ -149,7 +150,16 @@ r.get('/zoho/stock', wrap(async (req, res) => {
 // ---- Inventory Adjustment + Transfer Order (same shape) ----
 function requestRoutes(prefix, svc) {
   r.get(`/${prefix}/requests`, wrap(async (req, res) => res.json({ rows: await svc.list(req.ctx, req.query.scope) })));
-  r.get(`/${prefix}/requests/:id`, wrap(async (req, res) => res.json(await svc.detail(req.ctx, req.params.id))));
+  r.get(`/${prefix}/requests/:id`, wrap(async (req, res) => {
+    const d = await svc.detail(req.ctx, req.params.id);
+    // A refused request says why in plain words. The rule ids and the audit
+    // rows stay exactly as they were; this is an extra sentence, not a
+    // replacement, and it is never stored.
+    if (d && d.request && d.request.status === 'BLOCKED') {
+      d.why_blocked = await explain.blocked(req.ctx, d.request, d.audit);
+    }
+    res.json(d);
+  }));
   r.post(`/${prefix}/requests`, wrap(async (req, res) => res.json(await svc.save(req.ctx, null, req.body || {}))));
   r.put(`/${prefix}/requests/:id`, wrap(async (req, res) => res.json(await svc.save(req.ctx, req.params.id, req.body || {}))));
   r.post(`/${prefix}/requests/:id/submit`, wrap(async (req, res) => res.json(await svc.submit(req.ctx, req.params.id))));
@@ -170,7 +180,13 @@ r.get('/findings', wrap(async (req, res) => res.json({ rows: await findings.list
 r.get('/findings/locks', wrap(async (req, res) => res.json({ rows: await findings.locks(req.ctx) })));
 r.get('/findings/:id', wrap(async (req, res) => res.json(await findings.detail(req.ctx, req.params.id))));
 // What the system itself found out about a finding, and the action it recommends (read-only).
-r.get('/findings/:id/investigation', wrap(async (req, res) => res.json(await investigate(req.ctx, req.params.id))));
+r.get('/findings/:id/investigation', wrap(async (req, res) => {
+  const inv = await investigate(req.ctx, req.params.id);
+  // conclusion stays as the system wrote it; conclusion_plain is the same
+  // thing in a colleague's words, and the screen prefers it when present.
+  inv.conclusion_plain = await explain.finding(req.ctx, inv);
+  res.json(inv);
+}));
 r.post('/findings/:id/pickup', wrap(async (req, res) => res.json(await findings.pickUp(req.ctx, req.params.id))));
 r.post('/findings/:id/note', wrap(async (req, res) => res.json(await findings.note(req.ctx, req.params.id, (req.body || {}).notes))));
 r.post('/findings/:id/followup', wrap(async (req, res) => res.json(await findings.note(req.ctx, req.params.id, (req.body || {}).notes, 'FOLLOW_UP'))));

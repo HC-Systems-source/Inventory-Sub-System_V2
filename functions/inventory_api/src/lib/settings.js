@@ -60,6 +60,8 @@ const DEFAULTS = {
   llm_max_words: { value: '90', help: 'Longest answer asked for, in words' },
   llm_timeout_ms: { value: '8000', help: 'How long a QuickML call may take before it is abandoned and the plain text is used (milliseconds)' },
   llm_digest_runs: { value: '1', help: 'How many of the most recent Balance Audit runs the paragraph may talk about' },
+  llm_explain_blocks: { value: 'true', help: 'Let the model put a guardrail refusal into plain words on the request page. The rules still decide; this only rewords what the screen already shows, and falls back to it' },
+  llm_explain_findings: { value: 'true', help: 'Let the model put the What to do conclusion on a finding into plain words. The recommended action and the pre-filled form are unchanged' },
   llm_payload_style: { value: 'prompt', help: 'Request body the QuickML endpoint expects: prompt (the QuickML LLM call takes one prompt string), data-prompt, messages (chat) or input. Confirm against the sample call in the QuickML console' },
   llm_response_path: { value: '', help: 'Dot path to the answer in the endpoint\'s reply, e.g. data.output. BLANK = the usual fields are tried (choices.0.message.content, output, response, …)' },
   owner_ia: { value: '', help: 'OPEN-16: email of the IA module owner (receives IA findings)' },
