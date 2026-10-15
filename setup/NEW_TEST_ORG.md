@@ -52,6 +52,12 @@ refuses them. They are the reason `setup/zoho_seed_test_org.js` stops where it d
   `76014 Bin details can only be entered for bin tracked items and warehouses`.
   Bins can exist under a location and the location still not be bin-tracked, so check the
   flag, not the bin list.
+- **Bin tracking is per ITEM as well as per location**, and a newly created item has it
+  **off**. The location flag alone is not enough: with the item flag off the subsystem
+  blocks a submission with `IA-8-ITEM` ("bin (storage location) tracking is switched off in
+  Zoho"), and Zoho refuses a transfer carrying bins with `76014`. Unlike the location flag,
+  **this one the API can set** - `PUT /items/<id>` with `is_storage_location_enabled: true`
+  works, and `setup/zoho_seed_test_org.js` now does it.
 - **Naming.** A location created in the wizard is `type=general`; the first org's
   *Warehouse QC* was `line_item_only` under Head Office. Nothing in the subsystem reads
   `type`, so either is fine — but the **name** matters, because the history, the sample

@@ -145,8 +145,15 @@ const say = (s) => console.log(s);
       can_be_sold: true, can_be_purchased: true,
       rate: it.rate, purchase_rate: it.purchase_rate,
       is_returnable: true, track_inventory: true,
+      // Bin tracking is per ITEM as well as per location, and an item is
+      // created with it off. Without it the subsystem blocks a submission with
+      // IA-8-ITEM ("bin tracking is switched off in Zoho") and Zoho refuses a
+      // transfer carrying bins with 76014. Unlike the location flag, this one
+      // the API can set.
+      is_storage_location_enabled: true,
     });
-    say('item ' + it.sku + ': sell ' + u.item.rate + ', cost ' + u.item.purchase_rate + ', returnable ' + u.item.is_returnable);
+    say('item ' + it.sku + ': sell ' + u.item.rate + ', cost ' + u.item.purchase_rate
+      + ', returnable ' + u.item.is_returnable + ', bins ' + u.item.is_storage_location_enabled);
   }
   items = (await get('/items?per_page=200')).items || [];
 
