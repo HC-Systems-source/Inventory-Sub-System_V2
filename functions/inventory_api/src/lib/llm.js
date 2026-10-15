@@ -40,8 +40,24 @@ const creds = () => ({
 // "is this wired up at all?" means.
 const configured = () => !!endpointUrl();
 
+// Catalyst signs its own hosts; a Zoho Inventory OAuth token is refused there
+// with 401 INVALID_OAUTHSCOPE, so those calls go through the SDK instead.
+// The Catalyst org that owns the project. Catalyst injects it as an
+// environment variable in some runtimes and not in others, so secrets.json can
+// supply it.
+const orgId = () => String(config.get('CATALYST_ORG_ID') || process.env.X_ZOHO_CATALYST_ORG_ID || '').trim();
+
+function isCatalystHost() {
+  try { return /(^|\.)catalyst\.zoho\.com$/.test(new URL(endpointUrl()).hostname); }
+  catch (e) { return false; }
+}
+
 let memToken = null;
 let memExpiry = 0;
+// Why the last call produced no text. Admin -> AI test reads this, so a wrong
+// URL, a refused scope or an unrecognised answer shape is visible there
+// instead of only in the function logs.
+let lastError = '';
 
 async function accessToken() {
   if (memToken && Date.now() < memExpiry) return memToken;
@@ -140,34 +156,77 @@ async function complete(ctx, prompt, { maxWords } = {}) {
   const text = String(prompt || '').slice(0, MAX_PROMPT_CHARS);
   if (!text.trim()) return null;
 
+  lastError = '';
   const started = Date.now();
   const ac = new AbortController();
   // A slow model must never hold up the job that called it. The digest cron has
   // emails to send after this.
   const timer = setTimeout(() => ac.abort(), Math.max(1000, timeoutMs));
   try {
-    const token = await accessToken();
-    if (!token) {
-      console.error('LLM is enabled but no QuickML/Zoho OAuth credentials are set.');
-      return null;
-    }
     // QuickML identifies the endpoint by a key, which the console shows beside
     // the URL. It is sent when it is set; an endpoint that does not want it is
     // unharmed by the extra header.
     const key = String(config.get('QUICKML_ENDPOINT_KEY') || '').trim();
-    const res = await fetch(endpointUrl(), {
-      method: 'POST',
-      signal: ac.signal,
-      headers: {
-        Authorization: `Zoho-oauthtoken ${token}`,
-        'Content-Type': 'application/json',
-        ...(key ? { 'X-ZIAHUB-ENDPOINT-KEY': key } : {}),
-      },
-      body: JSON.stringify(buildBody(text, s, Math.round(words * 2))),
-    });
-    const raw = await res.text();
-    if (!res.ok) {
-      console.error(`QuickML endpoint answered ${res.status}: ${raw.slice(0, 300)}`);
+    const body = buildBody(text, s, Math.round(words * 2));
+
+    // A QuickML endpoint sits on a Catalyst host and does NOT accept a Zoho
+    // Inventory OAuth token: it answers 401 INVALID_OAUTHSCOPE. Catalyst signs
+    // these itself, so the call goes through the SDK's authorized client with
+    // the function's own admin credentials -- no Self Client, no scope, and no
+    // second Zoho account. The plain fetch below still serves any other host.
+    let raw = null;
+    let okStatus = true;
+    let status = 0;
+    if (isCatalystHost() && ctx && ctx.capp) {
+      const { AuthorizedHttpClient } = require('zcatalyst-sdk-node/lib/utils/api-request');
+      const resp = await new AuthorizedHttpClient(ctx.capp).send({
+        method: 'POST',
+        url: endpointUrl(),
+        data: body,
+        type: 'json',
+        catalyst: false,
+        track: true,
+        user: 'admin',
+        // QuickML refuses the call with ORGID_HEADER_UNAVAILABLE unless the
+        // Catalyst org travels with it. The SDK only adds this header on its
+        // own internal (catalyst: true) calls, so it is set here.
+        headers: {
+          // The genai endpoints ask for 'x-quickml-endpoint-key'; the older
+          // predict() ones use the ZIAHUB spelling. Both are sent, and an
+          // endpoint that does not want one is unharmed by the extra header.
+          ...(key ? { 'x-quickml-endpoint-key': key, 'X-ZIAHUB-ENDPOINT-KEY': key } : {}),
+          ...(orgId() ? { 'CATALYST-ORG': orgId() } : {}),
+        },
+      });
+      // The client hands back different shapes depending on version; take the
+      // first one that carries something, and let extractText sort it out.
+      const payload = (resp && (resp.data !== undefined ? resp.data : resp.body !== undefined ? resp.body : resp)) || null;
+      raw = typeof payload === 'string' ? payload : JSON.stringify(payload);
+      status = (resp && (resp.statusCode || resp.status)) || 200;
+      okStatus = status < 400;
+    } else {
+      const token = await accessToken();
+      if (!token) {
+        console.error('LLM is enabled but no QuickML/Zoho OAuth credentials are set.');
+        return null;
+      }
+      const res = await fetch(endpointUrl(), {
+        method: 'POST',
+        signal: ac.signal,
+        headers: {
+          Authorization: `Zoho-oauthtoken ${token}`,
+          'Content-Type': 'application/json',
+          ...(key ? { 'X-ZIAHUB-ENDPOINT-KEY': key } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+      raw = await res.text();
+      status = res.status;
+      okStatus = res.ok;
+    }
+    if (!okStatus) {
+      lastError = `endpoint answered ${status}: ${String(raw).slice(0, 300)}`;
+      console.error(`QuickML endpoint answered ${status}: ${String(raw).slice(0, 300)}`);
       return null;
     }
     let json;
@@ -176,17 +235,20 @@ async function complete(ctx, prompt, { maxWords } = {}) {
     if (!answer) {
       // Worth a loud log: it means the endpoint works but llm_response_path
       // needs setting. The keys are shape, not warehouse data.
-      console.error(`QuickML answer had no text in a known field. Top-level keys: ${json && typeof json === 'object' ? Object.keys(json).join(', ') : typeof json}`);
+      const shape = json && typeof json === 'object' ? Object.keys(json).join(', ') : typeof json;
+      lastError = `answer had no text in a known field. Top-level keys: ${shape}. Raw: ${String(raw).slice(0, 200)}`;
+      console.error(`QuickML answer had no text in a known field. Top-level keys: ${shape}`);
       return null;
     }
     console.log(`QuickML answered in ${Date.now() - started}ms (${text.length} chars in, ${answer.length} out).`);
     return answer.trim().slice(0, MAX_ANSWER_CHARS);
   } catch (e) {
-    console.error(`QuickML call failed after ${Date.now() - started}ms: ${e.name === 'AbortError' ? `timed out at ${timeoutMs}ms` : e.message}`);
+    lastError = e.name === 'AbortError' ? `timed out at ${timeoutMs}ms` : (e.message || String(e));
+    console.error(`QuickML call failed after ${Date.now() - started}ms: ${lastError}`);
     return null;
   } finally {
     clearTimeout(timer);
   }
 }
 
-module.exports = { complete, configured, endpointUrl, extractText, KNOWN_PATHS };
+module.exports = { complete, configured, endpointUrl, extractText, KNOWN_PATHS, lastError: () => lastError };

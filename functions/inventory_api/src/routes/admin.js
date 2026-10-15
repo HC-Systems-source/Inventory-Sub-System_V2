@@ -198,12 +198,15 @@ r.post('/llm-test', wrap(async (req, res) => {
         ? 'Setting llm_digest_summary is false, so no call was made. The sentence below is what the morning digest carries.'
         : built.generated
           ? 'Qwen answered. The paragraph below is what the morning digest would carry, and the figures it was given are underneath.'
-          : 'No answer came back, so the digest would use the plain sentence below. The function logs say why (Catalyst Console → Functions → inventory_api → Logs).';
+          : 'No answer came back, so the digest would use the plain sentence below. What went wrong is in last_error.';
   res.json({
     ...out,
     ok: built.generated,
     ms: Date.now() - started,
     message,
+    // Why the call produced nothing, so this page answers it instead of
+    // sending the reader to the function logs.
+    last_error: llm.lastError ? llm.lastError() : '',
     generated: built.generated,
     text: built.text,
     plain: built.plain,
