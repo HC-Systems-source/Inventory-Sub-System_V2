@@ -18,13 +18,21 @@ const TARGETS = [
     name: 'inventory_api (read + write)',
     file: path.join(ROOT, 'functions', 'inventory_api', 'secrets.json'),
     config: path.join(ROOT, 'functions', 'inventory_api', 'catalyst-config.json'),
-    scope: 'ZohoInventory.items.READ,ZohoInventory.settings.READ,ZohoInventory.inventoryadjustments.CREATE,ZohoInventory.inventoryadjustments.READ,ZohoInventory.transferorders.CREATE,ZohoInventory.transferorders.READ,ZohoInventory.transferorders.UPDATE,ZohoInventory.purchaseorders.READ,ZohoInventory.bills.CREATE,ZohoInventory.bills.READ,ZohoInventory.salesreturns.READ,ZohoInventory.creditnotes.CREATE,ZohoInventory.creditnotes.READ,ZohoInventory.creditnotes.UPDATE',
+    // The bin pick-lists read GET /storagelocations, which the narrow list
+    // below does not allow: on the test org it answered "not authorized".
+    // Full access is what the test org uses. The narrow scope for bins is
+    // still unfound, so narrow this before the live org.
+    scope: 'ZohoInventory.FullAccess.all',
+    narrowScope: 'ZohoInventory.items.READ,ZohoInventory.settings.READ,ZohoInventory.inventoryadjustments.CREATE,ZohoInventory.inventoryadjustments.READ,ZohoInventory.transferorders.CREATE,ZohoInventory.transferorders.READ,ZohoInventory.transferorders.UPDATE,ZohoInventory.purchaseorders.READ,ZohoInventory.bills.CREATE,ZohoInventory.bills.READ,ZohoInventory.salesreturns.READ,ZohoInventory.creditnotes.CREATE,ZohoInventory.creditnotes.READ,ZohoInventory.creditnotes.UPDATE',
   },
   {
     name: 'balance_audit (read only)',
     file: path.join(ROOT, 'functions', 'balance_audit', 'secrets.json'),
     config: path.join(ROOT, 'functions', 'balance_audit', 'catalyst-config.json'),
-    scope: 'ZohoInventory.items.READ,ZohoInventory.settings.READ,ZohoInventory.inventoryadjustments.READ,ZohoInventory.transferorders.READ,ZohoInventory.purchaseorders.READ,ZohoInventory.bills.READ,ZohoInventory.salesreturns.READ,ZohoInventory.creditnotes.READ',
+    // Read only, on purpose: Balance Audit must never write to Zoho, so full
+    // access is not offered here. salesorders and purchasereceives are in the
+    // list because the six physical-stock checks need them.
+    scope: 'ZohoInventory.items.READ,ZohoInventory.settings.READ,ZohoInventory.inventoryadjustments.READ,ZohoInventory.transferorders.READ,ZohoInventory.purchaseorders.READ,ZohoInventory.purchasereceives.READ,ZohoInventory.bills.READ,ZohoInventory.salesorders.READ,ZohoInventory.salesreturns.READ,ZohoInventory.creditnotes.READ',
   },
 ];
 
@@ -60,24 +68,39 @@ async function exchange(target, clientId, clientSecret, code) {
   const clientId = (await ask(`Client ID${first.ZOHO_CLIENT_ID ? ' (Enter keeps the saved one)' : ''}: `)) || first.ZOHO_CLIENT_ID;
   const clientSecret = (await ask(`Client Secret${first.ZOHO_CLIENT_SECRET ? ' (Enter keeps the saved one)' : ''}: `)) || first.ZOHO_CLIENT_SECRET;
   if (!clientId || !clientSecret) throw new Error('Client ID and Client Secret are both needed.');
+  // Zoho Inventory: Settings -> Organization Profile. A refresh token belongs
+  // to the account, not to one organization, so this id is what points the
+  // subsystem at a particular org (setup/NEW_TEST_ORG.md).
+  const orgId = (await ask(`Organization ID${first.ZOHO_ORG_ID ? ` (Enter keeps ${first.ZOHO_ORG_ID})` : ''}: `)) || first.ZOHO_ORG_ID;
+  if (!orgId) throw new Error('The Organization ID is needed (Zoho Inventory -> Settings -> Organization Profile).');
 
   for (const t of TARGETS) {
     console.log(`\n--- ${t.name} ---`);
-    console.log('In the tab "Generate Code", paste this as the Scope (one line), 10 minutes, choose the TEST organization:\n');
-    console.log(t.scope);
+    let scope = t.scope;
+    if (t.narrowScope) {
+      console.log('Scope: [1] full access - the bin pick-lists need it on a test org');
+      console.log('       [2] the narrow list - no bin pick-lists');
+      if ((await ask('Which? (Enter = 1): ')) === '2') scope = t.narrowScope;
+    }
+    console.log('\nIn the tab "Generate Code", paste this as the Scope (one line), 10 minutes, choose the organization you just built:\n');
+    console.log(scope);
     const code = await ask('\nPaste the generated code (Enter skips this one): ');
     if (!code) { console.log('Skipped.'); continue; }
     try {
       const token = await exchange(t, clientId, clientSecret, code);
       const json = readJson(t.file);
-      Object.assign(json, { ZOHO_CLIENT_ID: clientId, ZOHO_CLIENT_SECRET: clientSecret, ZOHO_REFRESH_TOKEN: token });
+      // All four together: a refresh token only works with the Self Client
+      // that issued it, so a half-written file would leave the function with
+      // keys that cannot be used.
+      Object.assign(json, { ZOHO_ORG_ID: orgId, ZOHO_CLIENT_ID: clientId, ZOHO_CLIENT_SECRET: clientSecret, ZOHO_REFRESH_TOKEN: token });
       fs.writeFileSync(t.file, `${JSON.stringify(json, null, 2)}\n`);
-      console.log(`Saved the refresh token (${token.length} characters) to ${path.relative(ROOT, t.file)}.`);
+      console.log(`Saved org ${orgId} and the refresh token (${token.length} characters) to ${path.relative(ROOT, t.file)}.`);
     } catch (e) {
       console.log(`NOT saved: ${e.message}`);
     }
   }
-  console.log('\nDone. Next: catalyst deploy, then Admin → System Health → Test Zoho connection.\n');
+  console.log(`\nDone. Next: node setup/zoho_org_check.js ${orgId} to read the org from here,`);
+  console.log('then catalyst deploy, Admin -> System Health -> Test Zoho connection, Admin -> Warehouses -> Sync.\n');
   rl.close();
 })().catch((e) => {
   console.error(`\nStopped: ${e.message}`);

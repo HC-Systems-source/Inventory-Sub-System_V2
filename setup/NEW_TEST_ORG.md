@@ -114,6 +114,8 @@ subsystem's own transfer tests create in-transit stock when you need it.)
 
 **Settings → Organization Profile** — copy the number labelled **Organization ID**.
 
+### If you kept the same Self Client
+
 That one number is all the subsystem needs. With it:
 
 1. `ZOHO_ORG_ID` is replaced in `functions/inventory_api/secrets.json` and
@@ -125,6 +127,27 @@ That one number is all the subsystem needs. With it:
    org's two rows, so the dropdowns follow by themselves.
 5. The Data Store rows that point at the old org's location and item IDs are cleared
    (old findings, the three SKU locks in Warehouse QC, finished IA/TO requests) — below.
+
+### If you made a new Self Client
+
+A refresh token only works with the Self Client that issued it, so a new client needs two
+new refresh tokens, and the Client ID, Secret and token have to land in a `secrets.json`
+**together** — writing the new client in beside the old token leaves the function with keys
+that cannot be used. `setup/zoho_keys.js` does exactly that, and nothing has to be pasted
+into a command line or a chat:
+
+```powershell
+node setup/zoho_keys.js
+```
+
+It asks for the Client ID, the Client Secret and the **Organization ID**, then prints the
+scope to paste for each function and takes the code you generate for it. For
+`inventory_api` choose **[1] full access** — the bin pick-lists read
+`GET /storagelocations`, which the narrow list does not allow. `balance_audit` is only ever
+offered read-only scopes, because it must never write to Zoho. Each code lasts 10 minutes
+and works once, so generate one, paste it, then generate the next.
+
+Afterwards the deploy and the checks are the same as above.
 
 ---
 
