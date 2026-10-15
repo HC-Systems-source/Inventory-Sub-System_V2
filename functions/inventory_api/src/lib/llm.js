@@ -102,6 +102,7 @@ const KNOWN_PATHS = [
   'answer',
   'generated_text',
   'text',
+  'data.0.data',
   'data.output',
   'data.response',
   'data.0.generated_text',
@@ -197,12 +198,15 @@ async function complete(ctx, prompt, { maxWords } = {}) {
     let status = 0;
     if (isCatalystHost() && ctx && ctx.capp) {
       const { AuthorizedHttpClient } = require('zcatalyst-sdk-node/lib/utils/api-request');
-      const form = quickmlForm(text);
+      // A vision endpoint takes multipart/form-data; a text one takes JSON and
+      // answers in data.0.data. The console's Connection Details say which,
+      // and the path carries the model family.
+      const wantsForm = /\/vlm\//.test(endpointUrl());
       const resp = await new AuthorizedHttpClient(ctx.capp).send({
         method: 'POST',
         url: endpointUrl(),
-        data: form,
-        type: 'file',
+        data: wantsForm ? quickmlForm(text) : body,
+        type: wantsForm ? 'file' : 'json',
         catalyst: false,
         track: true,
         user: 'admin',

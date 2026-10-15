@@ -62,7 +62,26 @@ which is why `llm_payload_style` defaults to `prompt` and the subsystem sends
 QuickML bills its own credits, separately from the Catalyst Lite allowances in
 `SUBSYSTEM_AND_DEPLOYMENT_PLAN.md`. The digest makes **one call a day**.
 
-## The model choice was wrong - use a text model (found 15 Oct 2026)
+## WORKING since 15 Oct 2026 — endpoint `inventory-digest-paragraph-v2`
+
+| | |
+|---|---|
+| Endpoint | `inventory-digest-paragraph-v2` (id `4819000000006010`), **Published** |
+| Model | **GLM-4.7-Flash** (text-native, 30B, 200k window) |
+| URL | `…/quickml/v1/project/110540000000024066/genai/endpoints/glm-flash-47/generate` |
+| Body | **`application/json`**, `{"prompt": "…"}` |
+| Answer | **`data.0.data`** |
+| Headers | `x-quickml-endpoint-key`, `CATALYST-ORG`, `Environment` |
+| Auth | Catalyst SDK, function's own admin — **no Self Client** |
+
+`Admin → AI test` reports `generated: true` in about 0.8s.
+
+**A text endpoint and a vision endpoint differ in two ways**, and `llm.js`
+switches on `/vlm/` in the URL: a vision one takes `multipart/form-data` and a
+text one takes JSON; the vision reply lands in `response`, the text reply in
+`data.0.data`.
+
+## Why the first endpoint never worked - a vision model (found 15 Oct 2026)
 
 **Qwen 3.6 - 35B Vision Language demands an image on every call.** Its own Test
 tab in the console refuses a text-only prompt with *"Attach a file to continue
