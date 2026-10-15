@@ -62,6 +62,39 @@ which is why `llm_payload_style` defaults to `prompt` and the subsystem sends
 QuickML bills its own credits, separately from the Catalyst Lite allowances in
 `SUBSYSTEM_AND_DEPLOYMENT_PLAN.md`. The digest makes **one call a day**.
 
+## The model choice was wrong - use a text model (found 15 Oct 2026)
+
+**Qwen 3.6 - 35B Vision Language demands an image on every call.** Its own Test
+tab in the console refuses a text-only prompt with *"Attach a file to continue
+with this vision model."*, and through the API every text-only request - as
+JSON or as multipart, with any field naming - answers
+`500 INTERNAL_SERVER_ERROR`. The digest sends no images and never will, so a
+vision model cannot serve it.
+
+**Use GLM-4.7-Flash**, the text-native model in the same catalogue (200k
+window), or any later text model. Everything else in this file stands: the
+transport, headers and parsing are already proven against the live endpoint.
+
+What *is* settled and working, so none of it needs redoing for a new endpoint:
+
+- **Authentication.** A QuickML endpoint refuses a Zoho Inventory OAuth token
+  with `401 INVALID_OAUTHSCOPE`. Catalyst signs these itself, so `llm.js` calls
+  through the SDK's authorized client as the function's own admin. **No Self
+  Client and no `QuickML.deployment.READ` scope are needed.**
+- **Headers.** `CATALYST-ORG` (else `ORGID_HEADER_UNAVAILABLE`),
+  `x-quickml-endpoint-key` (the genai spelling; `predict()` uses
+  `X-ZIAHUB-ENDPOINT-KEY`), and `Environment`.
+- **Body.** `multipart/form-data`, built with `form-data`. The SDK replays a
+  body when it retries and asks the stream to clone itself, so the form carries
+  a `createClone`.
+- **The answer** arrives in `response`, which the parser already reads.
+- **`POST /api/admin/llm-probe`** sends a list of bodies and URLs and reports
+  each answer, so a new endpoint is confirmed in one call. **Admin -> AI test**
+  shows `last_error`.
+
+Only `QUICKML_ENDPOINT_URL` and `QUICKML_ENDPOINT_KEY` change for a new
+endpoint.
+
 ## What already exists (created 14 Oct 2026, Development)
 
 The endpoint has been created in the console and is live:
