@@ -51,15 +51,28 @@ function reader(token, org) {
   const org = process.argv[2] || api.ZOHO_ORG_ID;
   if (!org) throw new Error('no organization id: pass one, or set ZOHO_ORG_ID in secrets.json');
 
-  const token = await accessToken(api);
-  console.log('inventory_api token: ok');
-  if (audit) {
-    try { await accessToken(audit); console.log('balance_audit token: ok'); }
-    catch (e) { console.log('balance_audit token: ' + e.message); }
+  // The two key sets need not belong to the same Zoho account any more: when
+  // an organization is replaced, the new Self Client often sits under a new
+  // account, and one function can be moved over before the other. So use
+  // whichever key set can actually see the organization being asked about.
+  const candidates = [{ name: 'inventory_api', s: api }, { name: 'balance_audit', s: audit }].filter((c) => c.s);
+  let chosen = null;
+  for (const c of candidates) {
+    try {
+      c.token = await accessToken(c.s);
+      c.orgs = (await reader(c.token, org)('/organizations')).organizations || [];
+      console.log(c.name + ' token: ok, sees ' + c.orgs.length + ' organization(s)');
+      if (!chosen && c.orgs.some((o) => String(o.organization_id) === String(org))) chosen = c;
+    } catch (e) {
+      console.log(c.name + ' token: ' + e.message);
+    }
   }
-
-  const get = reader(token, org);
-  const orgs = (await get('/organizations')).organizations || [];
+  if (!chosen) chosen = candidates.find((c) => c.orgs && c.orgs.length);
+  if (!chosen) { console.log(''); console.log('No key set in secrets.json could reach Zoho.'); return; }
+  console.log('');
+  console.log('reading org ' + org + ' with the ' + chosen.name + ' keys');
+  const get = reader(chosen.token, org);
+  const orgs = chosen.orgs;
   console.log('\norganizations this account can see:');
   for (const o of orgs) {
     console.log('  ' + (String(o.organization_id) === String(org) ? '->' : '  '),
