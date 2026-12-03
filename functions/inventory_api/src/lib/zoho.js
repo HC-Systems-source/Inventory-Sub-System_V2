@@ -168,10 +168,15 @@ class Zoho {
       const hit = binCache.get(key);
       if (hit && Date.now() - hit.at < 600000) return hit.bins;
     }
-    const r = await this.call('GET', '/storagelocations', { query: { location_id: warehouseId, item_id: itemId } });
+    // Zoho's /storagelocations answers with the id field named for the
+    // current model (warehouse_id or location_id) -- VERIFIED against the
+    // live org: a hardcoded location_id here always read undefined and
+    // dropped every real bin.
+    const f = fields();
+    const r = await this.call('GET', '/storagelocations', { query: { [f.id]: warehouseId, item_id: itemId } });
     const bins = (r.storage_locations || [])
-      .filter((b) => String(b.location_id) === key && Number(b.status) !== 0)
-      .map((b) => ({ id: String(b.storage_id), name: b.name, qty: Number(b.balance_quantity || 0) }));
+      .filter((b) => String(b[f.id]) === key && Number(b.status) !== 0)
+      .map((b) => ({ id: String(b.storage_id), name: b.name, zone: b.zone_name || '', qty: Number(b.balance_quantity || 0) }));
     if (!itemId) binCache.set(key, { at: Date.now(), bins });
     return bins;
   }
@@ -179,7 +184,7 @@ class Zoho {
   // ---- Items ----
   async searchItems(text) {
     const r = await this.call('GET', '/items', { query: { search_text: text, per_page: 25 } });
-    return (r.items || []).map((i) => ({ item_id: String(i.item_id), name: i.name, sku: i.sku || '', unit: i.unit || '', status: i.status }));
+    return (r.items || []).map((i) => ({ item_id: String(i.item_id), name: i.name, sku: i.sku || '', unit: i.unit || '', status: i.status, category: i.category_name || '' }));
   }
 
   // Kept for a few seconds within one web request, so the submit check, the

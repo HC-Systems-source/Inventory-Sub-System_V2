@@ -135,7 +135,7 @@ r.get('/zoho/bins', wrap(async (req, res) => {
   try {
     const all = await req.ctx.zoho.listBins(whId);
     const held = itemId && all.length ? new Map((await req.ctx.zoho.listBins(whId, itemId)).map((b) => [b.id, b.qty])) : null;
-    res.json({ bins: all.map((b) => ({ id: b.id, name: b.name, qty: held ? held.get(b.id) || 0 : null })) });
+    res.json({ bins: all.map((b) => ({ id: b.id, name: b.name, zone: b.zone, qty: held ? held.get(b.id) || 0 : null })) });
   } catch (e) {
     res.json({ bins: [], error: e.message });
   }

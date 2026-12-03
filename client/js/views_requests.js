@@ -196,19 +196,35 @@
 
   // ---- Bins: the warehouse's real bins, read from Zoho, with how many of the item each holds ----
   // A line stores the bin's Zoho ID; that is what Zoho needs when the request is written.
-  function binOptions(st, l, wh, val) {
+  // `out` = stock is leaving this bin (source side): only bins that actually
+  // hold the item make sense to pick from. Incoming (destination) side keeps
+  // every bin, since stock can be placed anywhere.
+  // A bin belongs to the item's category when its zone name starts with the
+  // category (e.g. "Table Lamp" item -> "Table Lamp Zone" / "Table Lamp Zone
+  // 2.0" bins). The three generic zones take anything, regardless of category.
+  function zoneMatchesCategory(zone, category) {
+    if (!category || !zone) return true; // nothing to match against -- don't filter
+    const z = zone.toLowerCase();
+    if (z.includes('default') || z.includes('package') || z.includes('receiv')) return true;
+    return z.startsWith(category.trim().toLowerCase());
+  }
+  // Source (stock leaving) keeps only bins that actually hold the item.
+  // Destination (stock arriving) keeps only bins matching the item's category.
+  const binsFor = (all, l, out) => (out ? all.filter((b) => b.qty > 0) : all.filter((b) => zoneMatchesCategory(b.zone, l.category)));
+  function binOptions(st, l, wh, val, out) {
     const cur = val === undefined || val === null ? '' : String(val);
     if (!l.item_id || !wh) return `<option value="${esc(cur)}">—</option>`;
-    const list = st.bins[stockKey(l.item_id, wh)];
-    if (list === undefined) return `<option value="${esc(cur)}">Loading bins…</option>`;
-    if (!list.length) return '<option value="">No bins here</option>';
+    const all = st.bins[stockKey(l.item_id, wh)];
+    if (all === undefined) return `<option value="${esc(cur)}">Loading bins…</option>`;
+    const list = binsFor(all, l, out);
+    if (!list.length) return `<option value="">${all.length ? (out ? 'No bin here has stock' : 'No matching-category bin here') : 'No bins here'}</option>`;
     return `<option value="">— choose —</option>${list.map((b) => `<option value="${esc(b.id)}"${b.id === cur ? ' selected' : ''}>${esc(b.name)}${b.qty === null ? '' : ` (${b.qty})`}</option>`).join('')}`;
   }
   function refreshBins(st) {
     if (!st.root) return;
     const h = st.header;
     // When there is one obvious bin it is filled in: the only bin, or for stock going out the only bin that holds the item.
-    const obvious = (list, out) => { const c = list.filter((b) => !out || b.qty > 0); return c.length === 1 ? c[0].id : ''; };
+    const obvious = (list, l, out) => { const c = binsFor(list, l, out); return c.length === 1 ? c[0].id : ''; };
     $$('tr[data-i]', st.root).forEach((tr) => {
       const l = st.lines[Number(tr.dataset.i)];
       if (!l || !l.item_id) return;
@@ -216,8 +232,8 @@
         const el = $(sel, tr);
         const list = wh ? st.bins[stockKey(l.item_id, wh)] : undefined;
         if (!el || list === undefined) return;
-        if (!list.some((b) => b.id === String(l[key] || ''))) l[key] = obvious(list, out);
-        el.innerHTML = binOptions(st, l, wh, l[key]);
+        if (!list.some((b) => b.id === String(l[key] || ''))) l[key] = obvious(list, l, out);
+        el.innerHTML = binOptions(st, l, wh, l[key], out);
         el.value = l[key] || '';
       };
       if (st.mod === 'ia') fill('.f-bin', 'bin_id', h.warehouse_id, Number(l.qty) < 0);
@@ -316,8 +332,8 @@
         : `<td class="num qty-src">${atWh(st, l, h.source_wh)}</td><td class="num qty-dst">${atWh(st, l, h.dest_wh)}</td>`}
       <td><input class="f-qty num" type="number" step="any"${isPair || mod === 'to' ? ' min="0"' : ''} value="${esc(isPair && l.qty !== '' ? Math.abs(l.qty) : l.qty)}" placeholder="${isPair || mod === 'to' ? '' : 'Eg. +10, -10'}"></td>
       ${mod === 'ia'
-        ? `<td class="num qty-after">${afterQty(st, l)}</td><td><select class="f-bin">${binOptions(st, l, h.warehouse_id, l.bin_id)}</select></td><td><input class="f-binqty num" type="number" step="any" value="${esc(l.bin_qty === null ? '' : l.bin_qty)}"${l.autoBin ? ' data-auto="1"' : ''}></td>`
-        : `<td><select class="f-sbin">${binOptions(st, l, h.source_wh, l.source_bin)}</select></td><td><select class="f-dbin">${binOptions(st, l, h.dest_wh, l.dest_bin)}</select></td>`}
+        ? `<td class="num qty-after">${afterQty(st, l)}</td><td><select class="f-bin">${binOptions(st, l, h.warehouse_id, l.bin_id, Number(l.qty) < 0)}</select></td><td><input class="f-binqty num" type="number" step="any" value="${esc(l.bin_qty === null ? '' : l.bin_qty)}"${l.autoBin ? ' data-auto="1"' : ''}></td>`
+        : `<td><select class="f-sbin">${binOptions(st, l, h.source_wh, l.source_bin, true)}</select></td><td><select class="f-dbin">${binOptions(st, l, h.dest_wh, l.dest_bin, false)}</select></td>`}
       <td class="cell-actions">${isPair ? '' : `<button class="btn btn-plain btn-sm btn-icon f-del" type="button" title="Remove this line" aria-label="Remove line ${i + 1}">✕</button>`}</td></tr>`).join('');
 
     const sameWh = mod === 'to' && h.source_wh && String(h.source_wh) === String(h.dest_wh);
@@ -442,7 +458,7 @@
       const i = Number(tr.dataset.i);
       // Picking an item moves on to its quantity and opens the next empty line.
       attachItemPicker($('.f-item', tr), (it) => {
-        Object.assign(st.lines[i], { item_id: it.item_id, sku: it.sku, item_name: it.name });
+        Object.assign(st.lines[i], { item_id: it.item_id, sku: it.sku, item_name: it.name, category: it.category || '' });
         sync();
         if (!isPair && i === st.lines.length - 1) st.lines.push(blankLine(mod));
         renderForm(st);
