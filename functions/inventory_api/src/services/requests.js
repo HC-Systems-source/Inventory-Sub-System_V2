@@ -124,16 +124,17 @@ function makeService(def) {
 
     if (check.blocked) {
       await ctx.db.update(T, request.ROWID, { status: 'BLOCKED', last_check: lastCheck });
-    } else if (check.needsApproval) {
+    } else {
+      // Every unblocked request still waits for an Approver, flagged by a
+      // guardrail or not -- the subsystem is the only path into Zoho, so
+      // nothing reaches Zoho without a second person signing off on it.
       await ctx.db.update(T, request.ROWID, { status: 'PENDING_APPROVAL', last_check: lastCheck });
+      const reasons = check.summary.approvals.length ? check.summary.approvals.join(' | ') : 'routine approval before writing to Zoho.';
       await notify(ctx, {
         roles: ['APPROVER'], exclude: [String(request.submitter_id)], type: `${def.type}_NEEDS_APPROVAL`,
         reference: request.request_no, email: true, subject: `[Approval needed] ${request.request_no}`,
-        message: `${request.submitter_name} submitted ${request.request_no}, which needs approval: ${check.summary.approvals.join(' | ')}`,
+        message: `${request.submitter_name} submitted ${request.request_no}, which needs approval: ${reasons}`,
       });
-    } else {
-      await ctx.db.update(T, request.ROWID, { status: 'APPROVED', last_check: lastCheck });
-      await push(ctx, request.ROWID);
     }
     return { ...(await detail(ctx, request.ROWID)), check };
   }

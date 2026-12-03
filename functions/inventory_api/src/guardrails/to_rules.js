@@ -32,6 +32,15 @@ async function sourceBalances(zoho, sourceWh, lines) {
   });
 }
 
+// Used by TO-9: Stock on Hand alone (TO-1) can pass while the line still eats
+// into stock already promised to an open sales order at the source.
+async function once(rctx, key, fn) {
+  if (rctx.cache[key] === undefined) rctx.cache[key] = await fn();
+  return rctx.cache[key];
+}
+const sourceCommitments = (rctx, itemId) => once(rctx, `src_commit_${itemId}`, () => rctx.ctx.zoho.itemCommitments(itemId, rctx.request.source_wh));
+const incomingPO = (rctx, itemId) => once(rctx, `po_${itemId}`, () => rctx.ctx.zoho.incomingPurchaseOrders(itemId));
+
 const rules = [
   {
     id: 'TO-FORM',
@@ -146,6 +155,24 @@ const rules = [
         return block(`Not enough Stock on Hand at the source: ${short.map((b) => `${b.sku || b.item_id} needs ${b.requested}, has ${b.stock_on_hand}`).join('; ')}.`, { balances });
       }
       return pass('Source Stock on Hand covers every line', { balances });
+    },
+  },
+  {
+    id: 'TO-9',
+    name: 'Source stock committed to open sales orders',
+    stage: 'DATA',
+    phases: ['SUBMIT', 'PRE_PUSH'],
+    async run(rctx) {
+      const hits = [];
+      for (const [itemId, qty] of qtyByItem(rctx.lines)) {
+        const c = await sourceCommitments(rctx, itemId);
+        if (c.committed <= 0 || c.available_for_sale - qty >= 0) continue;
+        const po = await incomingPO(rctx, itemId);
+        if (po.total >= c.committed) continue; // incoming purchase orders cover the committed stock
+        hits.push(`${c.sku || itemId} (${qty} requested, ${c.committed} committed to open sales orders, ${po.total} incoming)`);
+      }
+      if (!hits.length) return pass('Source stock is not needed for any open sales order');
+      return needsApproval(`Taking this out of the source would dip into stock committed to an open sales order: ${hits.join('; ')}.`, { hits });
     },
   },
   {

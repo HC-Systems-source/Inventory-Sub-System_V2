@@ -340,9 +340,13 @@ async function expectOk(res, label) {
   assert.ok(r.check.results.some((x) => x.rule_id === 'IA-2' && x.outcome === 'BLOCK'));
   const blockedId = r.request.ROWID;
 
-  // Fix and resubmit: +2 within threshold -> auto approved -> pushed -> VERIFIED
+  // Fix and resubmit: +2 within threshold, no guardrail flag -> still waits for an Approver
   r = await expectOk(await call('PUT', `/api/ia/requests/${blockedId}`, { warehouse_id: 'W1', reason_code: 'COUNT', reference_no: 'CC-1', lines: [{ item_id: 'I1', sku: 'SOFA-GRY', qty: 2 }], submit: true }), 'ia resubmit');
-  assert.strictEqual(r.request.status, 'VERIFIED', JSON.stringify(r.check && r.check.summary));
+  assert.strictEqual(r.request.status, 'PENDING_APPROVAL', JSON.stringify(r.check && r.check.summary));
+  as(APP);
+  r = await expectOk(await call('POST', `/api/ia/requests/${blockedId}/approve`), 'approve ia resubmit');
+  assert.strictEqual(r.request.status, 'VERIFIED');
+  as(REQ);
   assert.strictEqual(zoho.adjustments.length, 1);
   assert.strictEqual(zoho.adjustments[0].reference_number, r.request.request_no);
 
@@ -466,7 +470,10 @@ async function expectOk(res, label) {
     account_label: 'Inventory Adjustment Expense', branch: 'Head Office', sub_reason: 'For SO#', so_number: 'SO-0001',
     lines: [{ item_id: 'I2', qty: 1 }], submit: true,
   }), 'creator fields complete');
-  assert.strictEqual(r.request.status, 'VERIFIED', JSON.stringify(r.check && r.check.summary));
+  assert.strictEqual(r.request.status, 'PENDING_APPROVAL', JSON.stringify(r.check && r.check.summary));
+  as(APP);
+  r = await expectOk(await call('POST', `/api/ia/requests/${r.request.ROWID}/approve`), 'approve creator fields');
+  assert.strictEqual(r.request.status, 'VERIFIED');
   const pushed = zoho.adjustments[zoho.adjustments.length - 1];
   assert.strictEqual(pushed.date, '2026-10-09', 'the date on the form is the date in Zoho');
   assert.strictEqual(pushed.adjustment_type, 'quantity');
@@ -500,9 +507,26 @@ async function expectOk(res, label) {
   r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W1', dest_wh: 'W2', reason_code: 'SO_FULFILLMENT', lines: [{ item_id: 'I1', qty: 1 }], confirmed: true, balances_shown: [], submit: true }), 'to3');
   assert.ok(r.check.results.some((x) => x.rule_id === 'TO-3' && x.outcome === 'BLOCK'));
 
-  // Good TO -> PUSHED (in transit) -> receive -> TRANSFERRED
+  // TO-9: Stock on Hand covers the line (TO-1 passes) but most of it is committed to an open sales order
+  zoho.items.I1.locations = [{ location_id: 'W1', location_stock_on_hand: 10, location_actual_available_for_sale_stock: 2, location_actual_committed_stock: 8 }, { location_id: 'W2', location_stock_on_hand: 2 }];
+  r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', lines: [{ item_id: 'I1', qty: 5 }], confirmed: true, balances_shown: [], submit: true }), 'to9');
+  assert.ok(r.check.results.some((x) => x.rule_id === 'TO-9' && x.outcome === 'NEEDS_APPROVAL'), JSON.stringify(r.check.summary));
+  await expectOk(await call('POST', `/api/to/requests/${r.request.ROWID}/cancel`), 'withdraw to9 test');
+  // An incoming purchase order covering the committed stock lets the same transfer through (TO-9).
+  zoho.openPurchaseOrders = [{ purchaseorder_id: 'PO10', purchaseorder_number: 'PO-0010', date: '2026-10-01', status: 'open', total_ordered_quantity: 10, quantity_marked_as_received: 0 }];
+  r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', lines: [{ item_id: 'I1', qty: 5 }], confirmed: true, balances_shown: [], submit: true }), 'to9 covered');
+  assert.ok(!r.check.results.some((x) => x.rule_id === 'TO-9' && x.outcome === 'NEEDS_APPROVAL'), 'incoming PO covers the committed stock');
+  await expectOk(await call('POST', `/api/to/requests/${r.request.ROWID}/cancel`), 'withdraw to9 covered test');
+  zoho.openPurchaseOrders = [];
+  zoho.items.I1.locations = [{ location_id: 'W1', location_stock_on_hand: 10 }, { location_id: 'W2', location_stock_on_hand: 2 }];
+
+  // Good TO -> PENDING_APPROVAL (no flag, but every TO still waits) -> approve -> PUSHED (in transit) -> receive -> TRANSFERRED
   r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', transfer_date: '2026-10-09', sub_reason: 'Branch rebalance', lines: [{ item_id: 'I1', sku: 'SOFA-GRY', qty: 3, source_bin: '9001', dest_bin: '9002' }], confirmed: true, balances_shown: [{ item_id: 'I1', stock_on_hand: 10 }], submit: true }), 'to ok');
-  assert.strictEqual(r.request.status, 'PUSHED', JSON.stringify(r.check && r.check.summary));
+  assert.strictEqual(r.request.status, 'PENDING_APPROVAL', JSON.stringify(r.check && r.check.summary));
+  const toId = r.request.ROWID;
+  as(APP);
+  r = await expectOk(await call('POST', `/api/to/requests/${toId}/approve`), 'approve to ok');
+  assert.strictEqual(r.request.status, 'PUSHED');
   // The transfer form's own date and sub-reason reach Zoho (Zoho's New Transfer Order screen)
   const sentTo = zoho.transfers[zoho.transfers.length - 1];
   assert.strictEqual(sentTo.date, '2026-10-09', 'transfer date is the one on the form');
@@ -513,9 +537,9 @@ async function expectOk(res, label) {
   assert.deepStrictEqual(sentLine.from_storages, [{ storage_id: '9001', out_quantity: 3 }]);
   assert.deepStrictEqual(sentLine.to_storages, [{ storage_id: '9002', in_quantity: 3 }]);
   assert.strictEqual(zoho.adjustments[0].line_items[0].storages, undefined, 'no bin chosen, none sent');
-  const toId = r.request.ROWID;
   r = await expectOk(await call('POST', `/api/to/requests/${toId}/receive`), 'receive');
   assert.strictEqual(r.request.status, 'TRANSFERRED');
+  as(REQ);
 
   // TO-5 round trip: W2 -> W1 within 30 days needs approval
   r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W2', dest_wh: 'W1', reason_code: 'REBALANCE', lines: [{ item_id: 'I1', qty: 1 }], confirmed: true, balances_shown: [], submit: true }), 'to5');
