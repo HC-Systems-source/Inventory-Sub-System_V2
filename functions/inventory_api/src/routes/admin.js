@@ -7,6 +7,7 @@ const { ROLES, parseRoles } = require('../lib/context');
 const { DEFAULTS, loadSettings } = require('../lib/settings');
 const { checkSchema, errorText } = require('../schema');
 const config = require('../lib/config');
+const auth = require('../lib/auth');
 const llm = require('../lib/llm');
 const samples = require('../services/samples_service');
 const digestSummary = require('../services/digest_summary');
@@ -17,36 +18,29 @@ r.use((req, res, next) => (req.ctx.has('ADMIN') ? next() : next(forbidden('Admin
 // ---- Users & roles ----
 r.get('/users', wrap(async (req, res) => {
   const rows = await req.ctx.db.queryAll('users_roles');
-  let catalystUsers = [];
-  try {
-    catalystUsers = (await req.ctx.capp.userManagement().getAllUsers()) || [];
-  } catch (e) {
-    console.error('getAllUsers failed:', e.message);
-  }
-  const known = new Set(rows.map((x) => String(x.email).toLowerCase()));
-  const notYetAssigned = catalystUsers
-    .filter((u) => !known.has(String(u.email_id).toLowerCase()))
-    .map((u) => ({ user_id: String(u.user_id), email: u.email_id, name: [u.first_name, u.last_name].filter(Boolean).join(' ') }));
-  res.json({ rows, catalyst_users_without_roles: notYetAssigned, roles: ROLES });
+  res.json({ rows: rows.map(({ password_hash, ...rest }) => rest), roles: ROLES });
 }));
 
-// Create or update by email. The person must also be added under Catalyst
-// Authentication > Users so they can log in.
+// Create or update by email. Creating a brand-new user requires a password
+// (there is no Catalyst login screen to add them to any more); updating an
+// existing user may optionally reset it the same way.
 r.post('/users', wrap(async (req, res) => {
   const b = req.body || {};
   const email = String(b.email || '').trim().toLowerCase();
   if (!email) throw badRequest('Email is required.');
   const roles = parseRoles(Array.isArray(b.roles) ? b.roles.join(',') : b.roles).join(',');
   const existing = (await req.ctx.db.query(`SELECT * FROM users_roles WHERE email = ${q(email)}`))[0];
+  if (!existing && !b.password) throw badRequest('A password is required when creating a new user.');
   const fields = { email, roles, active: b.active === undefined ? true : bool(b.active) };
   if (b.name) fields.name = String(b.name).slice(0, 255);
   else if (!existing) fields.name = email;
-  if (b.user_id) fields.user_id = String(b.user_id);
-  if (existing && String(existing.user_id) === String(req.ctx.user.id) && !roles.includes('ADMIN')) {
+  if (b.password) fields.password_hash = await auth.hashPassword(b.password);
+  if (existing && String(existing.ROWID) === String(req.ctx.user.id) && !roles.includes('ADMIN')) {
     throw badRequest('You cannot remove your own Admin role.');
   }
   const row = existing ? await req.ctx.db.update('users_roles', existing.ROWID, fields) : await req.ctx.db.insert('users_roles', fields);
-  res.json({ row });
+  const { password_hash, ...safeRow } = row;
+  res.json({ row: safeRow });
 }));
 
 // ---- Warehouses ----
@@ -150,22 +144,11 @@ r.get('/zoho-test', wrap(async (req, res) => {
 }));
 
 r.get('/runs', wrap(async (req, res) => res.json({ rows: newestFirst(await req.ctx.db.queryAll('balance_audit_runs', '', 3), 'started_at') })));
-// Sends one email to the logged-in Admin and reports Catalyst's answer, so a
-// missing or unverified sender (guide Step 8) shows up here and not in silence.
+// Email sending is deferred for the Railway migration (core pass): in-app
+// notifications work as before; this just reports that plainly instead of
+// calling a mail provider that is not wired up yet.
 r.post('/email-test', wrap(async (req, res) => {
-  const s = await req.ctx.settings();
-  const to = req.ctx.user.email;
-  if (!s.mail_from) return res.json({ ok: false, message: 'Setting mail_from is empty (Admin → Settings).' });
-  if (!to) return res.json({ ok: false, from: s.mail_from, message: 'Your account has no email address.' });
-  try {
-    await req.ctx.capp.email().sendMail({
-      from_email: s.mail_from, to_email: [to], subject: '[Inventory Subsystem] Test email', html_mode: true,
-      content: `<p>This is a test email from the Inventory Subsystem. If you can read it, email notifications work.</p>${s.app_url ? `<p><a href="${s.app_url}">Open the Inventory Subsystem</a></p>` : ''}`,
-    });
-    res.json({ ok: true, from: s.mail_from, to });
-  } catch (e) {
-    res.json({ ok: false, from: s.mail_from, to, message: errorText(e) });
-  }
+  res.json({ ok: false, message: 'Email is not wired up yet on Railway (deferred to a later pass). In-app notifications still work.' });
 }));
 
 // Builds the digest paragraph now and reports what happened, so a wrong

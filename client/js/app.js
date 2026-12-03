@@ -236,11 +236,9 @@
     $('#bellIcon').innerHTML = icon('bell');
     $('#menuBtn').addEventListener('click', () => $('#side').classList.toggle('open'));
     $('#scrim').addEventListener('click', () => $('#side').classList.remove('open'));
-    $('#logoutBtn').addEventListener('click', () => {
+    $('#logoutBtn').addEventListener('click', async () => {
       try { localStorage.removeItem('previewKey'); } catch (e) { /* ignore */ }
-      try {
-        if (window.catalyst && catalyst.auth && catalyst.auth.signOut) { catalyst.auth.signOut(`${location.origin}/app/index.html`); return; }
-      } catch (e) { /* fall through */ }
+      try { await API.post('/auth/logout'); } catch (e) { /* ignore, redirect anyway */ }
       location.href = API.LOGIN_URL;
     });
     try {

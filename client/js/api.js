@@ -1,14 +1,7 @@
-/* API helper — talks to the inventory_api Advanced I/O function on the same domain. */
+/* API helper — talks to the inventory_api Express app on the same domain. */
 (function () {
-  const BASE = '/server/inventory_api/api';
-  // Catalyst hosted login page. If your project uses Embedded login instead,
-  // change this to the page that shows the login form.
-  const LOGIN_URL = '/__catalyst/auth/login';
-
-  function csrfHeader() {
-    const m = document.cookie.match(/(?:^|;\s*)ZD_CSRF_TOKEN=([^;]+)/);
-    return m ? { 'X-ZCSRF-TOKEN': `zd_csrparam=${decodeURIComponent(m[1])}` } : {};
-  }
+  const BASE = '/api';
+  const LOGIN_URL = '/login.html';
 
   // TEMPORARY preview login: opening the app with #key=<shared secret> keeps
   // the key in this browser and skips the Catalyst login (server must allow it).
@@ -31,7 +24,6 @@
     if (key) opts.headers['X-Preview-Key'] = key;
     // Preview only: "Switch user" in the top bar acts as a second person (ignored once login is on).
     try { if (localStorage.getItem('previewAs') === '2') opts.headers['X-Preview-As'] = '2'; } catch (e) { /* storage off */ }
-    if (method !== 'GET') Object.assign(opts.headers, csrfHeader());
     if (body !== undefined) {
       opts.headers['Content-Type'] = 'application/json';
       opts.body = JSON.stringify(body);

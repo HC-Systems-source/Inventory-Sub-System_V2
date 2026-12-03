@@ -1,6 +1,6 @@
 'use strict';
-// Notifications (architecture Section 14): an in-app row per recipient, plus
-// email through Catalyst Mail when `email` is true and mail_from is set.
+// Notifications (architecture Section 14): an in-app row per recipient.
+// Email sending is deferred for the Railway migration (core pass).
 const { q, inList, bool } = require('./db');
 const time = require('./time');
 const { parseRoles } = require('./context');
@@ -13,15 +13,17 @@ async function usersWithRole(db, role) {
   return (await activeUsers(db)).filter((u) => parseRoles(u.roles).includes(role));
 }
 
-// Recipients may be given as user IDs, emails or roles. Returns [{user_id, email}].
+// Recipients may be given as user IDs (users_roles.ROWID), emails or roles.
+// Returns [{user_id, email}] -- user_id here is the ROWID string, matching
+// what notifications.user_id stores.
 async function resolveRecipients(db, { userIds = [], emails = [], roles = [], exclude = [] }) {
   const users = await activeUsers(db);
   const out = new Map();
-  const add = (u) => { if (u && !exclude.includes(String(u.user_id))) out.set(u.email || u.user_id, { user_id: u.user_id ? String(u.user_id) : '', email: u.email || '' }); };
-  for (const id of userIds) add(users.find((u) => String(u.user_id) === String(id)));
+  const add = (u) => { if (u && !exclude.includes(String(u.ROWID))) out.set(u.email || u.ROWID, { user_id: u.ROWID ? String(u.ROWID) : '', email: u.email || '' }); };
+  for (const id of userIds) add(users.find((u) => String(u.ROWID) === String(id)));
   for (const e of emails.filter(Boolean)) {
     const u = users.find((x) => String(x.email).toLowerCase() === String(e).toLowerCase());
-    add(u || { user_id: '', email: e });
+    add(u || { ROWID: '', email: e });
   }
   for (const r of roles) users.filter((u) => parseRoles(u.roles).includes(r)).forEach(add);
   return [...out.values()];
@@ -35,22 +37,9 @@ async function notify(ctx, { userIds, emails, roles, exclude, type, reference, m
   if (rows.length) await ctx.db.insertMany('notifications', rows);
 
   if (email) {
-    const s = await ctx.settings();
-    const to = recipients.map((r) => r.email).filter(Boolean);
-    if (s.mail_from && to.length) {
-      const link = s.app_url ? `<p><a href="${s.app_url}">Open the Inventory Subsystem</a></p>` : '';
-      try {
-        await ctx.capp.email().sendMail({
-          from_email: s.mail_from,
-          to_email: to,
-          subject: subject || `[Inventory Subsystem] ${type}`,
-          content: `<p>${escapeHtml(message)}</p>${reference ? `<p>Reference: ${escapeHtml(reference)}</p>` : ''}${link}`,
-          html_mode: true,
-        });
-      } catch (e) {
-        console.error('Email failed:', e.message);
-      }
-    }
+    // Email sending is deferred for the Railway migration (core pass) --
+    // in-app notifications (above) are unaffected. See admin.js /email-test.
+    console.log(`Email skipped (not wired up yet): ${type} to ${recipients.map((r) => r.email).filter(Boolean).join(', ')}`);
   }
   return recipients.length;
 }

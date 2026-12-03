@@ -10,7 +10,8 @@ const findings = require('../services/findings_service');
 const reset = require('../services/reset_service');
 const jobs = require('../services/jobs_service');
 const { DEFAULTS, loadSettings } = require('../lib/settings');
-const { checkSchema } = require('../schema');
+const { checkSchema, buildDDL } = require('../schema');
+const auth = require('../lib/auth');
 
 const r = express.Router();
 
@@ -42,6 +43,32 @@ r.post('/ingest/runs/finish', wrap(async (req, res) => res.json(await findings.f
 
 // Same schema check as Admin -> System Health, usable before anyone can log in.
 r.get('/schema-check', wrap(async (req, res) => res.json(await checkSchema(req.ctx.db))));
+
+// One-time setup, usable before anyone can log in: applies the table DDL
+// (safe to re-run, CREATE TABLE IF NOT EXISTS) and creates or updates the
+// first ADMIN user. Mirrors setup/create_admin.js, over HTTP, gated by the
+// same SUBSYSTEM_SECRET as the rest of this router -- so a fresh Railway
+// Postgres can be set up with no direct database network access needed.
+r.post('/bootstrap', wrap(async (req, res) => {
+  const { email, password, name } = req.body || {};
+  if (!email || !password) throw new AppError(400, 'email and password are required.');
+  await req.ctx.db.pool.query(buildDDL());
+  const normalized = String(email).trim().toLowerCase();
+  const hash = await auth.hashPassword(password);
+  const { rows: existing } = await req.ctx.db.pool.query('SELECT rowid FROM users_roles WHERE email = $1', [normalized]);
+  if (existing.length) {
+    await req.ctx.db.pool.query(
+      'UPDATE users_roles SET password_hash = $1, roles = $2, active = true, name = COALESCE($3, name) WHERE rowid = $4',
+      [hash, 'ADMIN', name || null, existing[0].rowid],
+    );
+    return res.json({ ok: true, action: 'updated', email: normalized });
+  }
+  await req.ctx.db.pool.query(
+    'INSERT INTO users_roles (email, name, roles, active, password_hash) VALUES ($1, $2, $3, true, $4)',
+    [normalized, name || normalized, 'ADMIN', hash],
+  );
+  return res.json({ ok: true, action: 'created', email: normalized });
+}));
 
 // Clears the rows left behind by a previous Zoho organization (see
 // reset_service.js). It reports the counts and deletes nothing unless

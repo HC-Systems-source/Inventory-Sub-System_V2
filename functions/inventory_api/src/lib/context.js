@@ -1,12 +1,13 @@
 'use strict';
-// Per-request context: admin-scoped Catalyst app for DataStore/Mail, the
-// logged-in user (from the user-scoped app), Zoho client and lazy settings.
+// Per-request context: Postgres-backed Db, the logged-in user (from the
+// session cookie), Zoho client and lazy settings.
 const crypto = require('crypto');
-const catalyst = require('zcatalyst-sdk-node');
-const { Db, q, bool } = require('./db');
+const { Db, bool } = require('./db');
+const { getPool } = require('./pool');
 const { Zoho } = require('./zoho');
 const { loadSettings } = require('./settings');
 const config = require('./config');
+const auth = require('./auth');
 
 const ROLES = ['REQUESTER', 'APPROVER', 'RESOLVER', 'ADMIN'];
 
@@ -23,20 +24,11 @@ function previewAllowed(req) {
   return secret.length >= 16 && given.length === secret.length && crypto.timingSafeEqual(given, secret);
 }
 
-function initAdminApp(req) {
-  try {
-    return catalyst.initialize(req, { scope: 'admin' });
-  } catch (e) {
-    return catalyst.initialize(req);
-  }
-}
-
 class Ctx {
   constructor(req) {
     this.req = req;
-    this.capp = initAdminApp(req);
-    this.db = new Db(this.capp);
-    this.zoho = new Zoho(this.capp);
+    this.db = new Db(getPool());
+    this.zoho = new Zoho();
     this._settings = null;
     this.user = null;
   }
@@ -46,8 +38,11 @@ class Ctx {
     return this._settings;
   }
 
-  // Loads the logged-in Catalyst user and their subsystem roles. The first
-  // login of BOOTSTRAP_ADMIN_EMAIL creates their users_roles row with ADMIN.
+  // Loads the logged-in user from the session cookie and their subsystem
+  // roles. The account itself (email + password) is created by an Admin
+  // through Admin -> Users & roles, or the very first one by
+  // setup/create_admin.js -- there is no "first login creates the row" event
+  // any more now that login is not Catalyst's.
   async loadUser() {
     if (previewAllowed(this.req)) {
       // TEMPORARY preview login (PREVIEW_LOGIN=on in secrets.json): the shared
@@ -60,27 +55,19 @@ class Ctx {
         : { id: 'preview', email: config.bootstrapAdminEmail() || 'preview@local', name: 'Preview Admin', roles: ROLES.slice(), active: true, known: true, preview: true };
       return this.user;
     }
-    let cu;
-    try {
-      cu = await catalyst.initialize(this.req).userManagement().getCurrentUser();
-    } catch (e) {
-      return null;
-    }
-    if (!cu || !cu.user_id) return null;
-    const id = String(cu.user_id);
-    const email = String(cu.email_id || '').toLowerCase();
-    const name = [cu.first_name, cu.last_name].filter(Boolean).join(' ') || email;
-    let row = (await this.db.query(`SELECT * FROM users_roles WHERE user_id = ${q(id)}`))[0];
-    if (!row && email) {
-      // Admin may have pre-registered this person by email before first login.
-      row = (await this.db.query(`SELECT * FROM users_roles WHERE email = ${q(email)}`))[0];
-      if (row && !row.user_id) row = await this.db.update('users_roles', row.ROWID, { user_id: id, name });
-    }
-    if (!row && email && email === config.bootstrapAdminEmail()) {
-      row = await this.db.insert('users_roles', { user_id: id, name, email, roles: 'ADMIN', active: true });
-    }
-    const active = !!row && bool(row.active);
-    this.user = { id, email, name, roles: active ? parseRoles(row.roles) : [], active, known: !!row };
+    const rowId = auth.sessionUserId(this.req);
+    if (!rowId) return null;
+    const row = await this.db.get('users_roles', rowId);
+    if (!row) return null;
+    const active = bool(row.active);
+    this.user = {
+      id: row.ROWID,
+      email: String(row.email || '').toLowerCase(),
+      name: row.name || row.email,
+      roles: active ? parseRoles(row.roles) : [],
+      active,
+      known: true,
+    };
     return this.user;
   }
 

@@ -1,5 +1,7 @@
 # Secrets — NEVER commit these (Zoho OAuth credentials, shared secret)
 functions/*/secrets.json
+zoho_api
+self_client.json
 
 # Installed packages (re-created by "npm install")
 node_modules/

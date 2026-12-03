@@ -1,12 +1,11 @@
 'use strict';
-// Scheduled jobs (architecture Section 13), triggered by Catalyst Job
-// Scheduling webhooks carrying the shared SUBSYSTEM_SECRET.
-const { inList, bool } = require('../lib/db');
+// Scheduled jobs (architecture Section 13), triggered by scheduled webhooks
+// carrying the shared SUBSYSTEM_SECRET.
+const { inList } = require('../lib/db');
 const time = require('../lib/time');
 const { numSetting } = require('../lib/settings');
 const { OPEN_FINDING } = require('../guardrails/common');
 const { notify, ownerEmail } = require('../lib/notify');
-const { escapeHtml } = require('../lib/notify');
 const digestSummary = require('./digest_summary');
 
 // TO-6: transfers still pending or in transit after N days.
@@ -54,17 +53,9 @@ async function toMonitor(ctx) {
   return { overdue: overdue.length, stuck: stuck.length };
 }
 
-// The overview paragraph. Text a model wrote is always labelled as such, and
-// it sits above the lists that are the actual record — never instead of them.
-function summaryHtml(summary) {
-  if (!summary || !summary.text) return '';
-  const note = summary.generated
-    ? '<p style="font-size:12px;color:#6b7280;margin:4px 0 0">Written by Qwen from the figures in this email. The lists below are the record.</p>'
-    : '';
-  return `<p style="margin:12px 0 0">${escapeHtml(summary.text)}</p>${note}`;
-}
-
-// Morning email to each module owner: open findings and overdue items.
+// Morning digest to each module owner: open findings and overdue items.
+// Email delivery is deferred (core Railway pass) -- this records an in-app
+// notification per module; the full HTML digest returns once mail is wired up.
 async function dailyDigest(ctx) {
   const s = await ctx.settings();
   const open = await ctx.db.queryAll('findings', `status IN ${inList(OPEN_FINDING)}`);
@@ -85,20 +76,10 @@ async function dailyDigest(ctx) {
     const mine = open.filter((f) => f.module === module);
     const extra = module === 'TO' ? overdue : [];
     if (!mine.length && !extra.length) continue;
-    const rows = mine.slice(0, 100).map((f) => `<li>#${f.ROWID} ${escapeHtml(f.finding_type)} — ${escapeHtml(f.sku || f.reference_no || f.reference_id)} (${escapeHtml(f.status)}, first seen ${escapeHtml(String(f.first_seen || '').slice(0, 10))})${bool(f.blocks_sku) ? ' <b>SKU LOCKED</b>' : ''}</li>`);
-    const toRows = extra.map((r) => `<li>${escapeHtml(r.request_no)} — ${escapeHtml(r.status)} for ${Math.floor(r.age_days)} days</li>`);
     const message = `${module} digest: ${mine.length} open finding(s)${extra.length ? `, ${extra.length} overdue transfer(s)` : ''}.`;
     await notify(ctx, { emails: [owner], type: 'DAILY_DIGEST', reference: module, message, email: false });
-    if (s.mail_from) {
-      try {
-        await ctx.capp.email().sendMail({
-          from_email: s.mail_from, to_email: [owner], subject: `[Inventory Subsystem] ${module} daily digest — ${time.today()}`, html_mode: true,
-          content: `<p>${escapeHtml(message)}</p>${summaryHtml(summary)}${rows.length ? `<h4>Open findings</h4><ul>${rows.join('')}</ul>` : ''}${toRows.length ? `<h4>Overdue transfers (TO-6)</h4><ul>${toRows.join('')}</ul>` : ''}${s.app_url ? `<p><a href="${s.app_url}">Open the Inventory Subsystem</a></p>` : ''}`,
-        });
-      } catch (e) {
-        console.error('Digest email failed:', e.message);
-      }
-    }
+    // Email sending is deferred for the Railway migration (core pass); the
+    // in-app notification above still records the digest for this module.
     sent.push(module);
   }
   return { sent, summary_generated: !!summary.generated };

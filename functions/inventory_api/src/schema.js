@@ -1,22 +1,26 @@
 'use strict';
-// DataStore tables (architecture Section 11). This is the single source of
-// truth: the Admin "Schema check" page tests every column listed here, and
-// setup/DATASTORE_TABLES.md is generated from it (setup/gen_schema_doc.js).
+// Tables (architecture Section 11). This is the single source of truth: the
+// Admin "Schema check" page tests every column listed here, and
+// setup/schema.sql is the Postgres DDL built from it by hand (keep both in
+// sync). setup/DATASTORE_TABLES.md is the older Catalyst DataStore version.
 //
-// Types map to Catalyst DataStore column types:
-//   varchar = "Var Char" (255), text = "Text", double = "Double",
-//   int = "Int", boolean = "Boolean", datetime = "DateTime".
-// ROWID / CREATORID / CREATEDTIME / MODIFIEDTIME are added by Catalyst itself.
+// Types map to Postgres column types:
+//   varchar = VARCHAR(255), text = TEXT, double = DOUBLE PRECISION,
+//   int = INTEGER, boolean = BOOLEAN, datetime = TEXT (the app always writes
+//   these itself as 'YYYY-MM-DD HH:mm:ss' strings -- see src/lib/time.js).
+// Every table also has `rowid BIGSERIAL PRIMARY KEY`, returned to the app as
+// a string `ROWID` (src/lib/db.js) -- Catalyst's CREATORID / CREATEDTIME /
+// MODIFIEDTIME are not recreated, since nothing in the app reads them.
 
 const SCHEMA = {
   users_roles: {
     purpose: 'Who can log in and which roles they hold (Section 5)',
     columns: {
-      user_id: ['varchar', 'Catalyst user ID (filled on first login)'],
       name: ['varchar', 'Display name'],
       email: ['varchar', 'Login email'],
       roles: ['varchar', 'Comma list: REQUESTER,APPROVER,RESOLVER,ADMIN'],
       active: ['boolean', 'Only active users can use the app'],
+      password_hash: ['varchar', 'bcrypt hash, set by Admin -> Users & roles or setup/create_admin.js'],
     },
   },
   warehouses: {
@@ -229,7 +233,19 @@ const SCHEMA = {
   },
 };
 
-// Catalyst SDK errors do not always carry .message.
+const PG_TYPES = { varchar: 'VARCHAR(255)', text: 'TEXT', double: 'DOUBLE PRECISION', int: 'INTEGER', boolean: 'BOOLEAN', datetime: 'TEXT' };
+
+// Same DDL as setup/schema.sql, generated from this file instead of hand-kept
+// in sync -- used by POST /api/system/bootstrap to apply the schema without
+// needing a direct database connection.
+function buildDDL() {
+  return Object.entries(SCHEMA).map(([table, def]) => {
+    const cols = Object.entries(def.columns).map(([name, [type]]) => `  ${name} ${PG_TYPES[type]}`);
+    return `CREATE TABLE IF NOT EXISTS ${table} (\n  rowid BIGSERIAL PRIMARY KEY,\n${cols.join(',\n')}\n);`;
+  }).join('\n\n');
+}
+
+// Errors do not always carry .message.
 function errorText(e) {
   if (e && e.message) return e.message;
   try { return JSON.stringify(e); } catch (x) { return String(e); }
@@ -252,27 +268,24 @@ async function checkSchema(db) {
       results.push({ table, ok: false, error: errorText(e), missing_or_wrong_columns: bad });
     }
   }
-  // What the DataStore really contains, to spot misnamed tables.
+  // What the database really contains, to spot misnamed tables/columns.
   let tables_found;
-  // Var Char columns created shorter than 255: Catalyst cuts longer text
-  // without an error, so names, SKUs and dedup keys end up wrong.
+  // Varchar columns created shorter than 255: text would be cut silently,
+  // so names, SKUs and dedup keys could end up wrong.
   const short_columns = [];
   try {
-    tables_found = await Promise.all((await db.ds.getAllTables()).map(async (t) => {
-      const d = t.toJSON ? t.toJSON() : t;
-      let cols;
-      try {
-        const meta = (await t.getAllColumns()).map((c) => (c.toJSON ? c.toJSON() : c));
-        cols = meta.map((c) => c.column_name);
-        const def = SCHEMA[d.table_name];
-        meta.forEach((c) => {
-          const want = def && def.columns[c.column_name];
-          const len = Number(c.max_length);
-          if (want && want[0] === 'varchar' && len > 0 && len < 255) short_columns.push({ table: d.table_name, column: c.column_name, max_length: len });
-        });
-      } catch (x) { cols = errorText(x); }
-      return { name: d.table_name, columns: cols };
-    }));
+    const cols = await db.query(
+      "SELECT table_name, column_name, character_maximum_length FROM information_schema.columns WHERE table_schema = 'public' ORDER BY table_name, ordinal_position",
+    );
+    const byTable = {};
+    for (const c of cols) {
+      (byTable[c.table_name] = byTable[c.table_name] || []).push(c.column_name);
+      const def = SCHEMA[c.table_name];
+      const want = def && def.columns[c.column_name];
+      const len = Number(c.character_maximum_length);
+      if (want && want[0] === 'varchar' && len > 0 && len < 255) short_columns.push({ table: c.table_name, column: c.column_name, max_length: len });
+    }
+    tables_found = Object.entries(byTable).map(([name, columns]) => ({ name, columns }));
   } catch (e) {
     tables_found = errorText(e);
   }
@@ -280,4 +293,4 @@ async function checkSchema(db) {
   return { ok: results.every((x) => x.ok), results, short_columns, tables_found };
 }
 
-module.exports = { SCHEMA, checkSchema, errorText };
+module.exports = { SCHEMA, checkSchema, errorText, buildDDL };
