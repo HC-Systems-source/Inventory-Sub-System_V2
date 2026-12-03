@@ -202,22 +202,25 @@
   // A bin belongs to the item's category when its zone name starts with the
   // category (e.g. "Table Lamp" item -> "Table Lamp Zone" / "Table Lamp Zone
   // 2.0" bins). The three generic zones take anything, regardless of category.
-  function zoneMatchesCategory(zone, category) {
-    if (!category || !zone) return true; // nothing to match against -- don't filter
-    const z = zone.toLowerCase();
-    if (z.includes('default') || z.includes('package') || z.includes('receiv')) return true;
-    return z.startsWith(category.trim().toLowerCase());
-  }
+  const isGenericZone = (zone) => !!zone && /default|package|receiv/i.test(zone);
+  const isCategoryZone = (zone, category) => !!zone && !!category && zone.trim().toLowerCase().startsWith(category.trim().toLowerCase());
   // Source (stock leaving) keeps only bins that actually hold the item.
-  // Destination (stock arriving) keeps only bins matching the item's category.
-  const binsFor = (all, l, out) => (out ? all.filter((b) => b.qty > 0) : all.filter((b) => zoneMatchesCategory(b.zone, l.category)));
+  // Destination (stock arriving) keeps only bins matching the item's category
+  // plus the generic zones -- but only when this warehouse actually zones by
+  // category at all. Some warehouses have no category zones (just one big
+  // catch-all room), and there filtering down to 3 bins would be useless.
+  const binsFor = (all, l, out) => {
+    if (out) return all.filter((b) => b.qty > 0);
+    if (!l.category || !all.some((b) => isCategoryZone(b.zone, l.category))) return all;
+    return all.filter((b) => !b.zone || isGenericZone(b.zone) || isCategoryZone(b.zone, l.category));
+  };
   function binOptions(st, l, wh, val, out) {
     const cur = val === undefined || val === null ? '' : String(val);
     if (!l.item_id || !wh) return `<option value="${esc(cur)}">—</option>`;
     const all = st.bins[stockKey(l.item_id, wh)];
     if (all === undefined) return `<option value="${esc(cur)}">Loading bins…</option>`;
     const list = binsFor(all, l, out);
-    if (!list.length) return `<option value="">${all.length ? (out ? 'No bin here has stock' : 'No matching-category bin here') : 'No bins here'}</option>`;
+    if (!list.length) return `<option value="">${all.length ? (out ? 'No bin here has stock' : 'No matching bin here') : 'No bins here'}</option>`;
     return `<option value="">— choose —</option>${list.map((b) => `<option value="${esc(b.id)}"${b.id === cur ? ' selected' : ''}>${esc(b.name)}${b.qty === null ? '' : ` (${b.qty})`}</option>`).join('')}`;
   }
   function refreshBins(st) {
@@ -589,7 +592,7 @@
     const box = modal(`<div class="modal-head"><h2>Confirm transfer (TO-7)</h2><button class="modal-x" id="m-x" type="button" aria-label="Close">×</button></div>
       <div class="modal-body"><p><b>${esc(whName(st.header.source_wh))}</b> → <b>${esc(whName(st.header.dest_wh))}</b> · Zoho will record it as <b>${p.mode === 'in_transit' ? 'In transit (destination confirms receipt here)' : 'Transferred'}</b></p>
       <div class="table-wrap"><table><thead><tr><th>SKU</th><th>Item name</th><th class="num">Qty</th><th class="num">Source Stock on Hand</th><th class="num">Destination Stock on Hand</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
-      <p class="hint">Balances read from Zoho at ${esc(p.checked_at)}. These numbers are saved with the request. If approval is needed, stock is re-checked right before the transfer is written.</p></div>
+      <p class="hint">Balances read from Zoho at ${esc(p.checked_at)}. These numbers are saved with the request. Every transfer waits for an Approver, and stock is re-checked right before it is written to Zoho.</p></div>
       <div class="modal-foot"><button class="btn btn-plain" id="m-cancel" type="button">Back to form</button>
       <button class="btn" id="m-ok" type="button">I confirm — submit transfer</button></div>`);
     const backToForm = () => (st.popup ? renderForm(st) : closeModal());
