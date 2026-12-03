@@ -190,11 +190,11 @@
 
   // Yes/no question, optionally with a notes box. Resolves to the text (or
   // true when there is no notes box) on confirm, and to null on cancel.
-  function ask({ title, text, okText, okClass, input, required }) {
+  function ask({ title, text, okText, okClass, input, required, value }) {
     return new Promise((resolve) => {
       formModal({
         title, okText: okText || 'Confirm', okClass,
-        body: `${text ? `<p>${esc(text)}</p>` : ''}${input ? `<label>${esc(input)}${required ? ` ${req}` : ''}</label><textarea class="m-input"></textarea>` : ''}`,
+        body: `${text ? `<p>${esc(text)}</p>` : ''}${input ? `<label>${esc(input)}${required ? ` ${req}` : ''}</label><textarea class="m-input">${esc(value || '')}</textarea>` : ''}`,
         onOk: (box) => {
           if (!input) { resolve(true); return; }
           const v = $('.m-input', box).value.trim();

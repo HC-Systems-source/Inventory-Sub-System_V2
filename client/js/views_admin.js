@@ -8,7 +8,7 @@
 
   async function users() {
     const head = pageHead('Users &amp; Roles', {
-      sub: 'A person needs two things: (1) be added as a user in the Catalyst console (Authentication → Users) so they can log in, and (2) have at least one role here. One person can hold several roles; an Approver still can never approve their own request.',
+      sub: 'A person needs a role here to use the app. One person can hold several roles; an Approver still can never approve their own request.',
       actions: '<button class="btn" id="nu-open" type="button">+ Add user</button>',
     });
     setView(`${head}<p class="muted">Loading…</p>`);
@@ -16,12 +16,14 @@
     const rows = d.rows.map((u) => `<tr data-email="${esc(u.email)}"><td><b>${esc(u.name || u.email)}</b><div class="small muted">${esc(u.email)}</div></td>
       <td>${roleBoxes('r', String(u.roles || '').split(','))}</td>
       <td>${check('act', 'Active', yes(u.active))}</td>
-      <td class="cell-actions"><button class="btn btn-ghost btn-sm save" type="button">Save</button></td></tr>`);
-    const pending = d.catalyst_users_without_roles.map((u) => `<tr><td><b>${esc(u.name || u.email)}</b><div class="small muted">${esc(u.email)}</div></td>
-      <td class="cell-actions"><button class="btn btn-ghost btn-sm give" type="button" data-email="${esc(u.email)}" data-name="${esc(u.name)}">Give a role…</button></td></tr>`);
+      <td class="cell-actions"><button class="btn btn-ghost btn-sm save" type="button">Save</button> <button class="btn btn-ghost btn-sm reset-pw" type="button">Reset password…</button></td></tr>`);
     setView(`${head}
-      ${table(['User', 'Roles', 'Status', ['', 'cell-actions']], rows, 'No users yet. Use “+ Add user” to give someone a role.', 'Search users')}
-      ${pending.length ? `<h2>Catalyst users without a role yet</h2>${table(['User', ['', 'cell-actions']], pending)}` : ''}`);
+      ${table(['User', 'Roles', 'Status', ['', 'cell-actions']], rows, 'No users yet. Use “+ Add user” to give someone a role.', 'Search users')}`);
+
+    function genPassword() {
+      const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+      return Array.from({ length: 14 }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
+    }
 
     function addUser(email, name) {
       const box = formModal({
@@ -30,13 +32,19 @@
         body: `<div class="form-rows">
           <div><label for="nu-email">Email ${req}</label><input id="nu-email" type="email" value="${esc(email || '')}" placeholder="name@company.com"></div>
           <div><label for="nu-name">Name</label><input id="nu-name" value="${esc(name || '')}"></div>
+          <div><label for="nu-pass">Password ${req}</label><div>
+            <div style="display:flex;gap:8px"><input id="nu-pass" style="flex:1 1 auto;min-width:0" value="${genPassword()}"><button class="btn btn-ghost btn-sm" id="nu-pass-gen" type="button">Generate</button></div>
+            <p class="small muted" style="margin:6px 0 0">Share this with the person yourself — there is no invite email. They can't change it themselves yet; come back here to reset it later.</p>
+          </div></div>
           <div class="row-top"><label>Roles ${req}</label><div class="checks">${roleBoxes('nr', ['REQUESTER'])}</div></div></div>`,
         onOk: async (box) => {
           const mail = $('#nu-email', box).value.trim();
           const roles = $$('.nr:checked', box).map((c) => c.value);
+          const password = $('#nu-pass', box).value;
           if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(mail)) throw new Error('Enter a valid email address.');
           if (!roles.length) throw new Error('Tick at least one role.');
-          await API.post('/admin/users', { email: mail, name: $('#nu-name', box).value.trim(), roles, active: true });
+          if (!password || password.length < 8) throw new Error('Password must be at least 8 characters.');
+          await API.post('/admin/users', { email: mail, name: $('#nu-name', box).value.trim(), roles, active: true, password });
           toast('User added.');
           users();
         },
@@ -49,12 +57,20 @@
         nameEl.dataset.auto = '1';
       });
       nameEl.addEventListener('input', () => { delete nameEl.dataset.auto; });
+      $('#nu-pass-gen', box).addEventListener('click', () => { $('#nu-pass', box).value = genPassword(); });
     }
     $('#nu-open').addEventListener('click', () => addUser());
-    $$('.give').forEach((b) => b.addEventListener('click', () => addUser(b.dataset.email, b.dataset.name)));
     $$('tr[data-email]').forEach((tr) => $('.save', tr).addEventListener('click', (e) => act(e.target, async () => {
       await API.post('/admin/users', { email: tr.dataset.email, roles: $$('.r:checked', tr).map((c) => c.value), active: $('.act', tr).checked, name: undefined });
       toast('Saved.');
+    })));
+    $$('tr[data-email]').forEach((tr) => $('.reset-pw', tr).addEventListener('click', (e) => act(e.target, async () => {
+      const password = await ask({ title: `Reset password for ${tr.dataset.email}`, text: 'Share the new password with the person yourself — there is no reset email.', input: 'New password', required: true, okText: 'Reset', value: genPassword() });
+      if (!password) return;
+      if (password.length < 8) throw new Error('Password must be at least 8 characters.');
+      // Roles/active must come along too, or the server treats their absence as "clear them".
+      await API.post('/admin/users', { email: tr.dataset.email, roles: $$('.r:checked', tr).map((c) => c.value), active: $('.act', tr).checked, password });
+      toast('Password reset.');
     })));
   }
 
@@ -314,7 +330,7 @@
       const r = await API.get('/admin/schema-check');
       $('#schemaOut').innerHTML = `<div class="alert ${r.ok ? 'ok' : 'bad'}">${r.ok ? 'All tables OK.' : 'Some tables need fixing:'}</div>${table(['Table', 'Result', 'Missing / wrong columns'],
         r.results.map((x) => `<tr><td class="mono">${esc(x.table)}</td><td>${x.ok ? pill('OK') : pill('FAILED')}</td><td class="mono">${esc((x.missing_or_wrong_columns || []).join(', ') || (x.ok ? '' : x.error))}</td></tr>`))}
-        ${(r.short_columns || []).length ? `<div class="alert warn" style="margin-top:16px"><b>${r.short_columns.length} text columns are too short.</b> Catalyst cuts longer text without an error (names, SKUs). In Data Store, set Max Length to 255 on each of these:</div>
+        ${(r.short_columns || []).length ? `<div class="alert warn" style="margin-top:16px"><b>${r.short_columns.length} text columns are too short.</b> Postgres truncates longer text without an error (names, SKUs). Run <code>ALTER TABLE ... ALTER COLUMN ... TYPE VARCHAR(255)</code> on each of these:</div>
         ${table(['Table', 'Column', ['Max length now', 'num']], r.short_columns.map((c) => `<tr><td class="mono">${esc(c.table)}</td><td class="mono">${esc(c.column)}</td><td class="num">${esc(c.max_length)}</td></tr>`))}` : ''}`;
     }));
     $('#zoho').addEventListener('click', (e) => act(e.target, async () => {
