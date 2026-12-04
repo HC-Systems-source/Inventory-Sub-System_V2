@@ -587,6 +587,10 @@ async function expectOk(res, label) {
   let editRow = r.audit.find((a) => a.rule_id === 'EDIT');
   assert.ok(editRow, 'an EDIT audit row was logged');
   assert.strictEqual(JSON.parse(editRow.evidence).editor, 'Ana Admin', 'the audit row names who edited it');
+  // Submitting is the same people as editing -- an Admin's edit must not strand
+  // the request in DRAFT waiting for the original submitter to press Submit.
+  r = await expectOk(await call('PUT', `/api/to/requests/${editByOthersId}`, { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', lines: [{ item_id: 'I1', qty: 2 }], confirmed: true, balances_shown: [], submit: true }), 'admin resubmits someone else’s request');
+  assert.strictEqual(r.request.status, 'PENDING_APPROVAL', 'the admin can complete the resubmit, not just save to DRAFT');
   // Grant APP the permission directly (without ADMIN) and confirm it works the same way.
   await expectOk(await call('POST', '/api/admin/users', { email: 'app@test.local', roles: ['APPROVER', 'RESOLVER', 'REQUESTER'], active: true, can_edit_requests: true }), 'grant can_edit');
   as(APP);

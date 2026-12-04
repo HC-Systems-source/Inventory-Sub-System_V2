@@ -128,7 +128,10 @@ function makeService(def) {
 
   async function submit(ctx, requestId) {
     let { request, lines } = await load(ctx, requestId);
-    if (String(request.submitter_id) !== String(ctx.user.id)) throw forbidden('Only the submitter can submit this request.');
+    // Same people who may edit it may also (re)submit it -- otherwise an
+    // Admin's edit would strand the request in DRAFT until the original
+    // submitter logs back in just to press Submit.
+    if (String(request.submitter_id) !== String(ctx.user.id) && !ctx.has('ADMIN') && !ctx.user.can_edit_requests) throw forbidden('Only the submitter can submit this request.');
     if (!EDITABLE.includes(request.status)) throw conflict(`A ${request.status} request cannot be submitted.`);
     request = await ctx.db.update(T, request.ROWID, { submitted_at: time.now() });
 
