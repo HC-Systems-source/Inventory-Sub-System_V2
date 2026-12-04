@@ -712,7 +712,12 @@
     // a request edited more than once shows every edit, not just the last.
     (audit || []).filter((a) => a.rule_id === 'EDIT').forEach((a) => {
       const ev = parsed(a.evidence);
-      items.push({ at: a.logged_at, outcome: 'OK', text: `Edited by ${ev.editor || 'someone'}`, sub: ev.was ? `Was ${nice(ev.was)} before this edit` : '' });
+      const factsObj = { ...(ev.changed || {}), ...(ev.lines && ev.lines.length ? { lines: ev.lines } : {}) };
+      items.push({
+        at: a.logged_at, outcome: 'OK', text: `Edited by ${ev.editor || 'someone'}`,
+        sub: ev.was ? `Was ${nice(ev.was)} before this edit` : '',
+        factsObj: Object.keys(factsObj).length ? factsObj : null,
+      });
     });
     if (r.submitted_at) items.push({ at: r.submitted_at, outcome: 'OK', text: `Submitted for approval by ${r.submitter_name}` });
     if (r.approved_at) {
@@ -727,7 +732,7 @@
     if (mod === 'to' && r.transferred_at) items.push({ at: r.transferred_at, outcome: 'OK', text: `Received at destination${r.received_by ? ` by ${r.received_by}` : ''}` });
     if (!items.length) return table([], [], 'Nothing recorded yet.');
     items.sort((a, b) => String(a.at).localeCompare(String(b.at)));
-    const rows = items.map((x) => `<li class="${tone(x.outcome)}"><span class="step-text"><b>${esc(x.text)}</b>${x.sub ? `<span class="step-sub">${esc(x.sub)}</span>` : ''}</span><span class="step-tag">${dt(x.at)}</span></li>`);
+    const rows = items.map((x) => `<li class="${tone(x.outcome)}"><span class="step-text"><b>${esc(x.text)}</b>${x.sub ? `<span class="step-sub">${esc(x.sub)}</span>` : ''}${x.factsObj ? `<div class="step-facts">${facts(x.factsObj)}</div>` : ''}</span><span class="step-tag">${dt(x.at)}</span></li>`);
     return `<div class="card steps-card"><ul class="steps">${rows.join('')}</ul></div>`;
   }
 

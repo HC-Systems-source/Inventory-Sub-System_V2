@@ -18,6 +18,45 @@ const CANCELLABLE = ['DRAFT', 'BLOCKED', 'PENDING_APPROVAL', 'APPROVED', 'PUSH_F
 // A claim left behind by a crashed function stops counting after this long.
 const CLAIM_STALE_MS = 2 * 60 * 1000;
 
+// Internal bookkeeping fields re-set on every save, not something a person
+// chose to change -- left out of the Timeline's "what changed" diff.
+const HEADER_DIFF_SKIP = new Set(['confirmed_at', 'balances_shown']);
+
+function headerDiff(before, after) {
+  const changes = {};
+  for (const [k, v] of Object.entries(after)) {
+    if (HEADER_DIFF_SKIP.has(k)) continue;
+    const was = before[k];
+    if (String(was ?? '') !== String(v ?? '')) {
+      changes[k] = `${was === undefined || was === null || was === '' ? '(blank)' : was} → ${v === undefined || v === null || v === '' ? '(blank)' : v}`;
+    }
+  }
+  return changes;
+}
+
+// Lines have no stable id across an edit (the old rows are deleted and new
+// ones inserted), so lines are compared position by position -- good enough
+// to show what moved, not a perfect match for a reordered list.
+function lineDiff(before, after) {
+  const out = [];
+  const max = Math.max(before.length, after.length);
+  for (let i = 0; i < max; i++) {
+    const o = before[i];
+    const n = after[i];
+    if (o && !n) { out.push(`Line ${i + 1} removed: ${o.sku || o.item_id} qty ${o.qty}`); continue; }
+    if (!o && n) { out.push(`Line ${i + 1} added: ${n.sku || n.item_id} qty ${n.qty}`); continue; }
+    if (!o || !n) continue;
+    const bits = [];
+    if (String(o.item_id) !== String(n.item_id)) bits.push(`item ${o.sku || o.item_id} → ${n.sku || n.item_id}`);
+    if (Number(o.qty) !== Number(n.qty)) bits.push(`qty ${o.qty} → ${n.qty}`);
+    for (const bf of ['bin_id', 'bin_qty', 'source_bin', 'dest_bin']) {
+      if ((bf in o || bf in n) && String(o[bf] ?? '') !== String(n[bf] ?? '')) bits.push(`${bf} ${o[bf] || '—'} → ${n[bf] || '—'}`);
+    }
+    if (bits.length) out.push(`Line ${i + 1}: ${bits.join(', ')}`);
+  }
+  return out;
+}
+
 function makeService(def) {
   const T = def.table;
   const L = def.linesTable;
@@ -100,10 +139,17 @@ function makeService(def) {
         throw e;
       }
       await ctx.db.deleteMany(L, cur.lines.map((l) => l.ROWID));
-      // Who touched it and when, for the Timeline -- shown to every role, not just Admin.
+      // Who touched it, when, and what actually changed -- for the Timeline,
+      // shown to every role, not just Admin.
+      const fieldChanges = headerDiff(cur.request, header);
+      const lineChanges = lineDiff(cur.lines, lines);
       await ctx.db.insert('guardrail_audit_log', {
         request_type: def.type, request_id: String(cur.request.ROWID), rule_id: 'EDIT', outcome: 'OK', phase: 'EDIT',
-        evidence: JSON.stringify({ editor: ctx.user.name, editor_id: ctx.user.id, was: cur.request.status }),
+        evidence: JSON.stringify({
+          editor: ctx.user.name, editor_id: ctx.user.id, was: cur.request.status,
+          ...(Object.keys(fieldChanges).length ? { changed: fieldChanges } : {}),
+          ...(lineChanges.length ? { lines: lineChanges } : {}),
+        }),
         user_id: ctx.user.id, logged_at: time.now(),
       });
       if (body.submit) return submit(ctx, row.ROWID);

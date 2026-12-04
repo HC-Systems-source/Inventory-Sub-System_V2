@@ -581,12 +581,16 @@ async function expectOk(res, label) {
   r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', lines: [{ item_id: 'I1', qty: 1 }], confirmed: true, balances_shown: [], submit: true }), 'edit-by-others create');
   const editByOthersId = r.request.ROWID;
   as(ADMIN);
-  r = await expectOk(await call('PUT', `/api/to/requests/${editByOthersId}`, { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', lines: [{ item_id: 'I1', qty: 3 }], confirmed: true, balances_shown: [] }), 'admin edits someone else’s request');
+  r = await expectOk(await call('PUT', `/api/to/requests/${editByOthersId}`, { source_wh: 'W1', dest_wh: 'W2', reason_code: 'DISPLAY', reference_no: 'REF-9', lines: [{ item_id: 'I1', qty: 3 }], confirmed: true, balances_shown: [] }), 'admin edits someone else’s request');
   assert.strictEqual(r.request.status, 'DRAFT');
   r = await expectOk(await call('GET', `/api/to/requests/${editByOthersId}`), 'detail after admin edit');
   let editRow = r.audit.find((a) => a.rule_id === 'EDIT');
   assert.ok(editRow, 'an EDIT audit row was logged');
-  assert.strictEqual(JSON.parse(editRow.evidence).editor, 'Ana Admin', 'the audit row names who edited it');
+  let ev = JSON.parse(editRow.evidence);
+  assert.strictEqual(ev.editor, 'Ana Admin', 'the audit row names who edited it');
+  assert.strictEqual(ev.changed.reason_code, 'REBALANCE → DISPLAY', 'the Timeline can show which header field changed, and old/new values');
+  assert.ok(/REF-9/.test(ev.changed.reference_no), 'reference_no change is recorded too');
+  assert.ok(ev.lines.some((l) => /qty 1 → 3/.test(l)), 'the Timeline can show which line field changed, and old/new values');
   // Submitting is the same people as editing -- an Admin's edit must not strand
   // the request in DRAFT waiting for the original submitter to press Submit.
   r = await expectOk(await call('PUT', `/api/to/requests/${editByOthersId}`, { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', lines: [{ item_id: 'I1', qty: 2 }], confirmed: true, balances_shown: [], submit: true }), 'admin resubmits someone else’s request');
