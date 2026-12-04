@@ -187,6 +187,19 @@ function makeService(def) {
     return detail(ctx, request.ROWID);
   }
 
+  // Hard delete: removes the row entirely, not a status change. Only while
+  // PENDING_APPROVAL -- once an Approver has decided, or a guardrail has
+  // blocked it, or it has gone any further, the row stays as the record of
+  // that (Cancel is the right action from there on).
+  async function remove(ctx, requestId) {
+    if (!ctx.has('ADMIN') && !ctx.user.can_delete_requests) throw forbidden('You do not have permission to delete requests.');
+    const { request, lines } = await load(ctx, requestId);
+    if (request.status !== 'PENDING_APPROVAL') throw conflict(`A ${request.status} request cannot be deleted — only a request still PENDING_APPROVAL can be.`);
+    await ctx.db.deleteMany(L, lines.map((l) => l.ROWID));
+    await ctx.db.deleteMany(T, [request.ROWID]);
+    return { ok: true, deleted: request.request_no };
+  }
+
   async function logPush(ctx, request, operation, payload, response, attempt, status) {
     await ctx.db.insert('zoho_push_log', {
       request_type: def.type, request_id: String(request.ROWID), operation,
@@ -300,7 +313,7 @@ function makeService(def) {
     return detail(ctx, request.ROWID);
   }
 
-  return { load, detail, list, save, submit, approve, reject, cancel, push, verify, retry, logPush, withClaim };
+  return { load, detail, list, save, submit, approve, reject, cancel, remove, push, verify, retry, logPush, withClaim };
 }
 
 module.exports = { makeService, EDITABLE, id };

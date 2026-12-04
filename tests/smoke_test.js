@@ -520,6 +520,41 @@ async function expectOk(res, label) {
   zoho.openPurchaseOrders = [];
   zoho.items.I1.locations = [{ location_id: 'W1', location_stock_on_hand: 10 }, { location_id: 'W2', location_stock_on_hand: 2 }];
 
+  // Delete: hard-removes a request, but only while PENDING_APPROVAL, and only
+  // for an Admin or a user explicitly granted can_delete_requests.
+  r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', lines: [{ item_id: 'I1', qty: 1 }], confirmed: true, balances_shown: [], submit: true }), 'delete1 create');
+  assert.strictEqual(r.request.status, 'PENDING_APPROVAL');
+  let delId = r.request.ROWID;
+  let res = await call('DELETE', `/api/to/requests/${delId}`);
+  assert.strictEqual(res.status, 403, 'a plain Requester cannot delete');
+  as(ADMIN);
+  res = await call('DELETE', `/api/to/requests/${delId}`);
+  assert.strictEqual(res.status, 200, 'Admin can delete a PENDING_APPROVAL request');
+  res = await call('GET', `/api/to/requests/${delId}`);
+  assert.strictEqual(res.status, 404, 'the row is actually gone, not just marked');
+
+  // Grant REQ the permission directly (without ADMIN) and confirm it works the same way.
+  await expectOk(await call('POST', '/api/admin/users', { email: 'req@test.local', roles: ['REQUESTER'], active: true, can_delete_requests: true }), 'grant can_delete');
+  as(REQ);
+  r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', lines: [{ item_id: 'I1', qty: 1 }], confirmed: true, balances_shown: [], submit: true }), 'delete2 create');
+  delId = r.request.ROWID;
+  res = await call('DELETE', `/api/to/requests/${delId}`);
+  assert.strictEqual(res.status, 200, 'a Requester granted can_delete_requests may delete their own PENDING_APPROVAL request');
+  as(ADMIN);
+  await expectOk(await call('POST', '/api/admin/users', { email: 'req@test.local', roles: ['REQUESTER'], active: true, can_delete_requests: false }), 'revoke can_delete');
+
+  // Once a decision exists (APPROVED here), delete is refused even for an Admin -- Cancel is the right action from there on.
+  as(REQ);
+  r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', lines: [{ item_id: 'I1', qty: 1 }], confirmed: true, balances_shown: [], submit: true }), 'delete3 create');
+  delId = r.request.ROWID;
+  as(APP);
+  await expectOk(await call('POST', `/api/to/requests/${delId}/approve`), 'approve delete3');
+  as(ADMIN);
+  res = await call('DELETE', `/api/to/requests/${delId}`);
+  assert.strictEqual(res.status, 409, 'an APPROVED (and now PUSHED/TRANSFERRED) request cannot be deleted');
+  await expectOk(await call('POST', `/api/to/requests/${delId}/receive`), 'receive delete3');
+  as(REQ);
+
   // Good TO -> PENDING_APPROVAL (no flag, but every TO still waits) -> approve -> PUSHED (in transit) -> receive -> TRANSFERRED
   r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', transfer_date: '2026-10-09', sub_reason: 'Branch rebalance', lines: [{ item_id: 'I1', sku: 'SOFA-GRY', qty: 3, source_bin: '9001', dest_bin: '9002' }], confirmed: true, balances_shown: [{ item_id: 'I1', stock_on_hand: 10 }], submit: true }), 'to ok');
   assert.strictEqual(r.request.status, 'PENDING_APPROVAL', JSON.stringify(r.check && r.check.summary));

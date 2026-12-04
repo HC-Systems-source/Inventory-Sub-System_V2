@@ -21,6 +21,7 @@ const SCHEMA = {
       roles: ['varchar', 'Comma list: REQUESTER,APPROVER,RESOLVER,ADMIN'],
       active: ['boolean', 'Only active users can use the app'],
       password_hash: ['varchar', 'bcrypt hash, set by Admin -> Users & roles or setup/create_admin.js'],
+      can_delete_requests: ['boolean', 'Besides Admin, may delete a request while it is still PENDING_APPROVAL'],
     },
   },
   warehouses: {
@@ -236,12 +237,17 @@ const SCHEMA = {
 const PG_TYPES = { varchar: 'VARCHAR(255)', text: 'TEXT', double: 'DOUBLE PRECISION', int: 'INTEGER', boolean: 'BOOLEAN', datetime: 'TEXT' };
 
 // Same DDL as setup/schema.sql, generated from this file instead of hand-kept
-// in sync -- used by POST /api/system/bootstrap to apply the schema without
-// needing a direct database connection.
+// in sync -- used by POST /api/system/bootstrap (and POST /api/admin/schema-apply)
+// to apply the schema without needing a direct database connection. The ADD
+// COLUMN IF NOT EXISTS lines make this safe to re-run after a column is added
+// here later: a brand-new table gets it from CREATE TABLE already, and an
+// existing table picks it up without losing any data.
 function buildDDL() {
   return Object.entries(SCHEMA).map(([table, def]) => {
     const cols = Object.entries(def.columns).map(([name, [type]]) => `  ${name} ${PG_TYPES[type]}`);
-    return `CREATE TABLE IF NOT EXISTS ${table} (\n  rowid BIGSERIAL PRIMARY KEY,\n${cols.join(',\n')}\n);`;
+    const create = `CREATE TABLE IF NOT EXISTS ${table} (\n  rowid BIGSERIAL PRIMARY KEY,\n${cols.join(',\n')}\n);`;
+    const alters = Object.entries(def.columns).map(([name, [type]]) => `ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${name} ${PG_TYPES[type]};`);
+    return [create, ...alters].join('\n');
   }).join('\n\n');
 }
 

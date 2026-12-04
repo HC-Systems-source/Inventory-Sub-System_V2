@@ -5,7 +5,7 @@ const { wrap, forbidden, badRequest, notFound } = require('../lib/errors');
 const { q, bool, newestFirst } = require('../lib/db');
 const { ROLES, parseRoles } = require('../lib/context');
 const { DEFAULTS, loadSettings } = require('../lib/settings');
-const { checkSchema, errorText } = require('../schema');
+const { checkSchema, errorText, buildDDL } = require('../schema');
 const config = require('../lib/config');
 const auth = require('../lib/auth');
 const llm = require('../lib/llm');
@@ -31,7 +31,10 @@ r.post('/users', wrap(async (req, res) => {
   const roles = parseRoles(Array.isArray(b.roles) ? b.roles.join(',') : b.roles).join(',');
   const existing = (await req.ctx.db.query(`SELECT * FROM users_roles WHERE email = ${q(email)}`))[0];
   if (!existing && !b.password) throw badRequest('A password is required when creating a new user.');
-  const fields = { email, roles, active: b.active === undefined ? true : bool(b.active) };
+  const fields = {
+    email, roles, active: b.active === undefined ? true : bool(b.active),
+    can_delete_requests: bool(b.can_delete_requests),
+  };
   if (b.name) fields.name = String(b.name).slice(0, 255);
   else if (!existing) fields.name = email;
   if (b.password) fields.password_hash = await auth.hashPassword(b.password);
@@ -125,6 +128,14 @@ r.put('/settings', wrap(async (req, res) => {
 
 // ---- Health checks ----
 r.get('/schema-check', wrap(async (req, res) => res.json(await checkSchema(req.ctx.db))));
+
+// Applies any table/column added to src/schema.js since the last deploy.
+// Safe to run any time: CREATE TABLE IF NOT EXISTS and ADD COLUMN IF NOT
+// EXISTS never touch a table or column that is already there.
+r.post('/schema-apply', wrap(async (req, res) => {
+  await req.ctx.db.pool.query(buildDDL());
+  res.json(await checkSchema(req.ctx.db));
+}));
 
 r.get('/zoho-test', wrap(async (req, res) => {
   const out = { org_id_set: !!config.zohoOrgId(), location_mode: config.locationMode(), steps: [] };

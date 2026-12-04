@@ -722,8 +722,11 @@
       : [`<tr><td>${i + 1}</td><td class="nowrap"><b>${esc(l.sku || '—')}</b></td><td>${esc(l.item_name || '—')}</td><td class="num">${esc(l.qty)}</td><td>${bin(l.source_bin)}</td><td>${bin(l.dest_bin)}</td></tr>`]));
 
     // Least destructive on the left, the main action on the right.
+    const canDelete = has('ADMIN') || !!(S.me && S.me.can_delete_requests);
     const btn = [];
     if ((mine || has('ADMIN')) && ['DRAFT', 'BLOCKED', 'PENDING_APPROVAL', 'APPROVED', 'PUSH_FAILED'].includes(r.status)) btn.push('<button class="btn btn-plain" data-a="cancel">Cancel request</button>');
+    // Hard delete, not a status change -- only while nothing has been decided yet.
+    if (canDelete && r.status === 'PENDING_APPROVAL') btn.push('<button class="btn btn-danger" data-a="delete">Delete</button>');
     if (has('APPROVER') && !mine && r.status === 'PENDING_APPROVAL') btn.push('<button class="btn btn-danger" data-a="reject">Reject…</button>', '<button class="btn btn-ok" data-a="approve">Approve</button>');
     if (mine && ['DRAFT', 'BLOCKED'].includes(r.status)) btn.push(`<a class="btn" href="#/${mod}/edit/${r.ROWID}">Edit &amp; resubmit</a>`);
     // APPROVED normally lasts a moment; if a push was interrupted it stays, and this sends it again safely.
@@ -776,6 +779,12 @@
       } else if (a === 'cancel') {
         if (!(await ask({ title: `Cancel ${r.request_no}?`, text: 'The request is withdrawn. Nothing will be written to Zoho.', okText: 'Cancel request', okClass: 'btn-danger' }))) return;
         await API.post(`/${mod}/requests/${id}/cancel`);
+      } else if (a === 'delete') {
+        if (!(await ask({ title: `Delete ${r.request_no}?`, text: 'This removes the request permanently — not a status change, and there is no undo.', okText: 'Delete permanently', okClass: 'btn-danger' }))) return;
+        await API.del(`/${mod}/requests/${id}`);
+        toast(`${r.request_no} deleted.`);
+        location.hash = mine ? `#/${mod}/mine` : `#/${mod}/approval`;
+        return;
       } else if (a === 'approve') {
         if (!(await ask({ title: `Approve ${r.request_no}?`, text: 'Blocking checks run again, then the request is written to Zoho and verified.', okText: 'Approve', okClass: 'btn-ok' }))) return;
         await API.post(`/${mod}/requests/${id}/approve`);

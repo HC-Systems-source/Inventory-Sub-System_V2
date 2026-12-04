@@ -67,6 +67,7 @@ class Ctx {
       roles: active ? parseRoles(row.roles) : [],
       active,
       known: true,
+      can_delete_requests: active && bool(row.can_delete_requests),
     };
     return this.user;
   }

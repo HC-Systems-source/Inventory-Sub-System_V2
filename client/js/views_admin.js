@@ -16,9 +16,10 @@
     const rows = d.rows.map((u) => `<tr data-email="${esc(u.email)}"><td><b>${esc(u.name || u.email)}</b><div class="small muted">${esc(u.email)}</div></td>
       <td>${roleBoxes('r', String(u.roles || '').split(','))}</td>
       <td>${check('act', 'Active', yes(u.active))}</td>
+      <td>${check('cdr', 'Can delete', yes(u.can_delete_requests))}</td>
       <td class="cell-actions"><button class="btn btn-ghost btn-sm save" type="button">Save</button> <button class="btn btn-ghost btn-sm reset-pw" type="button">Reset password…</button></td></tr>`);
     setView(`${head}
-      ${table(['User', 'Roles', 'Status', ['', 'cell-actions']], rows, 'No users yet. Use “+ Add user” to give someone a role.', 'Search users')}`);
+      ${table(['User', 'Roles', 'Status', 'Can delete requests', ['', 'cell-actions']], rows, 'No users yet. Use “+ Add user” to give someone a role.', 'Search users')}`);
 
     function genPassword() {
       const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
@@ -61,15 +62,15 @@
     }
     $('#nu-open').addEventListener('click', () => addUser());
     $$('tr[data-email]').forEach((tr) => $('.save', tr).addEventListener('click', (e) => act(e.target, async () => {
-      await API.post('/admin/users', { email: tr.dataset.email, roles: $$('.r:checked', tr).map((c) => c.value), active: $('.act', tr).checked, name: undefined });
+      await API.post('/admin/users', { email: tr.dataset.email, roles: $$('.r:checked', tr).map((c) => c.value), active: $('.act', tr).checked, can_delete_requests: $('.cdr', tr).checked, name: undefined });
       toast('Saved.');
     })));
     $$('tr[data-email]').forEach((tr) => $('.reset-pw', tr).addEventListener('click', (e) => act(e.target, async () => {
       const password = await ask({ title: `Reset password for ${tr.dataset.email}`, text: 'Share the new password with the person yourself — there is no reset email.', input: 'New password', required: true, okText: 'Reset', value: genPassword() });
       if (!password) return;
       if (password.length < 8) throw new Error('Password must be at least 8 characters.');
-      // Roles/active must come along too, or the server treats their absence as "clear them".
-      await API.post('/admin/users', { email: tr.dataset.email, roles: $$('.r:checked', tr).map((c) => c.value), active: $('.act', tr).checked, password });
+      // Roles/active/can-delete must come along too, or the server treats their absence as "clear them".
+      await API.post('/admin/users', { email: tr.dataset.email, roles: $$('.r:checked', tr).map((c) => c.value), active: $('.act', tr).checked, can_delete_requests: $('.cdr', tr).checked, password });
       toast('Password reset.');
     })));
   }
@@ -303,7 +304,8 @@
   async function health() {
     const section = (title, help, btn, out) => `<div class="card"><div class="section-head" style="margin-top:0"><div><h2>${title}</h2>${help ? `<p class="page-sub">${help}</p>` : ''}</div>${btn || ''}</div>${out}</div>`;
     setView(`${pageHead('System Health', { sub: 'Checks to run after every deploy and before go-live.' })}
-      ${section('1. DataStore tables', 'Checks that every table and column from the setup guide exists.', '<button class="btn" id="schema" type="button">Run schema check</button>', '<div id="schemaOut"></div>')}
+      ${section('1. DataStore tables', 'Checks that every table and column from the setup guide exists.',
+        '<div class="page-actions"><button class="btn btn-ghost" id="schemaApply" type="button">Apply schema</button><button class="btn" id="schema" type="button">Run schema check</button></div>', '<div id="schemaOut"></div>')}
       ${section('2. Zoho connection', 'Reads warehouses, searches items and reads Stock on Hand (read-only).', '<button class="btn" id="zoho" type="button">Test Zoho connection</button>', '<div id="zohoOut"></div>')}
       ${section('3. Email', 'Sends one test email to your own address, from the sender set in Settings (mail_from).', '<button class="btn" id="mail" type="button">Send test email</button>', '<div id="mailOut"></div>')}
       ${section('4. Balance Audit runs', '', '', '<div id="runsOut" class="muted">Loading…</div>')}
@@ -325,6 +327,12 @@
       await window.App.reloadMeta();
       toast(`Removed ${total(r.removed)} sample rows.`);
       health();
+    }));
+    $('#schemaApply').addEventListener('click', (e) => act(e.target, async () => {
+      const r = await API.post('/admin/schema-apply');
+      toast('Schema applied.');
+      $('#schemaOut').innerHTML = `<div class="alert ${r.ok ? 'ok' : 'bad'}">${r.ok ? 'All tables OK.' : 'Some tables still need fixing:'}</div>${table(['Table', 'Result', 'Missing / wrong columns'],
+        r.results.map((x) => `<tr><td class="mono">${esc(x.table)}</td><td>${x.ok ? pill('OK') : pill('FAILED')}</td><td class="mono">${esc((x.missing_or_wrong_columns || []).join(', ') || (x.ok ? '' : x.error))}</td></tr>`))}`;
     }));
     $('#schema').addEventListener('click', (e) => act(e.target, async () => {
       const r = await API.get('/admin/schema-check');

@@ -166,6 +166,7 @@ function requestRoutes(prefix, svc) {
   r.post(`/${prefix}/requests/:id/approve`, wrap(async (req, res) => res.json(await svc.approve(req.ctx, req.params.id))));
   r.post(`/${prefix}/requests/:id/reject`, wrap(async (req, res) => res.json(await svc.reject(req.ctx, req.params.id, (req.body || {}).reason))));
   r.post(`/${prefix}/requests/:id/cancel`, wrap(async (req, res) => res.json(await svc.cancel(req.ctx, req.params.id))));
+  r.delete(`/${prefix}/requests/:id`, wrap(async (req, res) => res.json(await svc.remove(req.ctx, req.params.id))));
   r.post(`/${prefix}/requests/:id/retry`, wrap(async (req, res) => res.json(await svc.retry(req.ctx, req.params.id))));
 }
 requestRoutes('ia', ia);

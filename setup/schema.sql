@@ -18,7 +18,8 @@ CREATE TABLE IF NOT EXISTS users_roles (
   email VARCHAR(255),
   roles VARCHAR(255),
   active BOOLEAN,
-  password_hash VARCHAR(255)
+  password_hash VARCHAR(255),
+  can_delete_requests BOOLEAN
 );
 
 CREATE TABLE IF NOT EXISTS warehouses (
