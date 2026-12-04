@@ -62,9 +62,13 @@ function makeService(def) {
     return newestFirst(await ctx.db.queryAll(T, where, 10), 'submitted_at', 'created_at');
   }
 
-  // Creates or updates a DRAFT/BLOCKED request. Only the submitter may edit.
+  // Creates or updates a DRAFT/BLOCKED/PENDING_APPROVAL request. Creating a new
+  // one needs the Requester (or Resolver) role; editing an existing one is
+  // gated further down instead, by submitter/Admin/can_edit_requests, since an
+  // Admin with no Requester role of their own may still need to fix someone
+  // else's request.
   async function save(ctx, requestId, body) {
-    if (!ctx.has('REQUESTER') && !ctx.has('RESOLVER')) throw forbidden('You need the Requester role to create requests.');
+    if (!requestId && !ctx.has('REQUESTER') && !ctx.has('RESOLVER')) throw forbidden('You need the Requester role to create requests.');
     const header = def.normalizeHeader(body);
     const lines = (Array.isArray(body.lines) ? body.lines : []).map(def.normalizeLine).filter((l) => l.item_id || l.qty);
     if (lines.length > 100) throw badRequest('A request can have at most 100 lines.');
@@ -83,7 +87,8 @@ function makeService(def) {
     let row;
     if (requestId) {
       const cur = await load(ctx, requestId);
-      if (String(cur.request.submitter_id) !== String(ctx.user.id)) throw forbidden('Only the submitter can edit this request.');
+      const mine = String(cur.request.submitter_id) === String(ctx.user.id);
+      if (!mine && !ctx.has('ADMIN') && !ctx.user.can_edit_requests) throw forbidden('Only the submitter can edit this request.');
       if (!EDITABLE.includes(cur.request.status)) throw conflict(`A ${cur.request.status} request cannot be edited.`);
       // DataStore has no transactions: write the new lines first and remove the
       // old ones last, so a failure half-way never leaves the request without lines.
@@ -95,6 +100,12 @@ function makeService(def) {
         throw e;
       }
       await ctx.db.deleteMany(L, cur.lines.map((l) => l.ROWID));
+      // Who touched it and when, for the Timeline -- shown to every role, not just Admin.
+      await ctx.db.insert('guardrail_audit_log', {
+        request_type: def.type, request_id: String(cur.request.ROWID), rule_id: 'EDIT', outcome: 'OK', phase: 'EDIT',
+        evidence: JSON.stringify({ editor: ctx.user.name, editor_id: ctx.user.id, was: cur.request.status }),
+        user_id: ctx.user.id, logged_at: time.now(),
+      });
       if (body.submit) return submit(ctx, row.ROWID);
       return detail(ctx, row.ROWID);
     } else {

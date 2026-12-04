@@ -635,6 +635,7 @@
     const text = (a) => {
       const ev = parsed(a.evidence);
       if (a.rule_id === 'APPROVAL') return a.outcome === 'PASS' ? `Approved by ${ev.approver || 'an Approver'}` : `Rejected${ev.reason ? `: ${ev.reason}` : ''}`;
+      if (a.rule_id === 'EDIT') return `Edited by ${ev.editor || 'someone'}`;
       return ev.message || nice(a.outcome);
     };
     const line = (a) => `<li class="${tone(a.outcome)}"><span class="step-text">${esc(text(a))}</span><span class="step-tag">${esc(a.rule_id)}</span></li>`;
@@ -704,9 +705,15 @@
   // Plain-English milestones built from the timestamps already on the
   // request row — distinct from Checks (guardrail results) and What happened
   // in Zoho (the push/verify log), this is just "what happened, when".
-  function timelineSection(r, mod) {
+  function timelineSection(r, mod, audit) {
     const items = [];
     if (r.created_at) items.push({ at: r.created_at, outcome: 'OK', text: `Created by ${r.submitter_name}` });
+    // Every edit is logged (rule_id EDIT in the same audit log Checks reads), so
+    // a request edited more than once shows every edit, not just the last.
+    (audit || []).filter((a) => a.rule_id === 'EDIT').forEach((a) => {
+      const ev = parsed(a.evidence);
+      items.push({ at: a.logged_at, outcome: 'OK', text: `Edited by ${ev.editor || 'someone'}`, sub: ev.was ? `Was ${nice(ev.was)} before this edit` : '' });
+    });
     if (r.submitted_at) items.push({ at: r.submitted_at, outcome: 'OK', text: `Submitted for approval by ${r.submitter_name}` });
     if (r.approved_at) {
       const rejected = !!r.decision_notes;
@@ -747,13 +754,14 @@
 
     // Least destructive on the left, the main action on the right.
     const canDelete = has('ADMIN') || !!(S.me && S.me.can_delete_requests);
+    const canEdit = mine || has('ADMIN') || !!(S.me && S.me.can_edit_requests);
     const btn = [];
     if ((mine || has('ADMIN')) && ['DRAFT', 'BLOCKED', 'PENDING_APPROVAL', 'APPROVED', 'PUSH_FAILED'].includes(r.status)) btn.push('<button class="btn btn-plain" data-a="cancel">Cancel request</button>');
     // Hard delete, not a status change -- only while nothing has been decided yet.
     if (canDelete && r.status === 'PENDING_APPROVAL') btn.push('<button class="btn btn-danger" data-a="delete">Delete</button>');
     if (has('APPROVER') && !mine && r.status === 'PENDING_APPROVAL') btn.push('<button class="btn btn-danger" data-a="reject">Reject…</button>', '<button class="btn btn-ok" data-a="approve">Approve</button>');
     // Editing while PENDING_APPROVAL pulls it out of the approval queue (back to DRAFT) until resubmitted.
-    if (mine && ['DRAFT', 'BLOCKED', 'PENDING_APPROVAL'].includes(r.status)) btn.push(`<a class="btn" href="#/${mod}/edit/${r.ROWID}">Edit &amp; resubmit</a>`);
+    if (canEdit && ['DRAFT', 'BLOCKED', 'PENDING_APPROVAL'].includes(r.status)) btn.push(`<a class="btn" href="#/${mod}/edit/${r.ROWID}">Edit &amp; resubmit</a>`);
     // APPROVED normally lasts a moment; if a push was interrupted it stays, and this sends it again safely.
     if ((mine || has('ADMIN')) && ['PUSH_FAILED', 'VERIFY_FAILED', 'APPROVED'].includes(r.status)) btn.push(`<button class="btn" data-a="retry">${r.status === 'VERIFY_FAILED' ? 'Re-verify' : r.status === 'APPROVED' ? 'Write to Zoho now' : 'Retry push'}</button>`);
     if (mod === 'to' && r.status === 'PUSHED') btn.push('<button class="btn btn-ok" data-a="receive">Confirm receipt at destination</button>');
@@ -788,7 +796,7 @@
       <h2>Lines</h2>${table(mod === 'ia' ? [['#', 'col-n'], 'SKU', 'Item name', ['Qty', 'num'], 'Bin', ['Bin qty', 'num']] : [['#', 'col-n'], 'SKU', 'Item name', ['Qty', 'num'], 'Source bin', 'Destination bin'], lines)}
       ${d.why_blocked ? `<div class="card inv"><div class="inv-head"><h2>Why this was stopped</h2></div><p class="inv-say bad">${esc(d.why_blocked)}</p></div>` : ''}
       <h2>Checks</h2>${checksSection(d.audit)}
-      <h2>Timeline</h2>${timelineSection(r, mod)}
+      <h2>Timeline</h2>${timelineSection(r, mod, d.audit)}
       <h2>What happened in Zoho</h2>${zohoSection(d.pushes)}`);
 
     $$('[data-a]').forEach((b) => b.addEventListener('click', () => act(b, async () => {

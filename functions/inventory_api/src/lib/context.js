@@ -68,6 +68,7 @@ class Ctx {
       active,
       known: true,
       can_delete_requests: active && bool(row.can_delete_requests),
+      can_edit_requests: active && bool(row.can_edit_requests),
     };
     return this.user;
   }

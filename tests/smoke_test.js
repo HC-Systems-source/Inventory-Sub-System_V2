@@ -576,6 +576,28 @@ async function expectOk(res, label) {
   res = await call('PUT', `/api/to/requests/${editPendingId}`, { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', lines: [{ item_id: 'I1', qty: 1 }], confirmed: true, balances_shown: [] });
   assert.strictEqual(res.status, 409, 'a TRANSFERRED request cannot be edited');
 
+  // Admin (or anyone granted can_edit_requests) may edit someone else's request too,
+  // and the edit shows up in the audit log (read by the Timeline) with who did it.
+  r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', lines: [{ item_id: 'I1', qty: 1 }], confirmed: true, balances_shown: [], submit: true }), 'edit-by-others create');
+  const editByOthersId = r.request.ROWID;
+  as(ADMIN);
+  r = await expectOk(await call('PUT', `/api/to/requests/${editByOthersId}`, { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', lines: [{ item_id: 'I1', qty: 3 }], confirmed: true, balances_shown: [] }), 'admin edits someone else’s request');
+  assert.strictEqual(r.request.status, 'DRAFT');
+  r = await expectOk(await call('GET', `/api/to/requests/${editByOthersId}`), 'detail after admin edit');
+  let editRow = r.audit.find((a) => a.rule_id === 'EDIT');
+  assert.ok(editRow, 'an EDIT audit row was logged');
+  assert.strictEqual(JSON.parse(editRow.evidence).editor, 'Ana Admin', 'the audit row names who edited it');
+  // Grant APP the permission directly (without ADMIN) and confirm it works the same way.
+  await expectOk(await call('POST', '/api/admin/users', { email: 'app@test.local', roles: ['APPROVER', 'RESOLVER', 'REQUESTER'], active: true, can_edit_requests: true }), 'grant can_edit');
+  as(APP);
+  r = await expectOk(await call('PUT', `/api/to/requests/${editByOthersId}`, { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', lines: [{ item_id: 'I1', qty: 1 }], confirmed: true, balances_shown: [] }), 'app edits with the granted permission');
+  editRow = (await expectOk(await call('GET', `/api/to/requests/${editByOthersId}`), 'detail after app edit')).audit.filter((a) => a.rule_id === 'EDIT').pop();
+  assert.strictEqual(JSON.parse(editRow.evidence).editor, 'Abby', 'a second, distinct edit is logged, not overwritten');
+  as(ADMIN);
+  await expectOk(await call('POST', '/api/admin/users', { email: 'app@test.local', roles: ['APPROVER', 'RESOLVER', 'REQUESTER'], active: true, can_edit_requests: false }), 'revoke can_edit');
+  await expectOk(await call('POST', `/api/to/requests/${editByOthersId}/cancel`), 'withdraw edit-by-others test');
+  as(REQ);
+
   // Good TO -> PENDING_APPROVAL (no flag, but every TO still waits) -> approve -> PUSHED (in transit) -> receive -> TRANSFERRED
   r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', transfer_date: '2026-10-09', sub_reason: 'Branch rebalance', lines: [{ item_id: 'I1', sku: 'SOFA-GRY', qty: 3, source_bin: '9001', dest_bin: '9002' }], confirmed: true, balances_shown: [{ item_id: 'I1', stock_on_hand: 10 }], submit: true }), 'to ok');
   assert.strictEqual(r.request.status, 'PENDING_APPROVAL', JSON.stringify(r.check && r.check.summary));

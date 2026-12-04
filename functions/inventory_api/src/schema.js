@@ -22,6 +22,7 @@ const SCHEMA = {
       active: ['boolean', 'Only active users can use the app'],
       password_hash: ['varchar', 'bcrypt hash, set by Admin -> Users & roles or setup/create_admin.js'],
       can_delete_requests: ['boolean', 'Besides Admin, may delete a request while it is still PENDING_APPROVAL'],
+      can_edit_requests: ['boolean', "Besides Admin, may edit someone else's request while it is still editable"],
     },
   },
   warehouses: {

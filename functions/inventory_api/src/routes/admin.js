@@ -34,6 +34,7 @@ r.post('/users', wrap(async (req, res) => {
   const fields = {
     email, roles, active: b.active === undefined ? true : bool(b.active),
     can_delete_requests: bool(b.can_delete_requests),
+    can_edit_requests: bool(b.can_edit_requests),
   };
   if (b.name) fields.name = String(b.name).slice(0, 255);
   else if (!existing) fields.name = email;
