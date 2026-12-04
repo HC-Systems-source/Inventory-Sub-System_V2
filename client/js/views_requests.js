@@ -265,7 +265,7 @@
     const st = { mod, id: id || null, finding: null, header: {}, lines: [blankLine(mod)], check: null, popup: !!popup, stock: {}, bins: {} };
     if (id) {
       const d = await API.get(`/${mod}/requests/${id}`);
-      if (!['DRAFT', 'BLOCKED'].includes(d.request.status)) { location.hash = `#/${mod}/${id}`; return; }
+      if (!['DRAFT', 'BLOCKED', 'PENDING_APPROVAL'].includes(d.request.status)) { location.hash = `#/${mod}/${id}`; return; }
       st.header = d.request;
       st.lines = d.lines.length ? d.lines : [blankLine(mod)];
       if (d.request.last_check) { try { st.check = JSON.parse(d.request.last_check); } catch (e) { /* ignore */ } }
@@ -394,6 +394,7 @@
         <div class="actions"><button class="btn btn-sm" id="f-restore-yes" type="button">Restore it</button><button class="btn btn-plain btn-sm" id="f-restore-no" type="button">Start fresh</button></div></div>` : ''}
       ${S.meta.warehouses.length ? '' : `<div class="alert warn">No warehouses yet. ${has('ADMIN') ? '<a href="#/admin/warehouses">Sync them from Zoho</a> first.' : 'Ask the Admin to sync them from Zoho.'}</div>`}
       ${S.meta.reasons.some((x) => x.module === mod.toUpperCase()) ? '' : `<div class="alert warn">No ${mod.toUpperCase()} reason codes yet. ${has('ADMIN') ? '<a href="#/admin/reasons">Add them</a> first.' : 'Ask the Admin to add them.'}</div>`}
+      ${h.status === 'PENDING_APPROVAL' ? '<div class="alert warn">This request is waiting for an Approver. Saving here pulls it out of the approval queue until it is resubmitted.</div>' : ''}
       ${st.finding ? `<div class="alert info">Corrective ${mod.toUpperCase()} for finding <a href="#/finding/${st.finding.ROWID}">${shortId(st.finding.ROWID)} ${esc(nice(st.finding.finding_type))}</a>. It still goes through every guardrail and approval.</div>` : ''}
       ${h.finding_id && !st.finding ? `<div class="alert info">Corrective request linked to finding <a href="#/finding/${esc(h.finding_id)}">${shortId(h.finding_id)}</a>.</div>` : ''}
       <div id="checkBox">${checkBox(st.check)}</div>
@@ -700,6 +701,29 @@
     return `<div class="card steps-card"><ul class="steps">${items.join('')}</ul></div>`;
   }
 
+  // Plain-English milestones built from the timestamps already on the
+  // request row — distinct from Checks (guardrail results) and What happened
+  // in Zoho (the push/verify log), this is just "what happened, when".
+  function timelineSection(r, mod) {
+    const items = [];
+    if (r.created_at) items.push({ at: r.created_at, outcome: 'OK', text: `Created by ${r.submitter_name}` });
+    if (r.submitted_at) items.push({ at: r.submitted_at, outcome: 'OK', text: `Submitted for approval by ${r.submitter_name}` });
+    if (r.approved_at) {
+      const rejected = !!r.decision_notes;
+      items.push({ at: r.approved_at, outcome: rejected ? 'REJECTED' : 'OK', text: `${rejected ? 'Rejected' : 'Approved'} by ${r.approver_name}`, sub: rejected ? r.decision_notes : '' });
+    }
+    if (r.pushed_at) {
+      const zid = r.zoho_adjustment_id || r.zoho_to_id;
+      items.push({ at: r.pushed_at, outcome: 'OK', text: 'Posted in Zoho Inventory', sub: zid ? `Zoho ID: ${zid}` : '' });
+    }
+    if (r.verified_at) items.push({ at: r.verified_at, outcome: 'OK', text: 'Verified against Zoho' });
+    if (mod === 'to' && r.transferred_at) items.push({ at: r.transferred_at, outcome: 'OK', text: `Received at destination${r.received_by ? ` by ${r.received_by}` : ''}` });
+    if (!items.length) return table([], [], 'Nothing recorded yet.');
+    items.sort((a, b) => String(a.at).localeCompare(String(b.at)));
+    const rows = items.map((x) => `<li class="${tone(x.outcome)}"><span class="step-text"><b>${esc(x.text)}</b>${x.sub ? `<span class="step-sub">${esc(x.sub)}</span>` : ''}</span><span class="step-tag">${dt(x.at)}</span></li>`);
+    return `<div class="card steps-card"><ul class="steps">${rows.join('')}</ul></div>`;
+  }
+
   async function detail(mod, id) {
     setView('<p class="muted">Loading…</p>');
     const d = await API.get(`/${mod}/requests/${id}`);
@@ -728,7 +752,8 @@
     // Hard delete, not a status change -- only while nothing has been decided yet.
     if (canDelete && r.status === 'PENDING_APPROVAL') btn.push('<button class="btn btn-danger" data-a="delete">Delete</button>');
     if (has('APPROVER') && !mine && r.status === 'PENDING_APPROVAL') btn.push('<button class="btn btn-danger" data-a="reject">Reject…</button>', '<button class="btn btn-ok" data-a="approve">Approve</button>');
-    if (mine && ['DRAFT', 'BLOCKED'].includes(r.status)) btn.push(`<a class="btn" href="#/${mod}/edit/${r.ROWID}">Edit &amp; resubmit</a>`);
+    // Editing while PENDING_APPROVAL pulls it out of the approval queue (back to DRAFT) until resubmitted.
+    if (mine && ['DRAFT', 'BLOCKED', 'PENDING_APPROVAL'].includes(r.status)) btn.push(`<a class="btn" href="#/${mod}/edit/${r.ROWID}">Edit &amp; resubmit</a>`);
     // APPROVED normally lasts a moment; if a push was interrupted it stays, and this sends it again safely.
     if ((mine || has('ADMIN')) && ['PUSH_FAILED', 'VERIFY_FAILED', 'APPROVED'].includes(r.status)) btn.push(`<button class="btn" data-a="retry">${r.status === 'VERIFY_FAILED' ? 'Re-verify' : r.status === 'APPROVED' ? 'Write to Zoho now' : 'Retry push'}</button>`);
     if (mod === 'to' && r.status === 'PUSHED') btn.push('<button class="btn btn-ok" data-a="receive">Confirm receipt at destination</button>');
@@ -763,6 +788,7 @@
       <h2>Lines</h2>${table(mod === 'ia' ? [['#', 'col-n'], 'SKU', 'Item name', ['Qty', 'num'], 'Bin', ['Bin qty', 'num']] : [['#', 'col-n'], 'SKU', 'Item name', ['Qty', 'num'], 'Source bin', 'Destination bin'], lines)}
       ${d.why_blocked ? `<div class="card inv"><div class="inv-head"><h2>Why this was stopped</h2></div><p class="inv-say bad">${esc(d.why_blocked)}</p></div>` : ''}
       <h2>Checks</h2>${checksSection(d.audit)}
+      <h2>Timeline</h2>${timelineSection(r, mod)}
       <h2>What happened in Zoho</h2>${zohoSection(d.pushes)}`);
 
     $$('[data-a]').forEach((b) => b.addEventListener('click', () => act(b, async () => {

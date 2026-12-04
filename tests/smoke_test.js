@@ -555,6 +555,27 @@ async function expectOk(res, label) {
   await expectOk(await call('POST', `/api/to/requests/${delId}/receive`), 'receive delete3');
   as(REQ);
 
+  // Edit while PENDING_APPROVAL: only the submitter may, and it pulls the
+  // request back to DRAFT (out of the approval queue) until resubmitted.
+  r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', lines: [{ item_id: 'I1', qty: 1 }], confirmed: true, balances_shown: [], submit: true }), 'edit-pending create');
+  assert.strictEqual(r.request.status, 'PENDING_APPROVAL');
+  const editPendingId = r.request.ROWID;
+  as(APP);
+  res = await call('PUT', `/api/to/requests/${editPendingId}`, { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', lines: [{ item_id: 'I1', qty: 1 }], confirmed: true, balances_shown: [] });
+  assert.strictEqual(res.status, 403, 'only the submitter can edit');
+  as(REQ);
+  r = await expectOk(await call('PUT', `/api/to/requests/${editPendingId}`, { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', lines: [{ item_id: 'I1', qty: 2 }], confirmed: true, balances_shown: [] }), 'edit pending, no resubmit');
+  assert.strictEqual(r.request.status, 'DRAFT', 'editing a PENDING_APPROVAL request pulls it out of the approval queue');
+  assert.strictEqual(r.lines[0].qty, 2);
+  r = await expectOk(await call('PUT', `/api/to/requests/${editPendingId}`, { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', lines: [{ item_id: 'I1', qty: 1 }], confirmed: true, balances_shown: [], submit: true }), 'resubmit after edit');
+  assert.strictEqual(r.request.status, 'PENDING_APPROVAL', 'resubmits cleanly');
+  as(APP);
+  await expectOk(await call('POST', `/api/to/requests/${editPendingId}/approve`), 'approve edit-pending');
+  await expectOk(await call('POST', `/api/to/requests/${editPendingId}/receive`), 'receive edit-pending');
+  as(REQ);
+  res = await call('PUT', `/api/to/requests/${editPendingId}`, { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', lines: [{ item_id: 'I1', qty: 1 }], confirmed: true, balances_shown: [] });
+  assert.strictEqual(res.status, 409, 'a TRANSFERRED request cannot be edited');
+
   // Good TO -> PENDING_APPROVAL (no flag, but every TO still waits) -> approve -> PUSHED (in transit) -> receive -> TRANSFERRED
   r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', transfer_date: '2026-10-09', sub_reason: 'Branch rebalance', lines: [{ item_id: 'I1', sku: 'SOFA-GRY', qty: 3, source_bin: '9001', dest_bin: '9002' }], confirmed: true, balances_shown: [{ item_id: 'I1', stock_on_hand: 10 }], submit: true }), 'to ok');
   assert.strictEqual(r.request.status, 'PENDING_APPROVAL', JSON.stringify(r.check && r.check.summary));

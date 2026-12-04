@@ -11,7 +11,9 @@ const { notify } = require('../lib/notify');
 const { isBinId } = require('../lib/zoho');
 const { badRequest, forbidden, notFound, conflict } = require('../lib/errors');
 
-const EDITABLE = ['DRAFT', 'BLOCKED'];
+// Editing a PENDING_APPROVAL request pulls it out of the approval queue (back
+// to DRAFT, same as any other edit) until the submitter resubmits it.
+const EDITABLE = ['DRAFT', 'BLOCKED', 'PENDING_APPROVAL'];
 const CANCELLABLE = ['DRAFT', 'BLOCKED', 'PENDING_APPROVAL', 'APPROVED', 'PUSH_FAILED'];
 // A claim left behind by a crashed function stops counting after this long.
 const CLAIM_STALE_MS = 2 * 60 * 1000;
