@@ -345,6 +345,9 @@
     // A dropdown with nothing configured in Settings is not part of this org's
     // process, so it is not shown at all.
     const iaf = iaFields();
+    // Exactly one configured choice means there is nothing to pick — set it
+    // automatically and show it as read-only instead of an editable dropdown.
+    if (iaf.accounts.length === 1) h.account_label = iaf.accounts[0];
     const isValue = h.adjustment_type === 'value';
     const mode = (v, label) => `<label class="radio"><input type="radio" name="f-type" value="${v}"${(isValue ? 'value' : 'quantity') === v ? ' checked' : ''}${v === 'value' && !iaf.allow_value_adjustment ? ' disabled' : ''}> ${label}</label>`;
     const iaHeader = `
@@ -354,7 +357,8 @@
       ${isValue ? '<div><label></label><p class="hint">A value adjustment changes what the stock is worth, not how many there are. Quantities and bins are ignored.</p></div>' : ''}
       <div><label for="f-ref">Reference number${star(r.requires_reference)}</label><input id="f-ref" value="${esc(h.reference_no)}"></div>
       <div><label for="f-date">Date ${req}</label><input id="f-date" type="date" value="${esc(h.adjustment_date || todayLocal())}"></div>
-      ${iaf.accounts.length ? `<div><label for="f-account">Account ${req}</label><select id="f-account">${pickOptions(iaf.accounts, h.account_label)}</select></div>` : ''}
+      ${iaf.accounts.length === 1 ? `<div><label>Account</label><span class="read-only">${esc(iaf.accounts[0])}</span></div>`
+        : iaf.accounts.length ? `<div><label for="f-account">Account ${req}</label><select id="f-account">${pickOptions(iaf.accounts, h.account_label)}</select></div>` : ''}
       <div><label for="f-reason">Reason ${req}</label><select id="f-reason">${reasonOptions('IA', h.reason_code)}</select></div>
       ${iaf.branches.length ? `<div><label for="f-branch">Branch ${req}</label><select id="f-branch">${pickOptions(iaf.branches, h.branch)}</select></div>` : ''}
       <div><label for="f-wh">Warehouse ${req}</label><select id="f-wh">${warehouseOptions(h.warehouse_id)}</select></div>
@@ -522,7 +526,11 @@
       const type = $('input[name="f-type"]:checked'); // radios, like the Zoho screen
       if (type) h.adjustment_type = type.value;
       take('sub_reason', '#f-subreason');
-      take('account_label', '#f-account');
+      // No #f-account when there's only one choice (set automatically, read-only) --
+      // take() would silently no-op there anyway, but this keeps it explicit.
+      const accounts = iaFields().accounts;
+      if (accounts.length === 1) h.account_label = accounts[0];
+      else take('account_label', '#f-account');
       take('branch', '#f-branch');
       take('so_number', '#f-so');
     } else {
