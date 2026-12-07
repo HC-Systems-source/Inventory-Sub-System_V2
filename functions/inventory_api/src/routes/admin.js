@@ -35,6 +35,7 @@ r.post('/users', wrap(async (req, res) => {
     email, roles, active: b.active === undefined ? true : bool(b.active),
     can_delete_requests: bool(b.can_delete_requests),
     can_edit_requests: bool(b.can_edit_requests),
+    zoho_staff_name: String(b.zoho_staff_name || '').trim().slice(0, 255),
   };
   if (b.name) fields.name = String(b.name).slice(0, 255);
   else if (!existing) fields.name = email;

@@ -6,9 +6,16 @@ const time = require('../lib/time');
 const { notify } = require('../lib/notify');
 const { forbidden, conflict, badRequest } = require('../lib/errors');
 const { boolSetting } = require('../lib/settings');
+const { q } = require('../lib/db');
 
 const str = (v, max = 255) => String(v === undefined || v === null ? '' : v).trim().slice(0, max);
 const day = (v) => (/^\d{4}-\d{2}-\d{2}/.test(String(v || '')) ? String(v).slice(0, 10) : '');
+
+// Zoho's "Sub-Reason" dropdown (cf_reason) is fed from our own Reason's label.
+async function reasonLabel(ctx, code) {
+  const r = (await ctx.db.query(`SELECT * FROM reason_codes WHERE module = 'TO' AND code = ${q(code)}`))[0];
+  return r ? r.label : code;
+}
 
 const inTransitMode = async (ctx) => String((await ctx.settings()).to_create_mode || 'in_transit').toLowerCase() !== 'transferred';
 
@@ -70,7 +77,16 @@ const service = makeService({
       }
     }
     const s = await ctx.settings();
-    const extra = { sendCustomFields: boolSetting(s, 'to_send_custom_fields'), forSalesOrderId: '' };
+    const submitter = request.submitter_id ? await ctx.db.get('users_roles', request.submitter_id) : null;
+    const extra = {
+      sendCustomFields: boolSetting(s, 'to_send_custom_fields'),
+      forSalesOrderId: '',
+      reasonLabel: await reasonLabel(ctx, request.reason_code),
+      // Only sent when this submitter has been mapped to one of Zoho's fixed
+      // "Created by" names (Admin > Users & Roles) — an unmapped submitter
+      // just means the field is left out, not guessed at.
+      zohoCreatedBy: (submitter && submitter.zoho_staff_name) || '',
+    };
     // "For SO #" is a lookup in Zoho, so the number has to become an ID first.
     // A number Zoho does not know is logged and left out, never fatal.
     if (extra.sendCustomFields && request.so_number) {

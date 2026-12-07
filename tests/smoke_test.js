@@ -672,17 +672,22 @@ async function expectOk(res, label) {
   as(REQ);
 
   // Good TO -> PENDING_APPROVAL (no flag, but every TO still waits) -> approve -> PUSHED (in transit) -> receive -> TRANSFERRED
-  r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', transfer_date: '2026-10-09', sub_reason: 'Branch rebalance', lines: [{ item_id: 'I1', sku: 'SOFA-GRY', qty: 3, source_bin: '9001', dest_bin: '9002' }], confirmed: true, balances_shown: [{ item_id: 'I1', stock_on_hand: 10 }], submit: true }), 'to ok');
+  r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', transfer_date: '2026-10-09', sub_reason: 'Branch rebalance', notes: 'Showroom restock', lines: [{ item_id: 'I1', sku: 'SOFA-GRY', qty: 3, source_bin: '9001', dest_bin: '9002' }], confirmed: true, balances_shown: [{ item_id: 'I1', stock_on_hand: 10 }], submit: true }), 'to ok');
   assert.strictEqual(r.request.status, 'PENDING_APPROVAL', JSON.stringify(r.check && r.check.summary));
   const toId = r.request.ROWID;
+  const toReqNo = r.request.request_no;
   as(APP);
   r = await expectOk(await call('POST', `/api/to/requests/${toId}/approve`), 'approve to ok');
   assert.strictEqual(r.request.status, 'PUSHED');
-  // The transfer form's own date and sub-reason reach Zoho (Zoho's New Transfer Order screen)
+  // The transfer form's own date reaches Zoho (Zoho's New Transfer Order screen);
+  // the Notes go into Zoho's own "Reason" field (the description), and the
+  // subsystem's own Reason label goes into Zoho's "Sub-Reason" (cf_reason) —
+  // not the subsystem's own sub_reason field, and not the old (wrong) cf_sub_reason.
   const sentTo = zoho.transfers[zoho.transfers.length - 1];
   assert.strictEqual(sentTo.date, '2026-10-09', 'transfer date is the one on the form');
-  assert.ok(/Branch rebalance/.test(sentTo.description), `sub-reason in the description: ${sentTo.description}`);
-  assert.strictEqual(sentTo.custom_fields, undefined, 'custom fields stay off until the Zoho field names are confirmed');
+  assert.strictEqual(sentTo.description, `${toReqNo} — Inventory Subsystem — Notes: Showroom restock`, `description: ${sentTo.description}`);
+  const toCf = Object.fromEntries((sentTo.custom_fields || []).map((f) => [f.api_name, f.value]));
+  assert.deepStrictEqual(toCf, { cf_reason: 'Stock rebalance' }, 'Sub-Reason (cf_reason) carries the Reason label; no For SO # or Created by here');
   // Bins chosen in the form (Zoho storage IDs) go to Zoho on each line
   const sentLine = zoho.transfers[zoho.transfers.length - 1].line_items[0];
   assert.deepStrictEqual(sentLine.from_storages, [{ storage_id: '9001', out_quantity: 3 }]);
@@ -690,6 +695,30 @@ async function expectOk(res, label) {
   assert.strictEqual(zoho.adjustments[0].line_items[0].storages, undefined, 'no bin chosen, none sent');
   r = await expectOk(await call('POST', `/api/to/requests/${toId}/receive`), 'receive');
   assert.strictEqual(r.request.status, 'TRANSFERRED');
+
+  // For SO # (cf_for_order) and Created by (cf_create_by) reach Zoho correctly
+  // on a Transfer Order — different api_names than IA's, and Created by only
+  // when the submitter has a zoho_staff_name mapped.
+  zoho.salesOrders = [{ salesorder_id: 'SOT1', salesorder_number: 'SO-9001', date: '2026-10-05', status: 'open', customer_id: 'C1', line_items: [{ item_id: 'I1', quantity: 1 }] }];
+  as(ADMIN);
+  await expectOk(await call('POST', '/api/admin/users', { email: 'req@test.local', roles: ['REQUESTER'], active: true, zoho_staff_name: 'Edwin' }), 'map zoho staff name');
+  as(REQ);
+  r = await expectOk(await call('POST', '/api/to/requests', {
+    source_wh: 'W1', dest_wh: 'W2', reason_code: 'SO_FULFILLMENT', so_number: 'SO-9001',
+    lines: [{ item_id: 'I1', qty: 1 }], confirmed: true, balances_shown: [], submit: true,
+  }), 'to so+createdby');
+  assert.strictEqual(r.request.status, 'PENDING_APPROVAL', JSON.stringify(r.check && r.check.summary));
+  const toSoId = r.request.ROWID;
+  as(APP);
+  r = await expectOk(await call('POST', `/api/to/requests/${toSoId}/approve`), 'approve to so+createdby');
+  const sentTo2 = zoho.transfers[zoho.transfers.length - 1];
+  const toCf2 = Object.fromEntries((sentTo2.custom_fields || []).map((f) => [f.api_name, f.value]));
+  assert.strictEqual(toCf2.cf_for_order, 'SOT1', 'For SO # (cf_for_order) carries the resolved sales order id');
+  assert.strictEqual(toCf2.cf_create_by, 'Edwin', 'Created by (cf_create_by) carries the submitter’s mapped zoho_staff_name');
+  assert.strictEqual(toCf2.cf_reason, 'SO Fulfillment');
+  as(ADMIN);
+  await expectOk(await call('POST', '/api/admin/users', { email: 'req@test.local', roles: ['REQUESTER'], active: true, zoho_staff_name: '' }), 'clear zoho staff name');
+  zoho.salesOrders = [];
   as(REQ);
 
   // TO-5 round trip: W2 -> W1 within 30 days needs approval

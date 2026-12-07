@@ -33,7 +33,7 @@ const DEFAULTS = {
   to_create_mode: { value: 'in_transit', help: 'OPEN-5: create Zoho Transfer Orders as in_transit (receipt confirmed in the subsystem) or transferred' },
   to_sub_reason_options: { value: '', help: 'Sub-reason dropdown on the transfer form, comma separated. BLANK = the field is not shown' },
   to_sub_reason_so_value: { value: 'For SO#', help: 'The transfer sub-reason that makes "For SO #" required' },
-  to_send_custom_fields: { value: 'false', help: 'Send the transfer sub-reason and For SO # to Zoho as custom fields (cf_sub_reason, cf_for_so). OFF until the custom field names are confirmed on the Zoho org; the sub-reason is written into the description either way' },
+  to_send_custom_fields: { value: 'true', help: 'Send Sub-Reason, For SO # and Created by to Zoho as custom fields — confirmed live as cf_reason, cf_for_order and cf_create_by (different api_names than Inventory Adjustment\'s, and NOT cf_sub_reason/cf_for_so). Sub-Reason is fed from the request\'s own Reason label (a fixed Zoho dropdown); Created by only sends when the submitter has a zoho_staff_name mapped in Users & Roles' },
   to5_roundtrip_days: { value: '30', help: 'TO-5: a transfer back the other way within this many days needs approval' },
   to6_floating_days: { value: '3', help: 'TO-6: transfers still in transit after this many days are listed and notified' },
   draft_bill_qty_basis: { value: 'received', help: 'OPEN-6: draft Bill quantity basis: received or ordered' },

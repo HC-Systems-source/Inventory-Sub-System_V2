@@ -20,7 +20,8 @@ CREATE TABLE IF NOT EXISTS users_roles (
   active BOOLEAN,
   password_hash VARCHAR(255),
   can_delete_requests BOOLEAN,
-  can_edit_requests BOOLEAN
+  can_edit_requests BOOLEAN,
+  zoho_staff_name VARCHAR(255)
 );
 
 CREATE TABLE IF NOT EXISTS warehouses (

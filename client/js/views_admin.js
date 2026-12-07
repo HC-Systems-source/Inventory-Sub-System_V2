@@ -18,9 +18,10 @@
       <td>${check('act', 'Active', yes(u.active))}</td>
       <td>${check('cdr', 'Can delete', yes(u.can_delete_requests))}</td>
       <td>${check('cer', 'Can edit', yes(u.can_edit_requests))}</td>
+      <td><input class="zsn" style="width:100px" value="${esc(u.zoho_staff_name || '')}" placeholder="e.g. Edwin" title="Must exactly match one of the names in Zoho's Transfer Order &quot;Created by&quot; dropdown, or it is left out."></td>
       <td class="cell-actions"><button class="btn btn-ghost btn-sm save" type="button">Save</button> <button class="btn btn-ghost btn-sm reset-pw" type="button">Reset password…</button></td></tr>`);
     setView(`${head}
-      ${table(['User', 'Roles', 'Status', 'Can delete requests', 'Can edit others’ requests', ['', 'cell-actions']], rows, 'No users yet. Use “+ Add user” to give someone a role.', 'Search users')}`);
+      ${table(['User', 'Roles', 'Status', 'Can delete requests', 'Can edit others’ requests', 'Zoho staff name (TO "Created by")', ['', 'cell-actions']], rows, 'No users yet. Use “+ Add user” to give someone a role.', 'Search users')}`);
 
     function genPassword() {
       const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
@@ -63,15 +64,15 @@
     }
     $('#nu-open').addEventListener('click', () => addUser());
     $$('tr[data-email]').forEach((tr) => $('.save', tr).addEventListener('click', (e) => act(e.target, async () => {
-      await API.post('/admin/users', { email: tr.dataset.email, roles: $$('.r:checked', tr).map((c) => c.value), active: $('.act', tr).checked, can_delete_requests: $('.cdr', tr).checked, can_edit_requests: $('.cer', tr).checked, name: undefined });
+      await API.post('/admin/users', { email: tr.dataset.email, roles: $$('.r:checked', tr).map((c) => c.value), active: $('.act', tr).checked, can_delete_requests: $('.cdr', tr).checked, can_edit_requests: $('.cer', tr).checked, zoho_staff_name: $('.zsn', tr).value, name: undefined });
       toast('Saved.');
     })));
     $$('tr[data-email]').forEach((tr) => $('.reset-pw', tr).addEventListener('click', (e) => act(e.target, async () => {
       const password = await ask({ title: `Reset password for ${tr.dataset.email}`, text: 'Share the new password with the person yourself — there is no reset email.', input: 'New password', required: true, okText: 'Reset', value: genPassword() });
       if (!password) return;
       if (password.length < 8) throw new Error('Password must be at least 8 characters.');
-      // Roles/active/can-delete/can-edit must come along too, or the server treats their absence as "clear them".
-      await API.post('/admin/users', { email: tr.dataset.email, roles: $$('.r:checked', tr).map((c) => c.value), active: $('.act', tr).checked, can_delete_requests: $('.cdr', tr).checked, can_edit_requests: $('.cer', tr).checked, password });
+      // Roles/active/can-delete/can-edit/zoho-staff-name must come along too, or the server treats their absence as "clear them".
+      await API.post('/admin/users', { email: tr.dataset.email, roles: $$('.r:checked', tr).map((c) => c.value), active: $('.act', tr).checked, can_delete_requests: $('.cdr', tr).checked, can_edit_requests: $('.cer', tr).checked, zoho_staff_name: $('.zsn', tr).value, password });
       toast('Password reset.');
     })));
   }

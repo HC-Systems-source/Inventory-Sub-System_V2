@@ -394,8 +394,19 @@ class Zoho {
     const customFields = [];
     if (extra.sendCustomFields) {
       const cf = (api_name, label, value) => { if (String(value || '').trim()) customFields.push({ api_name, label, value: String(value).trim() }); };
-      cf('cf_sub_reason', 'Sub-Reason', reqRow.sub_reason);
-      cf('cf_for_so', 'For SO #', extra.forSalesOrderId);
+      // Confirmed live against this org's actual field config (GET
+      // /settings/customfields?module=transferorder) — Transfer Order's custom
+      // fields are NOT the same api_names as Inventory Adjustment's:
+      //   "Sub-Reason" is cf_reason (a fixed dropdown fed by our own Reason's
+      //     label — Ordred Item / Transfer Stock / Inventory Revaluation /
+      //     Concession - FurRep), not cf_sub_reason.
+      //   "For SO #" is cf_for_order, not cf_for_so.
+      //   "Created by" is cf_create_by (also a fixed dropdown of real staff
+      //     first names — Andrea/Ellen/April/Edwin/Kurt — unrelated to our own
+      //     login emails), fed from the submitter's mapped zoho_staff_name.
+      cf('cf_reason', 'Sub-Reason', extra.reasonLabel);
+      cf('cf_for_order', 'For SO #', extra.forSalesOrderId);
+      cf('cf_create_by', 'Created by', extra.zohoCreatedBy);
     }
     return {
       // Zoho refuses a transfer without a number (verified on the test org).
@@ -404,7 +415,11 @@ class Zoho {
       date: String(reqRow.transfer_date || reqRow.submitted_at || '').slice(0, 10) || undefined,
       [this.f.toFrom]: reqRow.source_wh,
       [this.f.toTo]: reqRow.dest_wh,
-      description: [`${reqRow.request_no} — Inventory Subsystem`, reqRow.sub_reason, reqRow.so_number ? `SO ${reqRow.so_number}` : ''].filter(Boolean).join(' — '),
+      // Zoho's own "Reason" field on this screen is this free-text description
+      // (not a custom field) — it carries the subsystem's own Notes, with the
+      // request number first so findTransferByRequestNo()'s fallback search
+      // (below) can still find it by text if the number-based lookup ever misses.
+      description: [`${reqRow.request_no} — Inventory Subsystem`, reqRow.notes ? `Notes: ${String(reqRow.notes).slice(0, 400)}` : ''].filter(Boolean).join(' — '),
       ...(customFields.length ? { custom_fields: customFields } : {}),
       is_intransit_order: !!inTransit,
       // Where bins are on, Zoho refuses the transfer ("Associate bin details")

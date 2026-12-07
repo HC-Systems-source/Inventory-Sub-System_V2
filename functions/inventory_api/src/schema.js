@@ -23,6 +23,7 @@ const SCHEMA = {
       password_hash: ['varchar', 'bcrypt hash, set by Admin -> Users & roles or setup/create_admin.js'],
       can_delete_requests: ['boolean', 'Besides Admin, may delete a request while it is still PENDING_APPROVAL'],
       can_edit_requests: ['boolean', "Besides Admin, may edit someone else's request while it is still editable"],
+      zoho_staff_name: ['varchar', "This person's name in Zoho's Transfer Order \"Created by\" dropdown (a fixed list of real staff names, unrelated to their login email) — sent as cf_create_by when they submit a TO. BLANK = not sent"],
     },
   },
   warehouses: {
