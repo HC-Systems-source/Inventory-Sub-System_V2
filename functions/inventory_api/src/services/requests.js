@@ -89,6 +89,9 @@ function makeService(def) {
     if (scope === 'approval') {
       if (!ctx.has('APPROVER')) throw forbidden('Only Approvers can see the approval queue.');
       where = `status = 'PENDING_APPROVAL' AND submitter_id != ${me}`; // never shows own submissions
+      // A Transfer Order with a receipt claim waiting on an Approver belongs
+      // here too — just excluded for whoever made the claim, not the submitter.
+      if (def.type === 'TO') where += ` OR (status = 'RECEIPT_REVIEW' AND receipt_claimed_by != ${q(ctx.user.name)})`;
     } else if (scope === 'open' && def.openStatuses) {
       where = `status IN ${inList(def.openStatuses)}`;
     } else if (scope === 'all') {

@@ -708,6 +708,17 @@ async function expectOk(res, label) {
   r = await expectOk(await call('POST', `/api/to/requests/${toId}/confirm-receipt`, { notes: 'Boxes intact', photo: { data: 'Zm9v', mime: 'image/png', name: 'proof.png' } }), 'claim receipt');
   assert.strictEqual(r.request.status, 'RECEIPT_REVIEW', 'claiming receipt waits for an Approver, does not finish the transfer by itself');
   assert.strictEqual(r.request.receipt_claimed_by, 'Abby');
+  // A pending receipt claim must show in the Approval Queue (and its badge
+  // count) for anyone except the claimant — otherwise an Approver has no way
+  // to know one is waiting.
+  as(APP2);
+  let queue = await expectOk(await call('GET', '/api/to/requests?scope=approval'), 'to approval queue with receipt claim');
+  assert.ok(queue.rows.some((x) => String(x.ROWID) === String(toId)), 'a pending receipt claim shows in the Approval Queue for someone other than the claimant');
+  const dash = await expectOk(await call('GET', '/api/dashboard'), 'dashboard counts a pending receipt claim');
+  assert.ok(dash.approvals.to >= 1, 'the Approval Queue badge counts a pending receipt claim too');
+  as(APP);
+  queue = await expectOk(await call('GET', '/api/to/requests?scope=approval'), 'to approval queue excludes own claim');
+  assert.ok(!queue.rows.some((x) => String(x.ROWID) === String(toId)), 'the person who claimed receipt does not see it in their own Approval Queue');
   res = await call('POST', `/api/to/requests/${toId}/approve-receipt`);
   assert.strictEqual(res.status, 403, 'the same person who claimed receipt cannot also confirm it');
   as(APP2);
