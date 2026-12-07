@@ -11,6 +11,12 @@
   };
   const locked = (f) => f.blocks_sku === true || f.blocks_sku === 'true';
   const goRows = () => $$('[data-go]').forEach((tr) => tr.addEventListener('click', () => { location.hash = tr.dataset.go; }));
+  const FACT_COLLAPSE = 6;
+  const factBody = (x) => {
+    if (!Array.isArray(x.list) || !x.list.length) return esc(x.value);
+    const ul = `<ul class="fact-list">${x.list.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>`;
+    return x.list.length > FACT_COLLAPSE ? `<details class="fact-more"><summary>${x.list.length} items</summary>${ul}</details>` : ul;
+  };
 
   async function inbox(module, status) {
     status = status || 'open';
@@ -98,7 +104,7 @@
         box.innerHTML = `<div class="inv-head"><h2>What to do</h2><span class="muted">Checked by the system at ${dt(inv.checked_at)}</span></div>
           <p class="inv-say ${inv.failed ? 'bad' : ''}">${esc(inv.conclusion_plain || inv.conclusion)}</p>
           ${can ? `<div class="actions"><button class="btn" id="invDo" type="button">${esc(a.label)}</button></div>` : ''}
-          ${inv.facts.length ? `<details open><summary>What the system looked at</summary><dl class="tech inv-facts">${inv.facts.map((x) => `<dt>${esc(x.label)}</dt><dd class="${esc(x.tone || '')}">${esc(x.value)}</dd>`).join('')}</dl></details>` : ''}`;
+          ${inv.facts.length ? `<details open><summary>What the system looked at</summary><dl class="tech inv-facts">${inv.facts.map((x) => `<dt>${esc(x.label)}</dt><dd class="${esc(x.tone || '')}">${factBody(x)}</dd>`).join('')}</dl></details>` : ''}`;
         const go = $('#invDo');
         if (!go) return;
         go.addEventListener('click', () => {

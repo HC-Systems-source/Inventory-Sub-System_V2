@@ -99,12 +99,18 @@ async function investigateItem(ctx, f, facts) {
 
   facts.push({ label: `Stock on Hand in Zoho${here ? `, ${whName(here)}` : ''}`, value: units(stock), tone: stock < 0 ? 'bad' : '' });
   const others = whs.filter((w) => String(w.zoho_warehouse_id) !== here).map((w) => ({ id: String(w.zoho_warehouse_id), name: w.name, stock: stockAt(w.zoho_warehouse_id) }));
-  if (here && others.length) facts.push({ label: 'Other warehouses', value: others.map((o) => `${o.name}: ${o.stock}`).join(', ') });
+  if (here && others.length) {
+    const items = others.map((o) => `${o.name}: ${o.stock}`);
+    facts.push({ label: 'Other warehouses', value: items.join(', '), list: items });
+  }
 
   let bins = [];
   if (here) {
     try { bins = (await ctx.zoho.listBins(here, f.item_id)).filter((b) => b.qty !== 0); } catch (e) { bins = []; }
-    if (bins.length) facts.push({ label: 'Bins holding it', value: bins.map((b) => `${b.name}: ${b.qty}`).join(', ') });
+    if (bins.length) {
+      const items = bins.map((b) => `${b.name}: ${b.qty}`);
+      facts.push({ label: 'Bins holding it', value: items.join(', '), list: items });
+    }
   }
 
   const touching = await requestsForItem(ctx, f.item_id);
@@ -114,11 +120,14 @@ async function investigateItem(ctx, f, facts) {
   const waitingTo = touching.filter((t) => t.type === 'TO' && WAITING.includes(t.request.status) && [String(t.request.source_wh), String(t.request.dest_wh)].includes(here));
   const recentIa = touching.filter((t) => t.type === 'IA' && ['PUSHED', 'VERIFIED'].includes(t.request.status) && String(t.request.warehouse_id) === here
     && (time.ageDays(t.request.pushed_at || t.request.submitted_at) || 99) <= 7);
-  const list = (rows) => rows.map((t) => `${t.request.request_no} (${t.type === 'IA' ? signed(t.qty) : t.qty})`).join(', ');
-  facts.push({ label: 'On the way in (in transit)', value: inTransitIn.length ? list(inTransitIn) : 'None' });
-  if (inTransitOut.length) facts.push({ label: 'On the way out (in transit)', value: list(inTransitOut) });
-  facts.push({ label: 'Requests still waiting', value: [...waitingIa, ...waitingTo].length ? [...waitingIa, ...waitingTo].map((t) => `${t.request.request_no} ${t.request.status.replace(/_/g, ' ').toLowerCase()} (${t.type === 'IA' ? signed(t.qty) : t.qty})`).join(', ') : 'None' });
-  facts.push({ label: 'Adjustments in the last 7 days', value: recentIa.length ? list(recentIa) : 'None' });
+  const itemsOf = (rows) => rows.map((t) => `${t.request.request_no} (${t.type === 'IA' ? signed(t.qty) : t.qty})`);
+  const list = (rows) => itemsOf(rows).join(', ');
+  facts.push({ label: 'On the way in (in transit)', value: inTransitIn.length ? list(inTransitIn) : 'None', list: itemsOf(inTransitIn) });
+  if (inTransitOut.length) facts.push({ label: 'On the way out (in transit)', value: list(inTransitOut), list: itemsOf(inTransitOut) });
+  const waitingAll = [...waitingIa, ...waitingTo];
+  const waitingItems = waitingAll.map((t) => `${t.request.request_no} ${t.request.status.replace(/_/g, ' ').toLowerCase()} (${t.type === 'IA' ? signed(t.qty) : t.qty})`);
+  facts.push({ label: 'Requests still waiting', value: waitingAll.length ? waitingItems.join(', ') : 'None', list: waitingItems });
+  facts.push({ label: 'Adjustments in the last 7 days', value: recentIa.length ? list(recentIa) : 'None', list: itemsOf(recentIa) });
 
   // What the corrective form opens with, so the resolver only has to check and submit.
   const ref = `FINDING-${String(f.ROWID).slice(-6)}`;
@@ -211,9 +220,12 @@ async function investigatePo(ctx, f, facts) {
   const age = Math.floor(time.ageDays(po.date) || 0);
   facts.push({ label: 'Purchase order', value: `${po.purchaseorder_number} · ${po.vendor_name || ''} · dated ${po.date} (${age} days ago)` });
   facts.push({ label: 'Status in Zoho', value: String(po.status || '').replace(/_/g, ' ') });
-  facts.push({ label: 'Ordered / received', value: (po.line_items || []).map((l) => `${clean(l.sku || l.name)}: ${num(l.quantity_received)} of ${num(l.quantity)}`).join(', ') });
-  facts.push({ label: 'Receives', value: receives.length ? receives.map((r) => `${r.receive_number} on ${r.date}`).join(', ') : 'None' });
-  facts.push({ label: 'Bills', value: bills.length ? bills.map((b) => `${b.bill_number} (${b.status})`).join(', ') : 'None', tone: bills.length ? '' : 'warn' });
+  const lineItems = (po.line_items || []).map((l) => `${clean(l.sku || l.name)}: ${num(l.quantity_received)} of ${num(l.quantity)}`);
+  facts.push({ label: 'Ordered / received', value: lineItems.join(', '), list: lineItems });
+  const receiveItems = receives.map((r) => `${r.receive_number} on ${r.date}`);
+  facts.push({ label: 'Receives', value: receives.length ? receiveItems.join(', ') : 'None', list: receiveItems });
+  const billItems = bills.map((b) => `${b.bill_number} (${b.status})`);
+  facts.push({ label: 'Bills', value: bills.length ? billItems.join(', ') : 'None', tone: bills.length ? '' : 'warn', list: billItems });
 
   if (f.finding_type === 'PO_RECEIVED_NO_BILL') {
     const draft = bills.find((b) => String(b.status).toLowerCase() === 'draft');
@@ -280,9 +292,12 @@ async function investigateSr(ctx, f, facts) {
   const sr = await ctx.zoho.getSalesReturn(f.reference_id);
   const cns = sr.creditnotes || [];
   facts.push({ label: 'Sales return', value: `${sr.salesreturn_number} · ${sr.customer_name || ''} · dated ${sr.date}` });
-  facts.push({ label: 'Received', value: (sr.salesreturnreceives || []).length ? sr.salesreturnreceives.map((r) => `${r.receive_number} on ${r.date}`).join(', ') : 'Not received yet' });
-  facts.push({ label: 'Returned', value: (sr.line_items || []).map((l) => `${clean(l.sku || l.name)}: ${num(l.quantity)}`).join(', ') });
-  facts.push({ label: 'Credit notes', value: cns.length ? cns.map((c) => `${c.creditnote_number} (${c.status})`).join(', ') : 'None', tone: cns.length ? '' : 'warn' });
+  const receivedItems = (sr.salesreturnreceives || []).map((r) => `${r.receive_number} on ${r.date}`);
+  facts.push({ label: 'Received', value: receivedItems.length ? receivedItems.join(', ') : 'Not received yet', list: receivedItems });
+  const returnedItems = (sr.line_items || []).map((l) => `${clean(l.sku || l.name)}: ${num(l.quantity)}`);
+  facts.push({ label: 'Returned', value: returnedItems.join(', '), list: returnedItems });
+  const cnItems = cns.map((c) => `${c.creditnote_number} (${c.status})`);
+  facts.push({ label: 'Credit notes', value: cns.length ? cnItems.join(', ') : 'None', tone: cns.length ? '' : 'warn', list: cnItems });
 
   const draft = cns.find((c) => String(c.status).toLowerCase() === 'draft');
   if (draft) return { conclusion: `Draft credit note ${draft.creditnote_number} exists in Zoho but is not finalized. Accounting should review and approve it in Zoho. Balance Audit stops reporting this return now that it has a credit note, so the finding closes on its next run.`, action: { kind: 'FOLLOW_UP', label: 'Record a follow-up', note: `Draft credit note ${draft.creditnote_number} is waiting to be finalized in Zoho.` } };
