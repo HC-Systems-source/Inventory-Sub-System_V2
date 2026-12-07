@@ -68,17 +68,20 @@ const service = makeService({
   }),
 
   async pushToZoho(ctx, request, lines, { isRetry, log }) {
-    // Duplicate guard: the request number is the Zoho reference number.
+    // Duplicate guard: the request number always opens the description (see
+    // buildAdjustmentPayload), whatever Zoho's own reference_number holds.
     const existing = await ctx.zoho.findAdjustmentByReference(request.request_no);
     if (existing) {
       await log('ADOPT_EXISTING', { reference_number: request.request_no, is_retry: isRetry }, existing, 'OK');
       return { fields: { zoho_adjustment_id: String(existing.inventory_adjustment_id) } };
     }
     const s = await ctx.settings();
+    const submitter = request.submitter_id ? await ctx.db.get('users_roles', request.submitter_id) : null;
     const extra = {
       accountId: String(s.ia_adjustment_account_id || '').trim(),
       sendCustomFields: boolSetting(s, 'ia_send_custom_fields'),
       forSalesOrderId: '',
+      submittedBy: (submitter && submitter.email) || request.submitter_name || '',
     };
     // "For SO #" is a lookup in Zoho, so the sales order ID has to be sent, not
     // its number. A number Zoho does not know is logged and left out — it never

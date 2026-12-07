@@ -336,11 +336,14 @@ class Zoho {
     const payload = {
       date: String(reqRow.adjustment_date || reqRow.submitted_at || '').slice(0, 10) || undefined,
       reason: reasonLabel,
-      reference_number: reqRow.request_no,
+      // Zoho's own "Reference Number" field carries whatever the requester typed
+      // into our own Reference field — the subsystem's request number stays in
+      // the description instead, alongside who submitted it and the notes.
+      reference_number: ref || reqRow.request_no,
       description: [
         `${reqRow.request_no} — Inventory Subsystem`,
-        ref ? `Ref: ${ref}` : '',
-        reqRow.notes ? String(reqRow.notes).slice(0, 400) : '',
+        extra.submittedBy ? `Submitted by: ${extra.submittedBy}` : '',
+        reqRow.notes ? `Notes: ${String(reqRow.notes).slice(0, 400)}` : '',
       ].filter(Boolean).join(' — '),
       adjustment_type: type,
       // Locations orgs take the warehouse on the header too (the Creator script
@@ -376,10 +379,13 @@ class Zoho {
     return r.inventory_adjustment;
   }
 
-  // Duplicate guard (IA-7): the request number is written to reference_number.
+  // Duplicate guard (IA-7): the request number always opens the description,
+  // whatever the requester's own Reference ended up in reference_number with —
+  // so this matches on either, description first (it's always there).
   async findAdjustmentByReference(ref) {
-    const r = await this.call('GET', '/inventoryadjustments', { query: { reference_number: ref, search_text: ref } });
-    return (r.inventory_adjustments || []).find((a) => String(a.reference_number) === String(ref)) || null;
+    const r = await this.call('GET', '/inventoryadjustments', { query: { search_text: ref } });
+    const list = r.inventory_adjustments || [];
+    return list.find((a) => String(a.description || '').startsWith(`${ref} —`)) || list.find((a) => String(a.reference_number) === String(ref)) || null;
   }
 
   // ---- Transfer Orders ----

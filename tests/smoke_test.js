@@ -212,7 +212,12 @@ global.fetch = async (url, opts = {}) => {
     zoho.adjustments.push(a);
     return ok({ inventory_adjustment: a });
   }
-  if (p === '/inventoryadjustments') return ok({ inventory_adjustments: zoho.adjustments.filter((a) => a.reference_number === u.searchParams.get('reference_number')) });
+  if (p === '/inventoryadjustments') {
+    const refWant = u.searchParams.get('reference_number');
+    const searchWant = u.searchParams.get('search_text');
+    return ok({ inventory_adjustments: zoho.adjustments.filter((a) => (refWant && a.reference_number === refWant)
+      || (searchWant && (a.reference_number === searchWant || String(a.description || '').includes(searchWant)))) });
+  }
   if (p.startsWith('/inventoryadjustments/')) return ok({ inventory_adjustment: zoho.adjustments.find((a) => a.inventory_adjustment_id === p.split('/')[2]) });
   if (p === '/transferorders' && opts.method === 'POST') {
     const t = { ...body, transfer_order_id: `TR${zoho.transfers.length + 1}`, status: body.is_intransit_order ? 'in_transit' : 'transferred' };
@@ -348,7 +353,8 @@ async function expectOk(res, label) {
   assert.strictEqual(r.request.status, 'VERIFIED');
   as(REQ);
   assert.strictEqual(zoho.adjustments.length, 1);
-  assert.strictEqual(zoho.adjustments[0].reference_number, r.request.request_no);
+  assert.strictEqual(zoho.adjustments[0].reference_number, 'CC-1', "Zoho's Reference Number holds the requester's own typed reference");
+  assert.ok(zoho.adjustments[0].description.startsWith(`${r.request.request_no} — Inventory Subsystem`), 'the subsystem request number opens the description instead');
 
   // Write-down -> but IA-4 recent (same item/warehouse within 24h) + IA-3 -> PENDING_APPROVAL
   r = await expectOk(await call('POST', '/api/ia/requests', { warehouse_id: 'W1', reason_code: 'COUNT', reference_no: 'CC-2', lines: [{ item_id: 'I1', sku: 'SOFA-GRY', qty: -1 }], submit: true }), 'ia writedown');
@@ -511,7 +517,9 @@ async function expectOk(res, label) {
   assert.strictEqual(pushed.adjustment_account_id, 'ACC-1');
   assert.strictEqual(pushed.line_items[0].adjustment_account_id, 'ACC-1');
   assert.strictEqual(pushed.location_id, 'W1');
-  assert.ok(/Ref: CP-10/.test(pushed.description), 'the reference typed on the form rides along in the description');
+  assert.strictEqual(pushed.reference_number, 'CP-10', "the requester's own typed reference is Zoho's Reference Number");
+  assert.ok(/Submitted by: req@test\.local/.test(pushed.description), 'who submitted it rides along in the description');
+  assert.ok(/Notes:/.test(pushed.description) === false, 'no Notes segment when there were no notes');
   const cf = Object.fromEntries((pushed.custom_fields || []).map((f) => [f.api_name, f.value]));
   assert.deepStrictEqual(cf, { cf_sub_reason: 'For SO#', cf_for_so: 'SO1' }, 'only sub-reason and the sales order ID go to Zoho — account and branch have no custom field there');
 
@@ -522,6 +530,7 @@ async function expectOk(res, label) {
   r = await expectOk(await call('POST', '/api/ia/requests', {
     warehouse_id: 'W1', reason_code: 'COUNT', reference_no: 'CP-11', adjustment_date: '2026-10-09',
     account_label: 'Inventory Adjustment Expense', branch: 'Head Office', sub_reason: 'Inventory Adjustment (IR)', so_number: 'SO-0001',
+    notes: 'Adjustment for Sample Item',
     lines: [{ item_id: 'I2', qty: 1 }], submit: true,
   }), 'IR sub-reason with an SO number');
   assert.strictEqual(r.request.status, 'PENDING_APPROVAL', JSON.stringify(r.check && r.check.summary));
@@ -532,6 +541,12 @@ async function expectOk(res, label) {
   const cfIR = Object.fromEntries((pushedIR.custom_fields || []).map((f) => [f.api_name, f.value]));
   assert.strictEqual(cfIR.cf_for_so, 'SO1', 'the SO link reaches Zoho even under the IR sub-reason');
   assert.strictEqual(cfIR.cf_sub_reason, 'Inventory Adjustment (IR)');
+  assert.strictEqual(pushedIR.reference_number, 'CP-11', "the requester's own typed reference is Zoho's Reference Number");
+  assert.strictEqual(
+    pushedIR.description,
+    `${r.request.request_no} — Inventory Subsystem — Submitted by: req@test.local — Notes: Adjustment for Sample Item`,
+    'the description names the subsystem ticket, who submitted it and the notes',
+  );
 
   // Back to the plain set-up for the rest of the run.
   as(ADMIN);
