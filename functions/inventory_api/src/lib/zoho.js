@@ -322,7 +322,10 @@ class Zoho {
     const customFields = [];
     const cf = (api_name, label, value) => { if (String(value || '').trim()) customFields.push({ api_name, label, value: String(value).trim() }); };
     if (extra.sendCustomFields) {
-      cf('cf_account', 'Account', reqRow.account_label);
+      // Account is NOT a custom field in Zoho — it's the native adjustment_account_id
+      // below (set from ia_adjustment_account_id), so it is never sent as cf_account.
+      // A live org confirmed this the hard way: Zoho refuses the whole adjustment
+      // with "A custom field with the label Account doesnot exist" if it is sent.
       cf('cf_branch', 'Branch', reqRow.branch);
       cf('cf_sub_reason', 'Sub-reason', reqRow.sub_reason);
       cf('cf_for_so', 'For SO #', extra.forSalesOrderId);
