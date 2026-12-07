@@ -386,9 +386,40 @@ async function expectOk(res, label) {
   assert.strictEqual(r.request.status, 'BLOCKED');
   assert.ok(r.check.results.some((x) => x.rule_id === 'IA-1' && x.outcome === 'BLOCK'));
 
-  // IA-5 pair: needs exactly two lines
+  // IA-5 pair: needs at least one source and one target line
   r = await expectOk(await call('POST', '/api/ia/requests', { warehouse_id: 'W1', reason_code: 'REPAINT', lines: [{ item_id: 'I1', qty: -1 }], submit: true }), 'ia5');
   assert.ok(r.check.results.some((x) => x.rule_id === 'IA-5' && x.outcome === 'BLOCK'));
+
+  // IA-5 many-to-one: two source SKUs (variants) feeding one target SKU — totals must match
+  zoho.items.I3 = { item_id: 'I3', name: 'Pendant Gold', sku: 'PEND-GLD', locations: [{ location_id: 'W1', location_stock_on_hand: 10 }] };
+  zoho.items.I4 = { item_id: 'I4', name: 'Pendant Black', sku: 'PEND-BLK', locations: [{ location_id: 'W1', location_stock_on_hand: 10 }] };
+  zoho.items.I5 = { item_id: 'I5', name: 'Pendant White', sku: 'PEND-WHT', locations: [{ location_id: 'W1', location_stock_on_hand: 2 }] };
+  r = await expectOk(await call('POST', '/api/ia/requests', {
+    warehouse_id: 'W1', reason_code: 'REPAINT',
+    lines: [{ item_id: 'I3', qty: -3 }, { item_id: 'I4', qty: -3 }, { item_id: 'I5', qty: 5 }], submit: true,
+  }), 'ia5 many-to-one mismatched totals');
+  assert.strictEqual(r.request.status, 'BLOCKED', 'many-to-one repaint blocked when totals do not add up');
+  assert.ok(r.check.results.some((x) => x.rule_id === 'IA-5' && x.outcome === 'BLOCK' && /add up/.test(x.message)), 'IA-5 names the mismatch');
+
+  r = await expectOk(await call('POST', '/api/ia/requests', {
+    warehouse_id: 'W1', reason_code: 'REPAINT',
+    lines: [{ item_id: 'I3', qty: -3 }, { item_id: 'I4', qty: -3 }, { item_id: 'I5', qty: 6 }], submit: true,
+  }), 'ia5 many-to-one matching totals');
+  assert.ok(r.check.results.some((x) => x.rule_id === 'IA-5' && x.outcome === 'PASS'), 'IA-5 passes a matching many-to-one repaint');
+  assert.notStrictEqual(r.request.status, 'BLOCKED', 'matching many-to-one repaint is not blocked');
+
+  // IA-5 max lines: more lines than usual still passes but gets FLAGged for a manual look
+  as(ADMIN);
+  await expectOk(await call('PUT', '/api/admin/settings', { values: { ia5_max_lines: '2' } }), 'ia5_max_lines');
+  as(REQ);
+  r = await expectOk(await call('POST', '/api/ia/requests', {
+    warehouse_id: 'W1', reason_code: 'REPAINT',
+    lines: [{ item_id: 'I3', qty: -3 }, { item_id: 'I4', qty: -3 }, { item_id: 'I5', qty: 6 }], submit: true,
+  }), 'ia5 over max lines');
+  assert.ok(r.check.results.some((x) => x.rule_id === 'IA-5' && x.outcome === 'FLAG'), 'IA-5 flags a repaint with more lines than ia5_max_lines');
+  as(ADMIN);
+  await expectOk(await call('PUT', '/api/admin/settings', { values: { ia5_max_lines: '6' } }), 'ia5_max_lines reset');
+  as(REQ);
 
   // ---- Same checks and fields as the Zoho Creator adjustment form (IA-8 … IA-12) ----
   // The item has to be switched on at the warehouse in Zoho (IA-8).

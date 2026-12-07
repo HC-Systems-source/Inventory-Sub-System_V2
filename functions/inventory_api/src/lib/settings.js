@@ -10,7 +10,8 @@ const DEFAULTS = {
   ia3_qty_threshold: { value: '', help: 'IA-3 (OPEN-1): quantity above which an adjustment needs approval. BLANK = every adjustment needs approval (fail-safe until a number is set)' },
   ia4_pending_outcome: { value: 'BLOCK', help: 'IA-4 (OPEN-2): outcome when a pending adjustment already exists for the same item/warehouse: BLOCK or NEEDS_APPROVAL' },
   ia4_recent_hours: { value: '24', help: 'IA-4: a prior adjustment within this many hours needs approval' },
-  ia5_require_equal_qty: { value: 'true', help: 'IA-5: source and target quantity must be equal (one unit repainted = one unit of the target variant)' },
+  ia5_require_equal_qty: { value: 'true', help: 'IA-5: total source quantity and total target quantity must add up equal (one or more SKUs repainted into one or more target variants, net zero)' },
+  ia5_max_lines: { value: '6', help: 'IA-5: a Repaint/Variant Conversion with more lines than this is still allowed but FLAGged for a manual look before approval' },
   // ---- Creator parity (the Zoho Creator "Inventory Adjustment" form and its Deluge checks) ----
   ia8_item_warehouse_check: { value: 'true', help: 'IA-8: block an item that is not enabled at the chosen warehouse in Zoho' },
   ia8_item_bin_tracking: { value: 'true', help: 'IA-8: block an item whose bin (storage location) tracking is switched off in Zoho. Only blocks when Zoho actually reports it off' },

@@ -139,15 +139,28 @@ const rules = [
       const r = await reasonRow(rctx, 'IA');
       if (!r || !bool(r.pair_mode)) return pass('Not a repaint/variant reason — not applicable');
       const { lines } = rctx;
-      if (lines.length !== 2) return block('Repaint/Variant Conversion needs exactly two lines: a source SKU (−) and a target SKU (+).');
-      const src = lines.find((l) => Number(l.qty) < 0);
-      const tgt = lines.find((l) => Number(l.qty) > 0);
-      if (!src || !tgt) return block('One line must be negative (source SKU) and one positive (target SKU).');
-      if (String(src.item_id) === String(tgt.item_id)) return block('Source and target SKU must be different items.');
-      if (boolSetting(rctx.s, 'ia5_require_equal_qty') && Math.abs(Number(src.qty)) !== Math.abs(Number(tgt.qty))) {
-        return block(`Source quantity (${Math.abs(src.qty)}) and target quantity (${tgt.qty}) must be equal.`);
+      if (lines.length < 2) return block('Repaint/Variant Conversion needs at least two lines: one or more source SKUs (−) and one or more target SKUs (+).');
+      const src = lines.filter((l) => Number(l.qty) < 0);
+      const tgt = lines.filter((l) => Number(l.qty) > 0);
+      if (!src.length || !tgt.length) return block('At least one line must be negative (source SKU) and at least one positive (target SKU).');
+      const srcIds = new Set(src.map((l) => String(l.item_id)));
+      const overlap = tgt.filter((l) => srcIds.has(String(l.item_id)));
+      if (overlap.length) return block(`Source and target SKUs must be different items — ${overlap.map((l) => l.sku || l.item_id).join(', ')} appears as both.`);
+      const maxLines = numSetting(rctx.s, 'ia5_max_lines') ?? 6;
+      if (lines.length > maxLines) {
+        return flag(`${lines.length} lines on one Repaint/Variant Conversion — more than the usual ${maxLines}. Double-check before approving.`, {
+          source: src.map((l) => l.sku || l.item_id), target: tgt.map((l) => l.sku || l.item_id),
+        });
       }
-      return pass('Valid source/target pair', { source: src.sku || src.item_id, target: tgt.sku || tgt.item_id });
+      const srcTotal = src.reduce((sum, l) => sum + Math.abs(Number(l.qty)), 0);
+      const tgtTotal = tgt.reduce((sum, l) => sum + Number(l.qty), 0);
+      if (boolSetting(rctx.s, 'ia5_require_equal_qty') && srcTotal !== tgtTotal) {
+        return block(`Source quantity (${srcTotal}) and target quantity (${tgtTotal}) must add up to the same total.`);
+      }
+      return pass('Valid source/target pair', {
+        source: src.map((l) => `${l.sku || l.item_id} (${l.qty})`).join(', '),
+        target: tgt.map((l) => `${l.sku || l.item_id} (+${l.qty})`).join(', '),
+      });
     },
   },
   skuLockRule((rctx) => rctx.lines.map((l) => ({ item_id: String(l.item_id), sku: l.sku, warehouse_id: String(rctx.request.warehouse_id) }))),
