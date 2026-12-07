@@ -3,6 +3,13 @@
   const { S, esc, $, $$, pill, dt, nice, shortId, facts, statusBar, has, setView, toast, modal, closeModal, ask, formModal, pageHead, req, act, whName, warehouseOptions, reasonOptions, reason, checkBox, table, attachItemPicker } = UI;
 
   const NAMES = { ia: 'Inventory Adjustment', to: 'Transfer Order' };
+  // Transfer Order status wording matched to Zoho's own Transfer Order screen
+  // (Pending Approval / In Transit / Transferred) plus our own extra step
+  // (For review, while a receipt claim waits on an Approver) — only for TO;
+  // an Inventory Adjustment's PUSHED means something different (awaiting
+  // IA-7 verification, not "in transit"), so it keeps the generic wording.
+  const TO_LABELS = { PUSHED: 'In transit', RECEIPT_REVIEW: 'For review' };
+  const toLabel = (mod, status) => (mod === 'to' ? TO_LABELS[status] : undefined);
 
   // ---------- Lists ----------
   async function list(mod, scope) {
@@ -15,11 +22,11 @@
     setView(`${head}<p class="muted">Loading…</p>`);
     const { rows } = await API.get(`/${mod}/requests?scope=${scope}`);
     const body = rows.map((r) => `<tr class="clickable" data-go="#/${mod}/${r.ROWID}" data-status="${esc(r.status)}">
-      <td><b>${esc(r.request_no)}</b></td><td>${pill(r.status)}</td>
+      <td><b>${esc(r.request_no)}</b></td><td>${pill(r.status, toLabel(mod, r.status))}</td>
       <td>${mod === 'ia' ? esc(whName(r.warehouse_id)) : `${esc(whName(r.source_wh))} → ${esc(whName(r.dest_wh))}`}</td>
       <td>${esc((reason(mod.toUpperCase(), r.reason_code) || {}).label || r.reason_code)}</td>
       <td>${esc(r.submitter_name)}</td><td class="nowrap">${dt(r.submitted_at || r.created_at)}</td></tr>`);
-    setView(`${head}${statusBar(rows.map((r) => r.status))}
+    setView(`${head}${statusBar(rows.map((r) => r.status), mod === 'to' ? TO_LABELS : undefined)}
       ${table(['Request', 'Status', mod === 'ia' ? 'Warehouse' : 'Route', 'Reason', 'Submitted by', 'Submitted'], body, scope === 'approval' ? 'Nothing is waiting for your approval.' : 'No requests yet.', 'Search by number, status, warehouse, person…')}`);
     $$('[data-go]').forEach((tr) => tr.addEventListener('click', () => { location.hash = tr.dataset.go; }));
     const newBtn = $('#newReq');
@@ -34,11 +41,11 @@
     const since = (r) => String(r.pushed_at || r.submitted_at || r.created_at || '');
     const body = all.slice().sort((a, b) => since(a).localeCompare(since(b))).map((r) => {
       const o = overdue.find((x) => String(x.ROWID) === String(r.ROWID));
-      return `<tr class="clickable" data-go="#/to/${r.ROWID}" data-status="${esc(r.status)}"><td><b>${esc(r.request_no)}</b></td><td>${pill(r.status)}</td>
+      return `<tr class="clickable" data-go="#/to/${r.ROWID}" data-status="${esc(r.status)}"><td><b>${esc(r.request_no)}</b></td><td>${pill(r.status, TO_LABELS[r.status])}</td>
       <td>${esc(whName(r.source_wh))} → ${esc(whName(r.dest_wh))}</td><td>${esc(r.submitter_name)}</td>
       <td class="nowrap">${dt(r.pushed_at || r.submitted_at)}</td><td>${overdueIds.has(String(r.ROWID)) ? `<span class="pill LOCK">${Math.floor(o.age_days)} days — overdue (TO-6)</span>` : ''}</td></tr>`;
     });
-    setView(`${head}${statusBar(all.map((r) => r.status))}
+    setView(`${head}${statusBar(all.map((r) => r.status), TO_LABELS)}
       ${table(['Transfer', 'Status', 'Route', 'Requester', 'Since', 'Age'], body, 'No open transfers.', 'Search transfers')}`);
     $$('[data-go]').forEach((tr) => tr.addEventListener('click', () => { location.hash = tr.dataset.go; }));
   }
@@ -795,7 +802,7 @@
     }
     const back = mine ? [`#/${mod}/mine`, `My ${NAMES[mod]}s`] : (r.status === 'PENDING_APPROVAL' && has('APPROVER') ? [`#/${mod}/approval`, 'Approval Queue'] : [`#/${mod}/all`, `All ${NAMES[mod]}s`]);
 
-    setView(`${pageHead(`${esc(r.request_no)} ${pill(r.status)}`, { back, actions: btn.join('') })}
+    setView(`${pageHead(`${esc(r.request_no)} ${pill(r.status, toLabel(mod, r.status))}`, { back, actions: btn.join('') })}
       ${r.status === 'PENDING_APPROVAL' && mine ? '<div class="alert info">Waiting for an Approver. You cannot approve your own request.</div>' : ''}
       ${r.last_error ? `<div class="alert bad"><b>Last error:</b> ${esc(r.last_error)}</div>` : ''}
       ${r.decision_notes ? `<div class="alert bad"><b>Rejected:</b> ${esc(r.decision_notes)}</div>` : ''}

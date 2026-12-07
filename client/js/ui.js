@@ -39,7 +39,10 @@
 
   // Status chip: "PENDING_APPROVAL" reads as "Pending approval"; short codes (IA, TO, OK) stay as they are.
   const pillText = (s) => (s.length <= 3 ? s : s.charAt(0) + s.slice(1).toLowerCase().replace(/_/g, ' '));
-  const pill = (status) => `<span class="pill ${esc(status)}">${esc(pillText(String(status || '')))}</span>`;
+  // `label`, when given, overrides the text shown (the class/colour still
+  // comes from the raw status) -- used to match Zoho's own wording for a
+  // status that means something different to Zoho than the generic text would say.
+  const pill = (status, label) => `<span class="pill ${esc(status)}">${esc(label || pillText(String(status || '')))}</span>`;
   const dt = (v) => (v ? esc(String(v).slice(0, 16).replace('T', ' ')) : '');
 
   // "CREATE_TRANSFER" / "age_days" -> "Create transfer" / "Age days".
@@ -253,14 +256,14 @@
   // Status summary above a list: one button per status with its count, in the
   // order a request moves through them. Clicking one shows only those rows.
   // Rows need data-status; the list must use table(..., search).
-  const STATUS_ORDER = ['DRAFT', 'BLOCKED', 'PENDING_APPROVAL', 'APPROVED', 'PUSHED', 'VERIFIED', 'TRANSFERRED', 'PUSH_FAILED', 'VERIFY_FAILED', 'REJECTED', 'CANCELLED'];
-  function statusBar(statuses) {
+  const STATUS_ORDER = ['DRAFT', 'BLOCKED', 'PENDING_APPROVAL', 'APPROVED', 'PUSHED', 'RECEIPT_REVIEW', 'VERIFIED', 'TRANSFERRED', 'PUSH_FAILED', 'VERIFY_FAILED', 'REJECTED', 'CANCELLED'];
+  function statusBar(statuses, labels) {
     const count = {};
     statuses.forEach((s) => { count[s] = (count[s] || 0) + 1; });
     const keys = Object.keys(count).sort((a, b) => ((STATUS_ORDER.indexOf(a) + 1) || 99) - ((STATUS_ORDER.indexOf(b) + 1) || 99));
     if (keys.length < 2) return '';
     return `<div class="status-bar" role="group" aria-label="Filter by status"><button type="button" class="status-chip active" data-status="">All <b>${statuses.length}</b></button>${
-      keys.map((k) => `<button type="button" class="status-chip" data-status="${esc(k)}"><span class="pill ${esc(k)}">${esc(pillText(k))}</span> <b>${count[k]}</b></button>`).join('')}</div>`;
+      keys.map((k) => `<button type="button" class="status-chip" data-status="${esc(k)}"><span class="pill ${esc(k)}">${esc((labels && labels[k]) || pillText(k))}</span> <b>${count[k]}</b></button>`).join('')}</div>`;
   }
   document.addEventListener('click', (e) => {
     const chip = e.target.closest ? e.target.closest('.status-chip') : null;
