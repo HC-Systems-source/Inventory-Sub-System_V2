@@ -299,7 +299,9 @@ async function investigatePo(ctx, f, facts) {
 async function investigateSr(ctx, f, facts) {
   const sr = await ctx.zoho.getSalesReturn(f.reference_id);
   const cns = sr.creditnotes || [];
+  const soNumber = sr.salesorder_number || '';
   facts.push({ label: 'Sales return', value: `${sr.salesreturn_number} · ${sr.customer_name || ''} · dated ${sr.date}` });
+  facts.push({ label: 'Sales order', value: soNumber || '—' });
   const receivedItems = (sr.salesreturnreceives || []).map((r) => `${r.receive_number} on ${r.date}`);
   facts.push({ label: 'Received', value: receivedItems.length ? receivedItems.join(', ') : 'Not received yet', list: receivedItems });
   const returnedItems = (sr.line_items || []).map((l) => `${clean(l.sku || l.name)}: ${num(l.quantity)}`);
@@ -314,7 +316,6 @@ async function investigateSr(ctx, f, facts) {
 
   // Zoho only allows a credit note when the sales order of the return has an invoice.
   let invoiced = true;
-  let soNumber = sr.salesorder_number || '';
   try {
     await ctx.zoho.creditNoteFromSalesReturn(sr.salesreturn_id);
   } catch (e) {
