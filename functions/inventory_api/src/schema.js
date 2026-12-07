@@ -62,7 +62,7 @@ const SCHEMA = {
       sub_reason: ['varchar', 'Sub-reason (Zoho custom field cf_sub_reason)'],
       so_number: ['varchar', 'Sales Order number, looked up and sent as the cf_for_so lookup field'],
       account_label: ['varchar', 'Account chosen on the form — shown/stored locally only, not sent to Zoho (no such custom field there; see ia_adjustment_account_id)'],
-      branch: ['varchar', 'Branch chosen on the form (cf_branch)'],
+      branch: ['varchar', 'Branch chosen on the form — shown/stored locally only, not sent to Zoho (no such custom field there)'],
       adjustment_type: ['varchar', 'quantity or value'],
       adjustment_date: ['varchar', 'Adjustment date (YYYY-MM-DD) — the date sent to Zoho'],
       reference_no: ['varchar', 'Reference number'],

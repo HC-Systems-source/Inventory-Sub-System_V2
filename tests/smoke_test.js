@@ -513,7 +513,7 @@ async function expectOk(res, label) {
   assert.strictEqual(pushed.location_id, 'W1');
   assert.ok(/Ref: CP-10/.test(pushed.description), 'the reference typed on the form rides along in the description');
   const cf = Object.fromEntries((pushed.custom_fields || []).map((f) => [f.api_name, f.value]));
-  assert.deepStrictEqual(cf, { cf_branch: 'Head Office', cf_sub_reason: 'For SO#', cf_for_so: 'SO1' }, 'branch, sub-reason and the sales order ID go to Zoho — account is a native field, never a custom field');
+  assert.deepStrictEqual(cf, { cf_sub_reason: 'For SO#', cf_for_so: 'SO1' }, 'only sub-reason and the sales order ID go to Zoho — account and branch have no custom field there');
 
   // A sales order number typed under a DIFFERENT sub-reason (e.g. "Inventory
   // Adjustment (IR)") must still reach Zoho's "For SO #" lookup — a real org

@@ -321,12 +321,15 @@ class Zoho {
     const ref = String(reqRow.reference_no || '').trim();
     const customFields = [];
     const cf = (api_name, label, value) => { if (String(value || '').trim()) customFields.push({ api_name, label, value: String(value).trim() }); };
+    // Confirmed live against this org's actual field config (GET
+    // /settings/customfields?module=inventoryadjustment): Inventory Adjustment
+    // only has TWO custom fields, cf_sub_reason and cf_for_so. Neither "Account"
+    // nor "Branch" exist there — Account is the native adjustment_account_id
+    // below (from ia_adjustment_account_id); Branch has no Zoho counterpart at
+    // all here, so it is local metadata only. Sending either cf_account or
+    // cf_branch made Zoho refuse the whole adjustment ("A custom field with the
+    // label ... doesnot exist") — found live, on a real push the user tried.
     if (extra.sendCustomFields) {
-      // Account is NOT a custom field in Zoho — it's the native adjustment_account_id
-      // below (set from ia_adjustment_account_id), so it is never sent as cf_account.
-      // A live org confirmed this the hard way: Zoho refuses the whole adjustment
-      // with "A custom field with the label Account doesnot exist" if it is sent.
-      cf('cf_branch', 'Branch', reqRow.branch);
       cf('cf_sub_reason', 'Sub-reason', reqRow.sub_reason);
       cf('cf_for_so', 'For SO #', extra.forSalesOrderId);
     }
