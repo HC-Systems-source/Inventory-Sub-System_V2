@@ -780,7 +780,7 @@
       ${r.status === 'PENDING_APPROVAL' && mine ? '<div class="alert info">Waiting for an Approver. You cannot approve your own request.</div>' : ''}
       ${r.last_error ? `<div class="alert bad"><b>Last error:</b> ${esc(r.last_error)}</div>` : ''}
       ${r.decision_notes ? `<div class="alert bad"><b>Rejected:</b> ${esc(r.decision_notes)}</div>` : ''}
-      ${checkBox(lastCheck, ['DRAFT', 'BLOCKED'].includes(r.status) ? '' : 'Blocked at the last check:')}
+      ${checkBox(lastCheck, ['DRAFT', 'BLOCKED'].includes(r.status) ? '' : 'Blocked at the last check:', { showPending: ['DRAFT', 'BLOCKED', 'PENDING_APPROVAL'].includes(r.status) })}
       <div class="card"><dl class="kv">
         ${mod === 'ia' ? `<dt>Warehouse</dt><dd>${esc(whName(r.warehouse_id))}</dd>` : `<dt>Route</dt><dd>${esc(whName(r.source_wh))} → ${esc(whName(r.dest_wh))}</dd>`}
         <dt>Reason</dt><dd>${esc((reason(mod.toUpperCase(), r.reason_code) || {}).label || r.reason_code)}</dd>

@@ -238,13 +238,16 @@
   // Guardrail result box shown after submit. A request that can no longer be
   // submitted again (cancelled, rejected, already in Zoho) is told what stopped
   // it, not to fix it: blockTitle carries that wording.
-  function checkBox(check, blockTitle) {
+  // showPending=false hides the Needs-approval/Warnings banners — for a request
+  // already past PENDING_APPROVAL, a decision has already been made, so the
+  // last check's "needs approval" is history, not something still waiting.
+  function checkBox(check, blockTitle, { showPending = true } = {}) {
     if (!check) return '';
     const s = check.summary || check;
     const part = (cls, title, items) => (items && items.length ? `<div class="alert ${cls}"><b>${title}</b><ul>${items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : '');
     return part('bad', blockTitle || 'Blocked — fix these and submit again:', s.blocks)
-      + part('warn', 'Needs approval:', s.approvals)
-      + part('warn', 'Warnings (FLAG):', s.flags);
+      + (showPending ? part('warn', 'Needs approval:', s.approvals) : '')
+      + (showPending ? part('warn', 'Warnings (FLAG):', s.flags) : '');
   }
 
   // Status summary above a list: one button per status with its count, in the
