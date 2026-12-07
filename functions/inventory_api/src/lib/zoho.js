@@ -107,7 +107,9 @@ class Zoho {
     this.itemCache = new Map();
   }
 
-  async call(method, path, { query = {}, body } = {}) {
+  // `form`, when given, is a FormData (a file upload) — sent as-is so fetch
+  // sets its own multipart boundary; `body` (plain JSON) is mutually exclusive.
+  async call(method, path, { query = {}, body, form } = {}) {
     if (!config.zohoOrgId()) throw new ZohoError('ZOHO_ORG_ID is not set (secrets.json).', 0, null);
     let token = await accessToken(this.capp);
     const params = new URLSearchParams({ organization_id: config.zohoOrgId() });
@@ -119,7 +121,7 @@ class Zoho {
         Authorization: `Zoho-oauthtoken ${token}`,
         ...(body ? { 'Content-Type': 'application/json' } : {}),
       },
-      body: body ? JSON.stringify(body) : undefined,
+      body: form || (body ? JSON.stringify(body) : undefined),
     });
     let res = await send();
     // Rate limited: wait once and try again. Reads only — a write is never
@@ -145,6 +147,16 @@ class Zoho {
       throw new ZohoError(`Zoho ${method} ${path} failed: ${json.message || res.status}`, res.status, json);
     }
     return json;
+  }
+
+  // Attaches a photo/document to a Zoho record — confirmed live for both
+  // Transfer Orders and Inventory Adjustments: POST /{module}/{id}/attachment,
+  // multipart, one file per call under the field name "attachment" (Zoho's own
+  // UI caps this at 5 files / 10MB each, not enforced again here).
+  async uploadAttachment(path, { data, mime, name }) {
+    const form = new FormData();
+    form.append('attachment', new Blob([Buffer.from(data, 'base64')], { type: mime || 'application/octet-stream' }), name || 'attachment');
+    return this.call('POST', path, { form });
   }
 
   // ---- Warehouses / locations (TO-2, warehouse sync) ----

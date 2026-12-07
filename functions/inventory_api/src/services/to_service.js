@@ -43,7 +43,7 @@ const service = makeService({
   table: 'to_requests',
   linesTable: 'to_lines',
   rules,
-  openStatuses: ['PENDING_APPROVAL', 'APPROVED', 'PUSHED', 'PUSH_FAILED', 'VERIFY_FAILED'],
+  openStatuses: ['PENDING_APPROVAL', 'APPROVED', 'PUSHED', 'RECEIPT_REVIEW', 'PUSH_FAILED', 'VERIFY_FAILED'],
   normalizeHeader: (b) => ({
     source_wh: str(b.source_wh),
     dest_wh: str(b.dest_wh),
@@ -131,29 +131,74 @@ async function preview(ctx, body) {
   return { balances: out, checked_at: time.now(), mode: (await inTransitMode(ctx)) ? 'in_transit' : 'transferred' };
 }
 
-// Destination confirms receipt inside the subsystem (proposed answer to OPEN-5).
-async function receive(ctx, requestId) {
+// Destination claims receipt inside the subsystem (proposed answer to OPEN-5).
+// This used to mark it TRANSFERRED immediately; it now only claims receipt —
+// an Approver (not the person claiming it) has to confirm before Zoho is
+// actually told markastransferred, the same two-person pattern as Approve on
+// the original request. An optional photo rides along as proof.
+async function confirmReceipt(ctx, requestId, { notes, photo } = {}) {
   if (!ctx.has('REQUESTER') && !ctx.has('RESOLVER') && !ctx.has('ADMIN')) throw forbidden();
+  if (photo && photo.data && Buffer.byteLength(photo.data, 'base64') > 10 * 1024 * 1024) {
+    throw badRequest("Photo is larger than Zoho's 10MB attachment limit.");
+  }
   const first = (await service.load(ctx, requestId)).request;
-  if (first.status !== 'PUSHED') throw conflict(`Only in-transit (PUSHED) transfers can be received (this one is ${first.status}).`);
-  // Two people confirming at once must not mark it transferred twice.
+  if (first.status !== 'PUSHED') throw conflict(`Only in-transit (PUSHED) transfers can have a receipt claimed (this one is ${first.status}).`);
   await service.withClaim(ctx, first, async () => {
     const { request } = await service.load(ctx, requestId);
     if (request.status !== 'PUSHED') return;
-    const sent = { zoho_to_id: request.zoho_to_id, date: time.today(), received_by: ctx.user.name };
+    await ctx.db.update('to_requests', request.ROWID, {
+      status: 'RECEIPT_REVIEW',
+      receipt_claimed_by: ctx.user.name,
+      receipt_claimed_at: time.now(),
+      receipt_notes: str(notes, 2000),
+      receipt_photo_b64: photo && photo.data ? String(photo.data) : '',
+      receipt_photo_mime: photo && photo.mime ? str(photo.mime) : '',
+      receipt_photo_name: photo && photo.name ? str(photo.name) : '',
+    });
+    await notify(ctx, {
+      roles: ['APPROVER'], exclude: [String(ctx.user.id)], type: 'TO_RECEIPT_NEEDS_APPROVAL', reference: request.request_no,
+      message: `${ctx.user.name} says ${request.request_no} was received at the destination — needs an Approver to confirm.`,
+    });
+  });
+  return service.detail(ctx, first.ROWID);
+}
+
+// An Approver confirms the receipt claim: only now does Zoho get told
+// markastransferred, and the photo (if any) is pushed as an attachment.
+async function approveReceipt(ctx, requestId) {
+  if (!ctx.has('APPROVER')) throw forbidden();
+  const first = (await service.load(ctx, requestId)).request;
+  if (first.status !== 'RECEIPT_REVIEW') throw conflict(`No receipt claim is waiting on this transfer (it is ${first.status}).`);
+  if (String(first.receipt_claimed_by) === String(ctx.user.name)) throw forbidden('You cannot confirm your own receipt claim.');
+  await service.withClaim(ctx, first, async () => {
+    const { request } = await service.load(ctx, requestId);
+    if (request.status !== 'RECEIPT_REVIEW') return;
+    const sent = { zoho_to_id: request.zoho_to_id, date: time.today(), received_by: request.receipt_claimed_by, confirmed_by: ctx.user.name };
     let res;
     try {
       res = await ctx.zoho.markTransferred(request.zoho_to_id, sent.date);
     } catch (e) {
-      // Keep Zoho's refusal on the request page; the transfer stays in transit.
+      // Keep Zoho's refusal on the request page; the claim stays in review so the Approver can try again.
       await service.logPush(ctx, request, 'MARK_TRANSFERRED', sent, { message: e.message, body: e.body }, 0, 'FAILED');
       throw e;
     }
     await service.logPush(ctx, request, 'MARK_TRANSFERRED', sent, res, 0, 'OK');
+    if (request.receipt_photo_b64) {
+      try {
+        const up = await ctx.zoho.uploadAttachment(`/transferorders/${request.zoho_to_id}/attachment`, {
+          data: request.receipt_photo_b64, mime: request.receipt_photo_mime, name: request.receipt_photo_name,
+        });
+        await service.logPush(ctx, request, 'UPLOAD_RECEIPT_PHOTO', { name: request.receipt_photo_name }, up, 0, 'OK');
+      } catch (e) {
+        // A failed attachment upload never blocks the receipt itself — the photo already lives in the subsystem.
+        await service.logPush(ctx, request, 'UPLOAD_RECEIPT_PHOTO', { name: request.receipt_photo_name }, { message: e.message, body: e.body }, 0, 'FAILED');
+      }
+    }
     const t = await ctx.zoho.getTransfer(request.zoho_to_id);
     const ok = String(t.status || '').toLowerCase() === 'transferred';
     await ctx.db.update('to_requests', request.ROWID, {
-      status: ok ? 'TRANSFERRED' : 'VERIFY_FAILED', zoho_status: t.status || '', transferred_at: time.now(), received_by: ctx.user.name,
+      status: ok ? 'TRANSFERRED' : 'VERIFY_FAILED', zoho_status: t.status || '',
+      transferred_at: time.now(), received_by: request.receipt_claimed_by, receipt_approved_by: ctx.user.name,
       last_error: ok ? '' : `After receipt Zoho status is ${t.status}`,
     });
     // A corrective transfer is only finished when it arrives: keep that on the
@@ -167,10 +212,30 @@ async function receive(ctx, requestId) {
     }
     await notify(ctx, {
       userIds: [request.submitter_id], type: 'TO_RECEIVED', reference: request.request_no,
-      message: `${request.request_no} was received at the destination by ${ctx.user.name}.`,
+      message: `${request.request_no} was received at the destination by ${request.receipt_claimed_by}, confirmed by ${ctx.user.name}.`,
     });
   });
   return service.detail(ctx, first.ROWID);
 }
 
-module.exports = { ...service, preview, receive };
+// An Approver sends a receipt claim back — e.g. the photo doesn't match, or
+// the claim looks wrong. The transfer goes back to PUSHED so receipt can be
+// claimed again; the rejection reason stays on the record either way.
+async function rejectReceipt(ctx, requestId, notes) {
+  if (!ctx.has('APPROVER')) throw forbidden();
+  const first = (await service.load(ctx, requestId)).request;
+  if (first.status !== 'RECEIPT_REVIEW') throw conflict(`No receipt claim is waiting on this transfer (it is ${first.status}).`);
+  if (String(first.receipt_claimed_by) === String(ctx.user.name)) throw forbidden('You cannot reject your own receipt claim.');
+  await ctx.db.update('to_requests', first.ROWID, {
+    status: 'PUSHED',
+    receipt_rejected_notes: str(notes, 2000),
+    receipt_claimed_by: '', receipt_claimed_at: null, receipt_notes: '', receipt_photo_b64: '', receipt_photo_mime: '', receipt_photo_name: '',
+  });
+  await notify(ctx, {
+    userIds: [first.submitter_id], type: 'TO_RECEIPT_REJECTED', reference: first.request_no,
+    message: `${ctx.user.name} did not confirm the receipt claim on ${first.request_no}: ${notes || 'no reason given'}.`,
+  });
+  return service.detail(ctx, first.ROWID);
+}
+
+module.exports = { ...service, preview, confirmReceipt, approveReceipt, rejectReceipt };

@@ -166,7 +166,7 @@ const quickml = { mode: 'ok', calls: 0, lastPrompt: '', lastBody: null, lastKey:
 global.fetch = async (url, opts = {}) => {
   const u = new URL(url);
   const p = u.pathname.replace('/inventory/v1', '');
-  const body = opts.body ? JSON.parse(opts.body) : null;
+  const body = opts.body && !(opts.body instanceof FormData) ? JSON.parse(opts.body) : null;
   const ok = (j) => ({ ok: true, status: 200, text: async () => JSON.stringify({ code: 0, ...j }), json: async () => ({ code: 0, ...j }) });
   if (u.hostname === 'quickml.test') {
     quickml.calls++;
@@ -230,6 +230,11 @@ global.fetch = async (url, opts = {}) => {
       .map((t) => ({ transfer_order_id: t.transfer_order_id, transfer_order_number: t.transfer_order_number, date: t.date, status: t.status })) });
   }
   if (p.endsWith('/markastransferred')) { zoho.transfers.find((t) => t.transfer_order_id === p.split('/')[2]).status = 'transferred'; return ok({}); }
+  if (p.startsWith('/transferorders/') && p.endsWith('/attachment') && opts.method === 'POST') {
+    const t = zoho.transfers.find((x) => x.transfer_order_id === p.split('/')[2]);
+    if (t) t.attachment_count = (t.attachment_count || 0) + 1;
+    return ok({ documents: [{ file_name: 'attachment' }] });
+  }
   if (p.startsWith('/transferorders/')) return ok({ transfer_order: zoho.transfers.find((t) => t.transfer_order_id === p.split('/')[2]) });
   if (p.startsWith('/purchaseorders/')) {
     return ok({ purchaseorder: zoho.purchaseOrder });
@@ -617,7 +622,9 @@ async function expectOk(res, label) {
   as(ADMIN);
   res = await call('DELETE', `/api/to/requests/${delId}`);
   assert.strictEqual(res.status, 409, 'an APPROVED (and now PUSHED/TRANSFERRED) request cannot be deleted');
-  await expectOk(await call('POST', `/api/to/requests/${delId}/receive`), 'receive delete3');
+  await expectOk(await call('POST', `/api/to/requests/${delId}/confirm-receipt`, {}), 'claim receipt delete3');
+  as(APP);
+  await expectOk(await call('POST', `/api/to/requests/${delId}/approve-receipt`), 'confirm receipt delete3');
   as(REQ);
 
   // Edit while PENDING_APPROVAL: only the submitter may, and it pulls the
@@ -636,7 +643,9 @@ async function expectOk(res, label) {
   assert.strictEqual(r.request.status, 'PENDING_APPROVAL', 'resubmits cleanly');
   as(APP);
   await expectOk(await call('POST', `/api/to/requests/${editPendingId}/approve`), 'approve edit-pending');
-  await expectOk(await call('POST', `/api/to/requests/${editPendingId}/receive`), 'receive edit-pending');
+  await expectOk(await call('POST', `/api/to/requests/${editPendingId}/confirm-receipt`, {}), 'claim receipt edit-pending');
+  as(APP2);
+  await expectOk(await call('POST', `/api/to/requests/${editPendingId}/approve-receipt`), 'confirm receipt edit-pending');
   as(REQ);
   res = await call('PUT', `/api/to/requests/${editPendingId}`, { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', lines: [{ item_id: 'I1', qty: 1 }], confirmed: true, balances_shown: [] });
   assert.strictEqual(res.status, 409, 'a TRANSFERRED request cannot be edited');
@@ -693,8 +702,22 @@ async function expectOk(res, label) {
   assert.deepStrictEqual(sentLine.from_storages, [{ storage_id: '9001', out_quantity: 3 }]);
   assert.deepStrictEqual(sentLine.to_storages, [{ storage_id: '9002', in_quantity: 3 }]);
   assert.strictEqual(zoho.adjustments[0].line_items[0].storages, undefined, 'no bin chosen, none sent');
-  r = await expectOk(await call('POST', `/api/to/requests/${toId}/receive`), 'receive');
+  // Receipt is now a claim -> Approver-confirms flow, not instant: claiming
+  // receipt only moves it to RECEIPT_REVIEW, with an optional photo that is
+  // pushed to Zoho as an attachment once an Approver (not the claimant) confirms.
+  r = await expectOk(await call('POST', `/api/to/requests/${toId}/confirm-receipt`, { notes: 'Boxes intact', photo: { data: 'Zm9v', mime: 'image/png', name: 'proof.png' } }), 'claim receipt');
+  assert.strictEqual(r.request.status, 'RECEIPT_REVIEW', 'claiming receipt waits for an Approver, does not finish the transfer by itself');
+  assert.strictEqual(r.request.receipt_claimed_by, 'Abby');
+  res = await call('POST', `/api/to/requests/${toId}/approve-receipt`);
+  assert.strictEqual(res.status, 403, 'the same person who claimed receipt cannot also confirm it');
+  as(APP2);
+  r = await expectOk(await call('POST', `/api/to/requests/${toId}/approve-receipt`), 'confirm receipt');
   assert.strictEqual(r.request.status, 'TRANSFERRED');
+  assert.strictEqual(r.request.received_by, 'Abby', 'who claimed it stays the one recorded as having received it');
+  assert.strictEqual(r.request.receipt_approved_by, 'Ada Approver');
+  const sentTransfer = zoho.transfers.find((t) => t.transfer_order_id === r.request.zoho_to_id);
+  assert.strictEqual(sentTransfer.attachment_count, 1, 'the receipt photo was pushed to Zoho as an attachment');
+  as(APP);
 
   // For SO # (cf_for_order) and Created by (cf_create_by) reach Zoho correctly
   // on a Transfer Order — different api_names than IA's, and Created by only
@@ -719,6 +742,28 @@ async function expectOk(res, label) {
   as(ADMIN);
   await expectOk(await call('POST', '/api/admin/users', { email: 'req@test.local', roles: ['REQUESTER'], active: true, zoho_staff_name: '' }), 'clear zoho staff name');
   zoho.salesOrders = [];
+  as(REQ);
+
+  // An Approver can reject a receipt claim (e.g. the photo doesn't match): it
+  // goes back to PUSHED so receipt can be claimed again, and the rejection
+  // reason stays on the record even after the claim fields are cleared.
+  r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', lines: [{ item_id: 'I1', qty: 1 }], confirmed: true, balances_shown: [], submit: true }), 'reject-receipt create');
+  assert.strictEqual(r.request.status, 'PENDING_APPROVAL', JSON.stringify(r.check && r.check.summary));
+  const rejRecId = r.request.ROWID;
+  as(APP);
+  r = await expectOk(await call('POST', `/api/to/requests/${rejRecId}/approve`), 'approve reject-receipt');
+  assert.strictEqual(r.request.status, 'PUSHED', JSON.stringify(r.request.last_error));
+  await expectOk(await call('POST', `/api/to/requests/${rejRecId}/confirm-receipt`, { notes: 'Looks fine' }), 'claim for reject test');
+  as(APP2);
+  r = await expectOk(await call('POST', `/api/to/requests/${rejRecId}/reject-receipt`, { notes: 'Photo missing, please resubmit' }), 'reject receipt claim');
+  assert.strictEqual(r.request.status, 'PUSHED', 'a rejected claim goes back to in-transit, not cancelled');
+  assert.strictEqual(r.request.receipt_claimed_by, '', 'the claim is cleared so it can be claimed again');
+  assert.strictEqual(r.request.receipt_rejected_notes, 'Photo missing, please resubmit');
+  as(REQ);
+  await expectOk(await call('POST', `/api/to/requests/${rejRecId}/confirm-receipt`, {}), 'reclaim after rejection');
+  as(APP);
+  r = await expectOk(await call('POST', `/api/to/requests/${rejRecId}/approve-receipt`), 'confirm reclaim');
+  assert.strictEqual(r.request.status, 'TRANSFERRED', 'claiming again after a rejection can still complete the transfer');
   as(REQ);
 
   // TO-5 round trip: W2 -> W1 within 30 days needs approval
@@ -846,7 +891,9 @@ async function expectOk(res, label) {
   r = await expectOk(await call('POST', `/api/to/requests/${correctiveTo}/approve`), 'approve corrective TO');
   assert.strictEqual(r.request.status, 'PUSHED', JSON.stringify(r.request.last_error));
   as(APP);
-  await expectOk(await call('POST', `/api/to/requests/${correctiveTo}/receive`), 'receive corrective TO');
+  await expectOk(await call('POST', `/api/to/requests/${correctiveTo}/confirm-receipt`, {}), 'claim receipt corrective TO');
+  as(APP2);
+  await expectOk(await call('POST', `/api/to/requests/${correctiveTo}/approve-receipt`), 'confirm receipt corrective TO');
   assert.ok(tables.finding_actions.some((a) => String(a.finding_id) === String(mism.ROWID) && a.action === 'CORRECTIVE_TO_RECEIVED'), 'the receipt is on the finding timeline');
 
   // Next run: phantom not detected -> RESOLVED_VERIFIED; PO still detected -> stays

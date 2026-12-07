@@ -182,7 +182,7 @@ const rules = [
     phases: ['SUBMIT'],
     async run(rctx) {
       const others = await relatedRequests(rctx, {
-        table: 'to_requests', linesTable: 'to_lines', itemIds: itemIds(rctx), statuses: ['PENDING_APPROVAL', 'APPROVED', 'PUSHED', 'PUSH_FAILED'],
+        table: 'to_requests', linesTable: 'to_lines', itemIds: itemIds(rctx), statuses: ['PENDING_APPROVAL', 'APPROVED', 'PUSHED', 'RECEIPT_REVIEW', 'PUSH_FAILED'],
       });
       const hits = others.filter((o) => String(o.source_wh) === String(rctx.request.source_wh) && String(o.dest_wh) === String(rctx.request.dest_wh));
       if (!hits.length) return pass('No pending or in-transit transfer for the same items and route');
@@ -198,7 +198,7 @@ const rules = [
       const days = numSetting(rctx.s, 'to5_roundtrip_days') ?? 30;
       const others = await relatedRequests(rctx, {
         table: 'to_requests', linesTable: 'to_lines', itemIds: itemIds(rctx),
-        statuses: ['PENDING_APPROVAL', 'APPROVED', 'PUSHED', 'TRANSFERRED'], since: time.daysAgo(days),
+        statuses: ['PENDING_APPROVAL', 'APPROVED', 'PUSHED', 'RECEIPT_REVIEW', 'TRANSFERRED'], since: time.daysAgo(days),
       });
       const hits = others.filter((o) => String(o.source_wh) === String(rctx.request.dest_wh) && String(o.dest_wh) === String(rctx.request.source_wh));
       if (!hits.length) return pass(`No reverse transfer of these items in the last ${days} days`);

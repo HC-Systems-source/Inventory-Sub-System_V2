@@ -12,7 +12,7 @@ const digestSummary = require('./digest_summary');
 async function floatingTransfers(ctx) {
   const s = await ctx.settings();
   const days = numSetting(s, 'to6_floating_days') ?? 3;
-  const rows = await ctx.db.queryAll('to_requests', `status IN ${inList(['PENDING_APPROVAL', 'APPROVED', 'PUSHED', 'PUSH_FAILED'])}`);
+  const rows = await ctx.db.queryAll('to_requests', `status IN ${inList(['PENDING_APPROVAL', 'APPROVED', 'PUSHED', 'RECEIPT_REVIEW', 'PUSH_FAILED'])}`);
   return rows
     .map((r) => ({ ...r, age_days: time.ageDays(r.pushed_at || r.submitted_at || r.created_at) }))
     .filter((r) => r.age_days !== null && r.age_days >= days);

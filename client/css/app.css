@@ -268,7 +268,7 @@ tr.filtered-out { display: none; }
 .pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .75; }
 .pill.PASS, .pill.VERIFIED, .pill.TRANSFERRED, .pill.RESOLVED, .pill.RESOLVED_VERIFIED, .pill.OK, .pill.SUCCESS { background: var(--ok-bg); color: var(--ok); }
 .pill.BLOCK, .pill.BLOCKED, .pill.REJECTED, .pill.PUSH_FAILED, .pill.VERIFY_FAILED, .pill.FAILED, .pill.MISMATCH, .pill.REOPENED, .pill.LOCK { background: var(--bad-bg); color: var(--bad); }
-.pill.NEEDS_APPROVAL, .pill.PENDING_APPROVAL, .pill.FLAG, .pill.IN_PROGRESS, .pill.DRAFT_CREATED, .pill.PARTIAL { background: var(--warn-bg); color: var(--warn); }
+.pill.NEEDS_APPROVAL, .pill.PENDING_APPROVAL, .pill.RECEIPT_REVIEW, .pill.FLAG, .pill.IN_PROGRESS, .pill.DRAFT_CREATED, .pill.PARTIAL { background: var(--warn-bg); color: var(--warn); }
 .pill.APPROVED, .pill.PUSHED, .pill.OPEN { background: var(--info-bg); color: var(--info); }
 .pill.IA, .pill.TO, .pill.PO, .pill.SR, .pill.REQUESTER, .pill.APPROVER, .pill.RESOLVER, .pill.ADMIN { background: var(--accent-bg); color: var(--accent); padding-left: 10px; }
 .pill.IA::before, .pill.TO::before, .pill.PO::before, .pill.SR::before, .pill.REQUESTER::before, .pill.APPROVER::before, .pill.RESOLVER::before, .pill.ADMIN::before { display: none; }

@@ -1,6 +1,6 @@
 /* Inventory Adjustment (IA) and Transfer Order (TO) screens. */
 (function () {
-  const { S, esc, $, $$, pill, dt, nice, shortId, facts, statusBar, has, setView, toast, modal, closeModal, ask, pageHead, req, act, whName, warehouseOptions, reasonOptions, reason, checkBox, table, attachItemPicker } = UI;
+  const { S, esc, $, $$, pill, dt, nice, shortId, facts, statusBar, has, setView, toast, modal, closeModal, ask, formModal, pageHead, req, act, whName, warehouseOptions, reasonOptions, reason, checkBox, table, attachItemPicker } = UI;
 
   const NAMES = { ia: 'Inventory Adjustment', to: 'Transfer Order' };
 
@@ -702,6 +702,13 @@
     return `<div class="card steps-card"><ul class="steps">${items.join('')}</ul></div>`;
   }
 
+  // The proof-of-receipt photo, stored as base64 on the request row (also
+  // pushed to Zoho as an attachment once an Approver confirms the claim).
+  function receiptPhoto(r) {
+    if (!r.receipt_photo_b64) return '';
+    return `<div style="margin-top:6px"><img src="data:${esc(r.receipt_photo_mime || 'image/jpeg')};base64,${r.receipt_photo_b64}" style="max-width:220px;max-height:220px;border-radius:8px" alt="Receipt photo"></div>`;
+  }
+
   // Plain-English milestones built from the timestamps already on the
   // request row — distinct from Checks (guardrail results) and What happened
   // in Zoho (the push/verify log), this is just "what happened, when".
@@ -729,7 +736,15 @@
       items.push({ at: r.pushed_at, outcome: 'OK', text: 'Posted in Zoho Inventory', sub: zid ? `Zoho ID: ${zid}` : '' });
     }
     if (r.verified_at) items.push({ at: r.verified_at, outcome: 'OK', text: 'Verified against Zoho' });
-    if (mod === 'to' && r.transferred_at) items.push({ at: r.transferred_at, outcome: 'OK', text: `Received at destination${r.received_by ? ` by ${r.received_by}` : ''}` });
+    if (mod === 'to' && r.status === 'RECEIPT_REVIEW' && r.receipt_claimed_at) {
+      items.push({ at: r.receipt_claimed_at, outcome: 'OK', text: `Receipt claimed by ${r.receipt_claimed_by} — waiting for an Approver`, sub: r.receipt_notes || '' });
+    }
+    if (mod === 'to' && r.transferred_at) {
+      items.push({
+        at: r.transferred_at, outcome: 'OK', text: `Received at destination${r.received_by ? ` by ${r.received_by}` : ''}`,
+        sub: r.receipt_approved_by ? `Confirmed by ${r.receipt_approved_by}` : '',
+      });
+    }
     if (!items.length) return table([], [], 'Nothing recorded yet.');
     items.sort((a, b) => String(a.at).localeCompare(String(b.at)));
     const rows = items.map((x) => `<li class="${tone(x.outcome)}"><span class="step-text"><b>${esc(x.text)}</b>${x.sub ? `<span class="step-sub">${esc(x.sub)}</span>` : ''}${x.factsObj ? `<div class="step-facts">${facts(x.factsObj)}</div>` : ''}</span><span class="step-tag">${dt(x.at)}</span></li>`);
@@ -769,7 +784,11 @@
     if (canEdit && ['DRAFT', 'BLOCKED', 'PENDING_APPROVAL'].includes(r.status)) btn.push(`<a class="btn" href="#/${mod}/edit/${r.ROWID}">Edit &amp; resubmit</a>`);
     // APPROVED normally lasts a moment; if a push was interrupted it stays, and this sends it again safely.
     if ((mine || has('ADMIN')) && ['PUSH_FAILED', 'VERIFY_FAILED', 'APPROVED'].includes(r.status)) btn.push(`<button class="btn" data-a="retry">${r.status === 'VERIFY_FAILED' ? 'Re-verify' : r.status === 'APPROVED' ? 'Write to Zoho now' : 'Retry push'}</button>`);
-    if (mod === 'to' && r.status === 'PUSHED') btn.push('<button class="btn btn-ok" data-a="receive">Confirm receipt at destination</button>');
+    if (mod === 'to' && r.status === 'PUSHED') btn.push('<button class="btn btn-ok" data-a="confirm-receipt">Confirm receipt at destination</button>');
+    // A receipt claim needs a different Approver to confirm or reject it — not the person who claimed it.
+    if (mod === 'to' && r.status === 'RECEIPT_REVIEW' && has('APPROVER') && r.receipt_claimed_by !== S.me.name) {
+      btn.push('<button class="btn btn-danger" data-a="reject-receipt">Reject claim…</button>', '<button class="btn btn-ok" data-a="approve-receipt">Confirm receipt</button>');
+    }
     // Start a new request with the same warehouse, reason and lines (a rejected one can be fixed this way).
     if ((has('REQUESTER') || has('RESOLVER')) && ['REJECTED', 'CANCELLED', 'VERIFIED', 'TRANSFERRED'].includes(r.status)) {
       btn.push(`<button class="btn ${r.status === 'REJECTED' && mine ? '' : 'btn-plain'}" data-a="copy">${r.status === 'REJECTED' ? 'Fix &amp; submit as new' : 'Copy as new'}</button>`);
@@ -796,7 +815,10 @@
         ${r.approver_name ? `<dt>Decided by</dt><dd>${esc(r.approver_name)} · ${dt(r.approved_at)}</dd>` : ''}
         ${r.finding_id ? `<dt>Corrective for</dt><dd><a href="#/finding/${esc(r.finding_id)}">Finding ${shortId(r.finding_id)}</a></dd>` : ''}
         <dt>Zoho</dt><dd>${esc(r.zoho_adjustment_id || r.zoho_to_id || '—')} ${r.zoho_status ? `(${esc(r.zoho_status)})` : ''} ${r.verified_at ? `· verified ${dt(r.verified_at)}` : ''}</dd>
-        ${r.received_by ? `<dt>Received by</dt><dd>${esc(r.received_by)} · ${dt(r.transferred_at)}</dd>` : ''}
+        ${r.status === 'RECEIPT_REVIEW' ? `<dt>Receipt claimed by</dt><dd>${esc(r.receipt_claimed_by)} · ${dt(r.receipt_claimed_at)}
+          ${r.receipt_notes ? `<div class="small muted">${esc(r.receipt_notes)}</div>` : ''}${receiptPhoto(r)}</dd>` : ''}
+        ${r.receipt_rejected_notes && r.status === 'PUSHED' ? `<dt>Last receipt claim rejected</dt><dd>${esc(r.receipt_rejected_notes)}</dd>` : ''}
+        ${r.received_by ? `<dt>Received by</dt><dd>${esc(r.received_by)}${r.receipt_approved_by ? `, confirmed by ${esc(r.receipt_approved_by)}` : ''} · ${dt(r.transferred_at)}${receiptPhoto(r)}</dd>` : ''}
       </dl></div>
       <h2>Lines</h2>${table(mod === 'ia' ? [['#', 'col-n'], 'SKU', 'Item name', ['Qty', 'num'], 'Bin', ['Bin qty', 'num']] : [['#', 'col-n'], 'SKU', 'Item name', ['Qty', 'num'], 'Source bin', 'Destination bin'], lines)}
       ${d.why_blocked ? `<div class="card inv"><div class="inv-head"><h2>Why this was stopped</h2></div><p class="inv-say bad">${esc(d.why_blocked)}</p></div>` : ''}
@@ -827,9 +849,43 @@
       } else if (a === 'approve') {
         if (!(await ask({ title: `Approve ${r.request_no}?`, text: 'Blocking checks run again, then the request is written to Zoho and verified.', okText: 'Approve', okClass: 'btn-ok' }))) return;
         await API.post(`/${mod}/requests/${id}/approve`);
-      } else if (a === 'receive') {
-        if (!(await ask({ title: 'Confirm receipt?', text: `This marks ${r.request_no} as received at ${whName(r.dest_wh)} and completes the transfer in Zoho.`, okText: 'Confirm receipt', okClass: 'btn-ok' }))) return;
-        await API.post(`/${mod}/requests/${id}/receive`);
+      } else if (a === 'confirm-receipt') {
+        const done = await new Promise((resolve) => {
+          formModal({
+            title: 'Confirm receipt',
+            okText: 'Submit for approval',
+            okClass: 'btn-ok',
+            body: `<p>This says ${esc(r.request_no)} was received at ${esc(whName(r.dest_wh))}. An Approver still has to confirm it before Zoho is updated.</p>
+              <div><label for="rc-notes">Notes</label><textarea id="rc-notes" placeholder="Optional"></textarea></div>
+              <div><label for="rc-photo">Proof-of-receipt photo (optional, max 10MB)</label><input id="rc-photo" type="file" accept="image/*"></div>`,
+            onOk: async (box) => {
+              const notes = $('#rc-notes', box).value.trim();
+              const file = $('#rc-photo', box).files[0];
+              let photo;
+              if (file) {
+                if (file.size > 10 * 1024 * 1024) throw new Error('Photo is larger than 10MB.');
+                const data = await new Promise((res, rej) => {
+                  const fr = new FileReader();
+                  fr.onload = () => res(String(fr.result).split(',')[1]);
+                  fr.onerror = () => rej(new Error('Could not read the photo.'));
+                  fr.readAsDataURL(file);
+                });
+                photo = { data, mime: file.type, name: file.name };
+              }
+              await API.post(`/${mod}/requests/${id}/confirm-receipt`, { notes, photo });
+              resolve(true);
+            },
+            onClose: () => resolve(false),
+          });
+        });
+        if (!done) return;
+      } else if (a === 'approve-receipt') {
+        if (!(await ask({ title: `Confirm the receipt on ${r.request_no}?`, text: 'This tells Zoho the transfer is complete, and uploads the photo (if one was attached).', okText: 'Confirm receipt', okClass: 'btn-ok' }))) return;
+        await API.post(`/${mod}/requests/${id}/approve-receipt`);
+      } else if (a === 'reject-receipt') {
+        const reasonText = await ask({ title: `Reject the receipt claim on ${r.request_no}?`, text: 'It goes back to in-transit so receipt can be claimed again.', input: 'Reason', required: true, okText: 'Reject claim', okClass: 'btn-danger' });
+        if (!reasonText) return;
+        await API.post(`/${mod}/requests/${id}/reject-receipt`, { notes: reasonText });
       } else {
         await API.post(`/${mod}/requests/${id}/${a}`);
       }

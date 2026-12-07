@@ -8,7 +8,8 @@ const { Ctx } = require('./src/lib/context');
 const { AppError } = require('./src/lib/errors');
 
 const app = express();
-app.use(express.json({ limit: '5mb' }));
+// 15mb covers a base64-encoded 10MB receipt photo (Zoho's own attachment cap) plus JSON overhead.
+app.use(express.json({ limit: '15mb' }));
 
 app.use((req, res, next) => {
   req.ctx = new Ctx(req);

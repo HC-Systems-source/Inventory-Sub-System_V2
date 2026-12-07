@@ -115,7 +115,7 @@ const SCHEMA = {
       so_number: ['varchar', 'Sales Order number (SO Fulfillment reason)'],
       reference_no: ['varchar', 'Reference number'],
       notes: ['text', 'Notes'],
-      status: ['varchar', 'DRAFT, BLOCKED, PENDING_APPROVAL, APPROVED, REJECTED, CANCELLED, PUSHED, TRANSFERRED, PUSH_FAILED, VERIFY_FAILED'],
+      status: ['varchar', 'DRAFT, BLOCKED, PENDING_APPROVAL, APPROVED, REJECTED, CANCELLED, PUSHED, RECEIPT_REVIEW, TRANSFERRED, PUSH_FAILED, VERIFY_FAILED'],
       submitter_id: ['varchar', ''],
       submitter_name: ['varchar', ''],
       approver_id: ['varchar', ''],
@@ -127,6 +127,17 @@ const SCHEMA = {
       zoho_to_id: ['varchar', 'Zoho transfer_order_id'],
       zoho_status: ['varchar', 'in_transit / transferred'],
       received_by: ['varchar', 'Who confirmed receipt'],
+      // Receipt now goes through its own claim -> Approver review step, so
+      // Zoho is only told markastransferred once an Approver has confirmed it
+      // (not the moment whoever is at the destination says so).
+      receipt_claimed_by: ['varchar', 'Who said they received it, while it waits for an Approver'],
+      receipt_claimed_at: ['datetime', ''],
+      receipt_notes: ['text', 'Notes from whoever claimed receipt'],
+      receipt_photo_b64: ['text', 'Proof-of-receipt photo, base64 — also pushed to Zoho as an attachment once approved'],
+      receipt_photo_mime: ['varchar', ''],
+      receipt_photo_name: ['varchar', ''],
+      receipt_approved_by: ['varchar', 'The Approver who confirmed the receipt claim'],
+      receipt_rejected_notes: ['text', 'Why an Approver sent a receipt claim back'],
       last_check: ['text', ''],
       last_error: ['text', ''],
       created_at: ['datetime', ''],
