@@ -514,6 +514,25 @@ async function expectOk(res, label) {
   assert.ok(/Ref: CP-10/.test(pushed.description), 'the reference typed on the form rides along in the description');
   const cf = Object.fromEntries((pushed.custom_fields || []).map((f) => [f.api_name, f.value]));
   assert.deepStrictEqual(cf, { cf_account: 'Inventory Adjustment Expense', cf_branch: 'Head Office', cf_sub_reason: 'For SO#', cf_for_so: 'SO1' }, 'account, branch, sub-reason and the sales order ID go to Zoho');
+
+  // A sales order number typed under a DIFFERENT sub-reason (e.g. "Inventory
+  // Adjustment (IR)") must still reach Zoho's "For SO #" lookup — a real org
+  // links it there too, not only on the one sub-reason named "For SO#".
+  as(REQ);
+  r = await expectOk(await call('POST', '/api/ia/requests', {
+    warehouse_id: 'W1', reason_code: 'COUNT', reference_no: 'CP-11', adjustment_date: '2026-10-09',
+    account_label: 'Inventory Adjustment Expense', branch: 'Head Office', sub_reason: 'Inventory Adjustment (IR)', so_number: 'SO-0001',
+    lines: [{ item_id: 'I2', qty: 1 }], submit: true,
+  }), 'IR sub-reason with an SO number');
+  assert.strictEqual(r.request.status, 'PENDING_APPROVAL', JSON.stringify(r.check && r.check.summary));
+  as(APP);
+  r = await expectOk(await call('POST', `/api/ia/requests/${r.request.ROWID}/approve`), 'approve IR with SO number');
+  assert.strictEqual(r.request.status, 'VERIFIED');
+  const pushedIR = zoho.adjustments[zoho.adjustments.length - 1];
+  const cfIR = Object.fromEntries((pushedIR.custom_fields || []).map((f) => [f.api_name, f.value]));
+  assert.strictEqual(cfIR.cf_for_so, 'SO1', 'the SO link reaches Zoho even under the IR sub-reason');
+  assert.strictEqual(cfIR.cf_sub_reason, 'Inventory Adjustment (IR)');
+
   // Back to the plain set-up for the rest of the run.
   as(ADMIN);
   await expectOk(await call('PUT', '/api/admin/settings', { values: {

@@ -82,9 +82,11 @@ const service = makeService({
     };
     // "For SO #" is a lookup in Zoho, so the sales order ID has to be sent, not
     // its number. A number Zoho does not know is logged and left out — it never
-    // stops the adjustment (same as the Creator script).
-    const soValue = String(s.ia_sub_reason_so_value || '').trim();
-    if (extra.sendCustomFields && request.so_number && (!soValue || String(request.sub_reason || '').trim() === soValue)) {
+    // stops the adjustment (same as the Creator script). Sent whenever a sales
+    // order number was entered at all — not only on the one sub-reason whose
+    // name happens to match "For SO#" (a real org also links it under other
+    // sub-reasons, e.g. "Inventory Adjustment (IR)").
+    if (extra.sendCustomFields && request.so_number) {
       try {
         extra.forSalesOrderId = await ctx.zoho.findSalesOrderIdByNumber(request.so_number);
         if (!extra.forSalesOrderId) await log('FOR_SO_LOOKUP', { so_number: request.so_number }, { message: 'Sales order not found in Zoho — cf_for_so left out.' }, 'MISMATCH');

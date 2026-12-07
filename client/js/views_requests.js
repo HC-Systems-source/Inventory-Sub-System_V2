@@ -364,7 +364,7 @@
       <div><label for="f-wh">Warehouse ${req}</label><select id="f-wh">${warehouseOptions(h.warehouse_id)}</select></div>
       <div class="row-top"><label for="f-notes">Description</label><textarea id="f-notes" maxlength="500" placeholder="Max. 500 characters">${esc(h.notes)}</textarea></div>
       ${iaf.sub_reasons.length ? `<div><label for="f-subreason">Sub-reason ${req}</label><select id="f-subreason">${pickOptions(iaf.sub_reasons, h.sub_reason)}</select>
-        ${iaf.sub_reason_so_value && String(h.sub_reason || '') === iaf.sub_reason_so_value ? `<span class="row-extra"><label for="f-so">For SO # ${req}</label><input id="f-so" value="${esc(h.so_number)}" placeholder="Sales order number"></span>` : ''}</div>` : ''}`;
+        <span class="row-extra"><label for="f-so">For SO #${iaf.sub_reason_so_value && String(h.sub_reason || '') === iaf.sub_reason_so_value ? ` ${req}` : ''}</label><input id="f-so" value="${esc(h.so_number)}" placeholder="Sales order number"></span></div>` : ''}`;
     // The transfer header follows the Zoho "New Transfer Order" screen: the
     // number, the date, the reason and sub-reason, who is asking, then the two
     // warehouses side by side with a swap between them.
