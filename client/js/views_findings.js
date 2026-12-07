@@ -12,7 +12,7 @@
   const locked = (f) => f.blocks_sku === true || f.blocks_sku === 'true';
   const goRows = () => $$('[data-go]').forEach((tr) => tr.addEventListener('click', () => { location.hash = tr.dataset.go; }));
   const FACT_COLLAPSE = 6;
-  const FACT_NUM_COLS = new Set(['Ordered', 'Received', 'Billed', 'Rate', 'Amount', 'Qty']);
+  const FACT_NUM_COLS = new Set(['Ordered', 'Received', 'Billed', 'Qty']);
   const factBody = (x) => {
     if (x.table && x.table.columns && x.table.rows) {
       const cols = x.table.columns;

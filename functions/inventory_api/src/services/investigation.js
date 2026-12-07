@@ -223,12 +223,10 @@ async function investigatePo(ctx, f, facts) {
   const poLines = po.line_items || [];
   const lineItems = poLines.map((l) => `${clean(l.sku || l.name)}: ${num(l.quantity_received)} of ${num(l.quantity)}`);
   const poTable = {
-    columns: ['SKU', 'Item', 'Unit', 'Ordered', 'Received', 'Billed', 'Rate', 'Amount'],
+    columns: ['Item', 'SKU', 'Unit', 'Ordered', 'Received', 'Billed'],
     rows: poLines.map((l) => [
-      clean(l.sku) || '—', clean(l.name) || '—', clean(l.unit) || '—',
+      clean(l.name) || '—', clean(l.sku) || '—', clean(l.unit) || '—',
       num(l.quantity), num(l.quantity_received), num(l.quantity_billed),
-      num(l.rate).toFixed(2),
-      num(l.item_total !== undefined ? l.item_total : num(l.rate) * num(l.quantity)).toFixed(2),
     ]),
   };
   facts.push({ label: 'Ordered / received', value: lineItems.join(', '), list: lineItems, table: poTable });
