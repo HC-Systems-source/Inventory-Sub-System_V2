@@ -220,8 +220,18 @@ async function investigatePo(ctx, f, facts) {
   const age = Math.floor(time.ageDays(po.date) || 0);
   facts.push({ label: 'Purchase order', value: `${po.purchaseorder_number} · ${po.vendor_name || ''} · dated ${po.date} (${age} days ago)` });
   facts.push({ label: 'Status in Zoho', value: String(po.status || '').replace(/_/g, ' ') });
-  const lineItems = (po.line_items || []).map((l) => `${clean(l.sku || l.name)}: ${num(l.quantity_received)} of ${num(l.quantity)}`);
-  facts.push({ label: 'Ordered / received', value: lineItems.join(', '), list: lineItems });
+  const poLines = po.line_items || [];
+  const lineItems = poLines.map((l) => `${clean(l.sku || l.name)}: ${num(l.quantity_received)} of ${num(l.quantity)}`);
+  const poTable = {
+    columns: ['SKU', 'Item', 'Unit', 'Ordered', 'Received', 'Billed', 'Rate', 'Amount'],
+    rows: poLines.map((l) => [
+      clean(l.sku) || '—', clean(l.name) || '—', clean(l.unit) || '—',
+      num(l.quantity), num(l.quantity_received), num(l.quantity_billed),
+      num(l.rate).toFixed(2),
+      num(l.item_total !== undefined ? l.item_total : num(l.rate) * num(l.quantity)).toFixed(2),
+    ]),
+  };
+  facts.push({ label: 'Ordered / received', value: lineItems.join(', '), list: lineItems, table: poTable });
   const receiveItems = receives.map((r) => `${r.receive_number} on ${r.date}`);
   facts.push({ label: 'Receives', value: receives.length ? receiveItems.join(', ') : 'None', list: receiveItems });
   const billItems = bills.map((b) => `${b.bill_number} (${b.status})`);
@@ -240,19 +250,19 @@ async function investigatePo(ctx, f, facts) {
     // One order may carry the same item on several lines (split deliveries or
     // two destinations), so the quantities are added up: looking at the first
     // line alone can show nothing wrong while another line is over-received.
-    const poLines = (po.line_items || []).filter((l) => String(l.item_id) === String(f.item_id));
-    const ordered = poLines.reduce((a, l) => a + num(l.quantity), 0);
-    const received = poLines.reduce((a, l) => a + num(l.quantity_received), 0);
+    const dupLines = (po.line_items || []).filter((l) => String(l.item_id) === String(f.item_id));
+    const ordered = dupLines.reduce((a, l) => a + num(l.quantity), 0);
+    const received = dupLines.reduce((a, l) => a + num(l.quantity_received), 0);
     const over = received - ordered;
     if (num(ev.over_by) > 0) {
       if (over <= 0) {
         return {
-          conclusion: `${po.purchaseorder_number} is no longer over-received in Zoho (${received} of ${ordered}${poLines.length > 1 ? `, over ${poLines.length} lines` : ''}). The receipt was corrected; nothing is left to do.`,
+          conclusion: `${po.purchaseorder_number} is no longer over-received in Zoho (${received} of ${ordered}${dupLines.length > 1 ? `, over ${dupLines.length} lines` : ''}). The receipt was corrected; nothing is left to do.`,
           action: { kind: 'RESOLVE', label: 'Resolve the finding', note: `Zoho now shows ${received} received of ${ordered} ordered on ${po.purchaseorder_number}.` },
         };
       }
       return {
-        conclusion: `${units(over)} more than ordered ${over === 1 ? 'is' : 'are'} booked in on ${po.purchaseorder_number} (${received} received of ${ordered}${poLines.length > 1 ? `, over ${poLines.length} lines` : ''}), most often the same delivery received twice. Count the item: if the extra is not on the floor, take it back out with a corrective adjustment. If it really arrived, the purchase order needs a line for it in Zoho instead.`,
+        conclusion: `${units(over)} more than ordered ${over === 1 ? 'is' : 'are'} booked in on ${po.purchaseorder_number} (${received} received of ${ordered}${dupLines.length > 1 ? `, over ${dupLines.length} lines` : ''}), most often the same delivery received twice. Count the item: if the extra is not on the floor, take it back out with a corrective adjustment. If it really arrived, the purchase order needs a line for it in Zoho instead.`,
         action: { kind: 'CORRECTIVE_IA', label: `Start corrective adjustment (-${over})`, prefill: await correctiveIaPrefill(ctx, f, -over) },
       };
     }

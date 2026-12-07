@@ -12,7 +12,15 @@
   const locked = (f) => f.blocks_sku === true || f.blocks_sku === 'true';
   const goRows = () => $$('[data-go]').forEach((tr) => tr.addEventListener('click', () => { location.hash = tr.dataset.go; }));
   const FACT_COLLAPSE = 6;
+  const FACT_NUM_COLS = new Set(['Ordered', 'Received', 'Billed', 'Rate', 'Amount', 'Qty']);
   const factBody = (x) => {
+    if (x.table && x.table.columns && x.table.rows) {
+      const cols = x.table.columns;
+      const headers = cols.map((c) => (FACT_NUM_COLS.has(c) ? [c, 'num'] : c));
+      const rows = x.table.rows.map((r) => `<tr>${r.map((c, i) => `<td class="${FACT_NUM_COLS.has(cols[i]) ? 'num' : ''}">${esc(c)}</td>`).join('')}</tr>`);
+      const body = table(headers, rows, 'No lines.');
+      return x.table.rows.length > FACT_COLLAPSE ? `<details class="fact-more"><summary>${x.table.rows.length} items</summary>${body}</details>` : body;
+    }
     if (!Array.isArray(x.list) || !x.list.length) return esc(x.value);
     const ul = `<ul class="fact-list">${x.list.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>`;
     return x.list.length > FACT_COLLAPSE ? `<details class="fact-more"><summary>${x.list.length} items</summary>${ul}</details>` : ul;
@@ -57,7 +65,6 @@
     // Least destructive on the left, the main action on the right.
     const btns = [];
     if (open && resolver) {
-      if (f.status !== 'IN_PROGRESS') btns.push('<button class="btn btn-plain" data-a="pickup">Pick up</button>');
       // Only a Resolver can start a corrective request (it still runs every guardrail).
       if (has('RESOLVER') && (['IA', 'TO'].includes(f.module) || f.item_id)) {
         btns.push(`<a class="btn btn-ghost" href="#/ia/new/f/${f.ROWID}">Start corrective IA</a>`, `<a class="btn btn-ghost" href="#/to/new/f/${f.ROWID}">Start corrective TO</a>`);
