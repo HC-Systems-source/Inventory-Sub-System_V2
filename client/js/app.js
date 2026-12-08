@@ -18,7 +18,7 @@
     if (has('APPROVER')) parts.push(link('#/to/approval', 'Approval Queue', 'check', 'appr_to', true));
     if (seeAll) parts.push(link('#/to/all', 'All Transfer Orders', 'layers'));
     parts.push(link('#/to/open', 'Open Transfers', 'truck'), link('#/findings/TO/open', 'Findings Inbox', 'inbox', 'f_TO'));
-    parts.push('<h4>Corrections</h4>', link('#/findings/PO/open', 'Purchase Order Findings', 'file', 'f_PO'), link('#/findings/SR/open', 'Sales Return Findings', 'undo', 'f_SR'), link('#/locks', 'Locked SKUs', 'lock', 'locked', true));
+    parts.push('<h4>Corrections</h4>', link('#/findings/PO/open', 'Purchase Order Findings', 'file', 'f_PO'), link('#/findings/SR/open', 'Sales Return Findings', 'undo', 'f_SR'), link('#/findings/SO/open', 'Sales Order Findings', 'swap', 'f_SO'), link('#/locks', 'Locked SKUs', 'lock', 'locked', true));
     if (has('ADMIN')) {
       parts.push('<h4>Admin</h4>', link('#/admin/users', 'Users &amp; Roles', 'users'), link('#/admin/warehouses', 'Warehouses', 'building'), link('#/admin/reasons', 'Reason Codes', 'tag'),
         link('#/admin/settings', 'Settings', 'sliders'), link('#/admin/health', 'System Health', 'activity'));
@@ -102,6 +102,7 @@
       <h2>Open findings</h2><div class="grid">
         ${stat('#/findings/IA/open', d.findings.IA, 'IA inbox', '', 'inbox')}${stat('#/findings/TO/open', d.findings.TO, 'TO inbox', '', 'inbox')}
         ${stat('#/findings/PO/open', d.findings.PO, 'PO inbox', '', 'file')}${stat('#/findings/SR/open', d.findings.SR, 'SR inbox', '', 'undo')}
+        ${stat('#/findings/SO/open', d.findings.SO, 'SO inbox', '', 'swap')}
         ${stat('#/locks', d.findings.locked, 'SKUs locked', true, 'lock')}
       </div>
       <h2>The numbers</h2>

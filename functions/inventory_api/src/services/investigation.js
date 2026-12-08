@@ -200,6 +200,23 @@ async function investigateItem(ctx, f, facts) {
     };
   }
 
+  // 2c. A sales order assigned to a warehouse other than Zoho's own Primary
+  // Warehouse (Settings -> Warehouses). Not auto-corrected — it may be a
+  // deliberate pick from where the stock actually sits — so both warehouses'
+  // stock is shown for the Resolver to judge.
+  if (f.finding_type === 'SO_NOT_PRIMARY_WAREHOUSE') {
+    const primary = whs.find((w) => w.is_primary === true || String(w.is_primary) === 'true');
+    if (!primary) return { conclusion: 'No warehouse is marked Primary in Zoho Inventory Settings, so this cannot be checked automatically. Confirm the correct warehouse by hand.', action: null };
+    if (String(primary.zoho_warehouse_id) === here) {
+      return { conclusion: `${f.reference_no || 'This sales order'} is already on the Primary Warehouse (${primary.name}). Nothing is left to do.`, action: { kind: 'RESOLVE', label: 'Resolve the finding', note: `${whName(here)} is the Primary Warehouse.` } };
+    }
+    const atPrimary = stockAt(primary.zoho_warehouse_id);
+    return {
+      conclusion: `${f.reference_no || 'This sales order'} is set to ${whName(here)} (holds ${units(stock)}), not the Primary Warehouse ${primary.name} (holds ${units(atPrimary)}). Confirm with sales whether it should route through ${primary.name} instead, or leave it here if this warehouse was chosen on purpose.`,
+      action: { kind: 'FOLLOW_UP', label: 'Record a follow-up', note: `Checked ${f.reference_no || 'the sales order'}'s warehouse against the Primary Warehouse (${primary.name}): ` },
+    };
+  }
+
   // 3. Something is still moving: finish that first.
   if (inTransitIn.length) return { conclusion: `Stock for this item is in transit to ${whName(here)} and not yet received. Confirm the receipt before deciding on any correction.`, action: { ...open(inTransitIn[0]), kind: 'CONFIRM_RECEIPT', label: `Confirm receipt of ${inTransitIn[0].request.request_no}` } };
   const waiting = [...waitingIa, ...waitingTo];

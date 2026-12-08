@@ -74,7 +74,7 @@ r.get('/dashboard', wrap(async (req, res) => {
       to_pending: count(myTo, ['PENDING_APPROVAL', 'APPROVED', 'PUSHED']), to_blocked: count(myTo, ['BLOCKED', 'DRAFT']), to_failed: count(myTo, ['PUSH_FAILED', 'VERIFY_FAILED']),
     },
     approvals,
-    findings: { IA: byModule('IA'), TO: byModule('TO'), PO: byModule('PO'), SR: byModule('SR'), locked: openF.filter((f) => bool(f.blocks_sku)).length },
+    findings: { IA: byModule('IA'), TO: byModule('TO'), PO: byModule('PO'), SR: byModule('SR'), SO: byModule('SO'), locked: openF.filter((f) => bool(f.blocks_sku)).length },
     unread: notes.length,
   });
 }));

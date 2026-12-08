@@ -63,12 +63,13 @@ r.post('/warehouses/sync', wrap(async (req, res) => {
   for (const w of zohoList) {
     let hasBins = false;
     try { hasBins = (await req.ctx.zoho.listBins(w.zoho_warehouse_id)).length > 0; } catch (e) { /* key cannot read bins: leave as is */ }
+    const isPrimary = Boolean(w.raw && (w.raw.is_primary === true || w.raw.is_org_level_primary === true));
     const cur = byId.get(w.zoho_warehouse_id);
     if (cur) {
-      await req.ctx.db.update('warehouses', cur.ROWID, { name: w.name, active: w.active, ...(hasBins ? { bin_tracked: true } : {}) });
+      await req.ctx.db.update('warehouses', cur.ROWID, { name: w.name, active: w.active, is_primary: isPrimary, ...(hasBins ? { bin_tracked: true } : {}) });
       updated++;
     } else {
-      await req.ctx.db.insert('warehouses', { zoho_warehouse_id: w.zoho_warehouse_id, name: w.name, active: w.active, bin_tracked: hasBins });
+      await req.ctx.db.insert('warehouses', { zoho_warehouse_id: w.zoho_warehouse_id, name: w.name, active: w.active, is_primary: isPrimary, bin_tracked: hasBins });
       created++;
     }
   }

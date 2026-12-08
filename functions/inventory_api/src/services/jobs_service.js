@@ -70,7 +70,7 @@ async function dailyDigest(ctx) {
     console.error('Digest summary failed, sending the digest without it:', e.message);
   }
   const sent = [];
-  for (const module of ['IA', 'TO', 'PO', 'SR']) {
+  for (const module of ['IA', 'TO', 'PO', 'SR', 'SO']) {
     const owner = s[`owner_${module.toLowerCase()}`];
     if (!owner) continue;
     const mine = open.filter((f) => f.module === module);

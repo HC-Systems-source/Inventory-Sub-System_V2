@@ -33,6 +33,7 @@ const SCHEMA = {
       name: ['varchar', 'Name'],
       active: ['boolean', 'Active in Zoho'],
       bin_tracked: ['boolean', 'Bins required (IA-6 / TO-8)'],
+      is_primary: ['boolean', 'Primary Warehouse in Zoho Inventory Settings (SO_NOT_PRIMARY_WAREHOUSE)'],
     },
   },
   reason_codes: {
@@ -165,7 +166,7 @@ const SCHEMA = {
     columns: {
       dedup_key: ['varchar', 'finding type + document, or SKU + warehouse'],
       finding_type: ['varchar', 'e.g. PHANTOM_ADJUSTMENT, PO_RECEIVED_NO_BILL'],
-      module: ['varchar', 'IA, TO, PO or SR inbox'],
+      module: ['varchar', 'IA, TO, PO, SR or SO inbox'],
       sku: ['varchar', ''],
       item_id: ['varchar', ''],
       warehouse_id: ['varchar', 'Blank = org-wide'],

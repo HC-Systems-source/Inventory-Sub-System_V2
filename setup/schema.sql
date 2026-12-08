@@ -29,7 +29,8 @@ CREATE TABLE IF NOT EXISTS warehouses (
   zoho_warehouse_id VARCHAR(255),
   name VARCHAR(255),
   active BOOLEAN,
-  bin_tracked BOOLEAN
+  bin_tracked BOOLEAN,
+  is_primary BOOLEAN
 );
 
 CREATE TABLE IF NOT EXISTS reason_codes (

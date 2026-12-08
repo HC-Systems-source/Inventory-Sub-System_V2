@@ -14,6 +14,7 @@ ROUTING = {
     "NEGATIVE_STOCK":                ("IA", False, "Review; corrective IA if confirmed"),
     "PREORDER_OVERDUE":              ("PO", False, "Follow up / receive PO"),
     "WRONG_WAREHOUSE_SO":            ("IA", False, "Corrective TO, linked to finding"),
+    "SO_NOT_PRIMARY_WAREHOUSE":      ("SO", False, "Review — confirm warehouse"),
     "RECEIVING_WAREHOUSE_MISMATCH":  ("IA", False, "Corrective TO, linked to finding"),
     "UNPOSTED_ADJUSTMENT":           ("IA", False, "Re-post"),
     "PO_RECEIVED_NO_BILL":           ("PO", False, "Create Draft Bill"),

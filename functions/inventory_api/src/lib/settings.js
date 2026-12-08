@@ -69,6 +69,7 @@ const DEFAULTS = {
   owner_to: { value: '', help: 'OPEN-16: email of the TO module owner' },
   owner_po: { value: '', help: 'OPEN-16: email of the PO module owner' },
   owner_sr: { value: '', help: 'OPEN-16: email of the SR module owner' },
+  owner_so: { value: '', help: 'OPEN-16: email of the SO module owner' },
   mail_from: { value: '', help: 'Sender email verified in Catalyst Mail. Blank = in-app notifications only' },
   app_url: { value: '', help: 'Public URL of the web client, used in email links' },
 };

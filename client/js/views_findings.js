@@ -2,12 +2,13 @@
 (function () {
   const { esc, $, $$, pill, dt, nice, shortId, evidence, has, setView, toast, ask, pageHead, act, whName, table } = UI;
 
-  const TITLES = { IA: 'IA Findings Inbox', TO: 'TO Findings Inbox', PO: 'Purchase Order Findings', SR: 'Sales Return Findings' };
+  const TITLES = { IA: 'IA Findings Inbox', TO: 'TO Findings Inbox', PO: 'Purchase Order Findings', SR: 'Sales Return Findings', SO: 'Sales Order Findings' };
   const HELP = {
     IA: 'Physical-stock findings from Balance Audit. Findings marked LOCK block adjustments and transfers for that SKU until resolved.',
     TO: 'Transfer-related findings.',
     PO: 'Incomplete Purchase Orders found by Balance Audit: received with no Bill (create a draft Bill), not received, or pre-order overdue.',
     SR: 'Incomplete Sales Returns found by Balance Audit: no Credit Note (create a draft Credit Note) or Credit Note quantity mismatch.',
+    SO: 'Open Sales Orders found by Balance Audit on a warehouse other than Zoho’s Primary Warehouse.',
   };
   const locked = (f) => f.blocks_sku === true || f.blocks_sku === 'true';
   const goRows = () => $$('[data-go]').forEach((tr) => tr.addEventListener('click', () => { location.hash = tr.dataset.go; }));

@@ -20,6 +20,8 @@ Zoho; every check only reads.
                                    order itself.
     RECEIVING_WAREHOUSE_MISMATCH   a purchase receipt booked into a different
                                    warehouse than the purchase order asked for.
+    SO_NOT_PRIMARY_WAREHOUSE       an open sales order assigned to a warehouse
+                                   other than the one Zoho marks Primary.
     UNEXPLAINED_DISCREPANCY        Zoho's own numbers disagree: an item total
                                    that is not its warehouses plus what is in
                                    transit, or
@@ -123,7 +125,7 @@ def _shared(zoho):
     cache = getattr(zoho, "_physical", None)
     if cache is None:
         cache = {"stock": None, "pos": None, "tos": None, "transit": None, "preorder": None, "wh": None, "bin_tracked": None,
-                 "detail": {}, "spent": {}, "capped": set(), "flagged": []}
+                 "primary": None, "detail": {}, "spent": {}, "capped": set(), "flagged": []}
         setattr(zoho, "_physical", cache)
     return cache
 
@@ -158,7 +160,8 @@ def _detail(zoho, path, doc_id, cap_name, *keys):
 
 
 def _warehouse_names(zoho):
-    """{warehouse_id: name}; also remembers which warehouses track bins."""
+    """{warehouse_id: name}; also remembers which warehouses track bins and
+    which one Zoho Inventory Settings marks as the Primary Warehouse."""
     cache = _shared(zoho)
     if cache["wh"] is None:
         names = {}
@@ -173,9 +176,19 @@ def _warehouse_names(zoho):
             if names:
                 cache["bin_tracked"] = [str(w.get(ident)) for w in rows
                                         if w.get("is_storage_location_enabled") in (True, "true")]
+                primary = next((w for w in rows if w.get("is_primary") in (True, "true")
+                               or w.get("is_org_level_primary") in (True, "true")), None)
+                cache["primary"] = (str(primary.get(ident)), names.get(str(primary.get(ident)), "")) if primary else (None, None)
                 break
         cache["wh"] = names
     return cache["wh"]
+
+
+def _primary_warehouse(zoho):
+    """(id, name) of the warehouse Zoho Inventory Settings marks Primary, or
+    (None, None) if the field is absent (old orgs, or an unverified endpoint)."""
+    _warehouse_names(zoho)  # populates cache["primary"] as a side effect
+    return _shared(zoho).get("primary") or (None, None)
 
 
 def _stock_rows(item):
@@ -667,6 +680,63 @@ def check_wrong_warehouse_so(zoho, settings, today):
     return findings, covered
 
 
+# ---- 6b. Sales order not on the Primary Warehouse -------------------------
+# Every open Sales Order is expected to route through the org's Primary
+# Warehouse (Zoho Inventory Settings -> Warehouses -> the one flagged
+# Primary). One assigned elsewhere is reviewed, not auto-corrected: it may be
+# a deliberate pick from where the stock actually sits, or a mistake that
+# should have gone through the primary warehouse instead — so the finding
+# carries stock at both warehouses for the Resolver to judge. Silently does
+# nothing if no warehouse is marked Primary in Zoho (old orgs, or an
+# unverified endpoint) rather than guessing one.
+
+def check_so_not_primary_warehouse(zoho, settings, today):
+    primary_id, primary_name = _primary_warehouse(zoho)
+    if not primary_id:
+        return [], []
+    stock, complete = _stock_map(zoho)
+    names = _warehouse_names(zoho)
+    findings = []
+    for so in zoho.list_all("/salesorders", "salesorders", date_start=_since(today).isoformat()):
+        if str(so.get("status", "")).lower() in ("draft", "cancelled", "void", "closed", "completed"):
+            continue
+        if str(so.get("shipped_status", "")).lower() in ("shipped", "fulfilled"):
+            continue
+        so_id = so.get("salesorder_id")
+        detail = _detail(zoho, "/salesorders", so_id, "so", "salesorder")
+        if detail is None:
+            continue
+        number = detail.get("salesorder_number") or so.get("salesorder_number") or str(so_id)
+        header_wh = str(detail.get("location_id") or detail.get("warehouse_id") or "")
+        for line in detail.get("line_items") or []:
+            warehouse = str(line.get("location_id") or line.get("warehouse_id") or header_wh)
+            if not warehouse or warehouse == primary_id:
+                continue
+            item_id = str(line.get("item_id") or "")
+            row = stock.get(item_id)
+            if not row or not row.get("by_wh"):
+                continue  # a service/non-inventory line (e.g. "Delivery", "Pick Up") -- never warehouse-tracked
+            here = row["by_wh"].get(warehouse, 0)
+            at_primary = row["by_wh"].get(primary_id, 0)
+            findings.append(_raise(zoho, {
+                "finding_type": "SO_NOT_PRIMARY_WAREHOUSE",
+                "sku": row.get("sku") or str(line.get("sku") or ""), "item_id": item_id, "warehouse_id": warehouse,
+                "reference_type": "SO", "reference_id": so_id, "reference_no": number,
+                "dedup_key": "SO_NOT_PRIMARY_WAREHOUSE|SO|%s|%s" % (so_id, item_id),
+                "evidence": {
+                    "message": "Sales order %s (%s) is set to %s, not the Primary Warehouse (%s). %s holds %s of %s here; %s holds %s. Confirm whether this should route through %s instead." % (
+                        number, detail.get("customer_name", ""), names.get(warehouse, warehouse), primary_name,
+                        names.get(warehouse, warehouse), _qty(here), row.get("sku") or item_id,
+                        primary_name, _qty(at_primary), primary_name),
+                    "warehouse_here": _qty(here), "warehouse_at_primary": _qty(at_primary),
+                    "primary_warehouse_id": primary_id,
+                    "rule": "Sales Order not on Primary Warehouse",
+                },
+            }))
+    covered = ["SO_NOT_PRIMARY_WAREHOUSE"] if complete and not _capped(zoho, "so") else []
+    return findings, covered
+
+
 # ---- 7. Unexplained discrepancy ------------------------------------------
 # Zoho's own numbers do not add up, so no document explains the difference:
 #   sum rule  an item's total Stock on Hand is not the sum of its warehouses.
@@ -764,6 +834,7 @@ PHYSICAL_CHECKS = [
     check_phantom_adjustments,
     check_purchase_receipts,
     check_wrong_warehouse_so,
+    check_so_not_primary_warehouse,
     check_unexplained_discrepancy,
 ]
 

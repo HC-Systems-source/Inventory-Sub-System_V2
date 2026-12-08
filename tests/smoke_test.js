@@ -143,7 +143,7 @@ require.cache[require.resolve(path.join(FN_DIR, 'node_modules', 'pg'))] = {
 
 // ---------------- Fake Zoho Inventory ----------------
 const zoho = {
-  locations: [{ location_id: 'W1', location_name: 'Main Warehouse', status: 'active' }, { location_id: 'W2', location_name: 'Showroom', status: 'active' }],
+  locations: [{ location_id: 'W1', location_name: 'Main Warehouse', status: 'active', is_primary: true }, { location_id: 'W2', location_name: 'Showroom', status: 'active' }],
   items: {
     I1: { item_id: 'I1', name: 'Sofa Grey', sku: 'SOFA-GRY', locations: [{ location_id: 'W1', location_stock_on_hand: 10 }, { location_id: 'W2', location_stock_on_hand: 2 }] },
     I2: { item_id: 'I2', name: 'Sofa Blue', sku: 'SOFA-BLU', locations: [{ location_id: 'W1', location_stock_on_hand: 0 }] },
@@ -858,6 +858,8 @@ async function expectOk(res, label) {
     { finding_type: 'DUPLICATE_EARLY_RECEIPT', module: 'IA', sku: 'SOFA-GRY', item_id: 'I1', warehouse_id: 'W1', reference_type: 'PO', reference_id: 'PO1', reference_no: 'PO-0001', blocks_sku: true, dedup_key: 'DUP|PO1|I1', evidence: JSON.stringify({ message: 'over-received', ordered: '5', received: '7', over_by: '2' }) },
     { finding_type: 'RECEIVING_WAREHOUSE_MISMATCH', module: 'IA', sku: 'SOFA-GRY', item_id: 'I1', warehouse_id: 'W2', reference_type: 'PO', reference_id: 'PO1', reference_no: 'PO-0001', dedup_key: 'MISMATCH|PO1|I1', evidence: JSON.stringify({ message: 'wrong warehouse', ordered_for: 'Main Warehouse', received_into: 'Showroom', ordered_for_id: 'W1', received_into_id: 'W2', quantity: '4' }) },
     { finding_type: 'WRONG_WAREHOUSE_SO', module: 'IA', sku: 'SOFA-GRY', item_id: 'I1', warehouse_id: 'W2', reference_type: 'SO', reference_id: 'SO1', reference_no: 'SO-0001', dedup_key: 'WRONGWH|SO1|I1', evidence: JSON.stringify({ message: 'wrong warehouse', still_to_ship: '5', stock_here: '2' }) },
+    { finding_type: 'SO_NOT_PRIMARY_WAREHOUSE', module: 'SO', sku: 'SOFA-GRY', item_id: 'I1', warehouse_id: 'W2', reference_type: 'SO', reference_id: 'SO2', reference_no: 'SO-0002', dedup_key: 'SONOTPRIMARY|SO2|I1', evidence: JSON.stringify({ message: 'not on primary warehouse', warehouse_here: '2', warehouse_at_primary: '10' }) },
+    { finding_type: 'SO_NOT_PRIMARY_WAREHOUSE', module: 'SO', sku: 'SOFA-GRY', item_id: 'I1', warehouse_id: 'W1', reference_type: 'SO', reference_id: 'SO3', reference_no: 'SO-0003', dedup_key: 'SONOTPRIMARY|SO3|I1', evidence: JSON.stringify({ message: 'already on primary', warehouse_here: '10', warehouse_at_primary: '10' }) },
   ] }, SYS), 'ingest document findings');
   const byKey = (k) => tables.findings.find((x) => x.dedup_key === k);
 
@@ -887,6 +889,14 @@ async function expectOk(res, label) {
   assert.strictEqual(r.action.prefill.header.source_wh, 'W1', 'from the warehouse that holds enough');
   assert.strictEqual(r.action.prefill.header.dest_wh, 'W2', 'to the one the order ships from');
   assert.strictEqual(r.action.prefill.lines[0].qty, 3, 'only what is missing is moved');
+
+  const soNotPrimary = byKey('SONOTPRIMARY|SO2|I1');
+  assert.strictEqual(soNotPrimary.module, 'SO', 'routed to its own SO inbox');
+  r = await expectOk(await call('GET', `/api/findings/${soNotPrimary.ROWID}/investigation`), 'investigate SO not on primary warehouse');
+  assert.strictEqual(r.action.kind, 'FOLLOW_UP', r.conclusion);
+  assert.ok(/Primary Warehouse/.test(r.conclusion) && /Main Warehouse/.test(r.conclusion), r.conclusion);
+  r = await expectOk(await call('GET', `/api/findings/${byKey('SONOTPRIMARY|SO3|I1').ROWID}/investigation`), 'investigate SO already on primary warehouse');
+  assert.strictEqual(r.action.kind, 'RESOLVE', r.conclusion);
 
   // A corrective transfer that arrives is written on the finding's own timeline
   await expectOk(await call('POST', `/api/findings/${byKey('DUP|PO1|I1').ROWID}/resolve`, { notes: 'Receipt corrected in Zoho' }), 'resolve over-receipt');

@@ -12,7 +12,7 @@ const { OPEN_FINDING } = require('../guardrails/common');
 const { notify, ownerEmail } = require('../lib/notify');
 const { badRequest, forbidden, notFound, conflict } = require('../lib/errors');
 
-const MODULES = ['IA', 'TO', 'PO', 'SR'];
+const MODULES = ['IA', 'TO', 'PO', 'SR', 'SO'];
 const str = (v, max = 255) => String(v === undefined || v === null ? '' : v).trim().slice(0, max);
 
 function requireResolver(ctx) {

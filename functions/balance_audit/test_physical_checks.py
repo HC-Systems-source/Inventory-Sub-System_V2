@@ -34,7 +34,7 @@ ITEMS = [
 ]
 
 LOCATIONS = [
-    {"location_id": WH1, "location_name": "Head Office", "is_storage_location_enabled": True},
+    {"location_id": WH1, "location_name": "Head Office", "is_storage_location_enabled": True, "is_primary": True},
     {"location_id": WH2, "location_name": "Warehouse QC", "is_storage_location_enabled": True},
 ]
 
@@ -244,13 +244,22 @@ def main():
     wrong_so = by_type.get("WRONG_WAREHOUSE_SO", [])
     check("the sales order on the empty warehouse is found, the other is not",
           len(wrong_so) == 1 and wrong_so[0]["reference_no"] == "SO-00020", [s["reference_no"] for s in wrong_so])
+    not_primary = by_type.get("SO_NOT_PRIMARY_WAREHOUSE", [])
+    check("the sales order on Warehouse QC is flagged (Head Office is Primary), the one on Head Office is not",
+          len(not_primary) == 1 and not_primary[0]["reference_no"] == "SO-00020"
+          and not_primary[0]["warehouse_id"] == WH2, [s["reference_no"] for s in not_primary])
+    check("it names stock at both the SO's warehouse and the Primary Warehouse",
+          not_primary and not_primary[0]["evidence"].get("warehouse_here") == "0"
+          and not_primary[0]["evidence"].get("warehouse_at_primary") == "10",
+          not_primary[0]["evidence"] if not_primary else None)
     sums = by_type.get("UNEXPLAINED_DISCREPANCY", [])
     check("the item whose warehouses do not add up is found",
           len(sums) == 1 and sums[0]["sku"] == "SKU-SUM", [s["sku"] for s in sums])
     check("every type scanned is reported as covered",
           sorted(covered) == ["DUPLICATE_EARLY_RECEIPT", "NEGATIVE_STOCK", "PHANTOM_ADJUSTMENT",
-                              "RECEIVING_WAREHOUSE_MISMATCH", "TRANSFER_FROM_NEGATIVE_SOURCE",
-                              "UNEXPLAINED_DISCREPANCY", "WRONG_WAREHOUSE_SO"], sorted(covered))
+                              "RECEIVING_WAREHOUSE_MISMATCH", "SO_NOT_PRIMARY_WAREHOUSE",
+                              "TRANSFER_FROM_NEGATIVE_SOURCE", "UNEXPLAINED_DISCREPANCY",
+                              "WRONG_WAREHOUSE_SO"], sorted(covered))
     check("the clean item never shows up as negative or unbalanced",
           not any(f.get("sku") == "SKU-OK" and f["finding_type"] in ("NEGATIVE_STOCK", "UNEXPLAINED_DISCREPANCY")
                   for f in found))

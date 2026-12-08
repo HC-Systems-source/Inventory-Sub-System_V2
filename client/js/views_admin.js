@@ -84,7 +84,7 @@
     });
     setView(`${head}<p class="muted">Loading…</p>`);
     const { rows } = await API.get('/admin/warehouses');
-    const body = rows.map((w) => `<tr data-id="${w.ROWID}"><td><b>${esc(w.name)}</b><div class="small muted mono">${esc(w.zoho_warehouse_id)}</div></td>
+    const body = rows.map((w) => `<tr data-id="${w.ROWID}"><td><b>${esc(w.name)}</b>${yes(w.is_primary) ? ' <span class="pill OK">PRIMARY</span>' : ''}<div class="small muted mono">${esc(w.zoho_warehouse_id)}</div></td>
       <td>${yes(w.active) ? '<span class="pill OK">ACTIVE</span>' : '<span class="pill">INACTIVE</span>'}</td>
       <td>${check('bin', 'Bin-tracked', yes(w.bin_tracked))}</td></tr>`);
     setView(`${head}
@@ -195,7 +195,7 @@
       ['Findings and Balance Audit', { po5_bill_days: 'Received PO with no bill (days)', po5_receive_days: 'PO not received (days)', preorder_days: 'Pre-order overdue (days)', sr2_days: 'Sales return with no credit note (days)', draft_bill_qty_basis: 'Draft bill quantity', auto_resolve_on_recheck: 'Close findings no longer detected', corrective_reason_ia: 'Reason for a recommended corrective adjustment', corrective_reason_to: 'Reason for a recommended corrective transfer' }],
       ['Physical-stock checks (Balance Audit)', { negative_stock_preorder_aware: 'Ignore negative stock covered by a pre-order', phantom_outside_subsystem: 'Report adjustments made outside this subsystem', phantom_ignore_before: 'Ignore adjustments before (YYYY-MM-DD)', phantom_min_qty: 'Smallest quantity that counts', receipt_over_tolerance: 'Units over the order before a duplicate receipt', discrepancy_sum_check: 'Check that warehouses add up to the item total', discrepancy_bin_check: 'Check that bins add up to the warehouse total' }],
       ['AI summaries (Qwen on Catalyst QuickML)', { llm_enabled: 'Use AI text at all', llm_digest_summary: 'Let Qwen write the digest paragraph', llm_max_words: 'Longest answer (words)', llm_timeout_ms: 'Give up after (milliseconds)', llm_digest_runs: 'Audit runs the paragraph may cover', llm_payload_style: 'Request body the endpoint expects', llm_response_path: 'Where the answer sits in the reply' }],
-      ['People and email', { owner_ia: 'Adjustment owner (email)', owner_to: 'Transfer owner (email)', owner_po: 'Purchase Order owner (email)', owner_sr: 'Sales Return owner (email)', mail_from: 'Sender email', app_url: 'Link to this app' }],
+      ['People and email', { owner_ia: 'Adjustment owner (email)', owner_to: 'Transfer owner (email)', owner_po: 'Purchase Order owner (email)', owner_sr: 'Sales Return owner (email)', owner_so: 'Sales Order owner (email)', mail_from: 'Sender email', app_url: 'Link to this app' }],
     ];
     const known = new Set(GROUPS.flatMap(([, items]) => Object.keys(items)));
     const other = Object.fromEntries(Object.keys(d.help).filter((k) => !known.has(k)).map((k) => [k, nice(k)]));

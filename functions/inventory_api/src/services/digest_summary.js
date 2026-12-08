@@ -13,7 +13,7 @@ const { numSetting, boolSetting } = require('../lib/settings');
 const { OPEN_FINDING } = require('../guardrails/common');
 const llm = require('../lib/llm');
 
-const MODULES = ['IA', 'TO', 'PO', 'SR'];
+const MODULES = ['IA', 'TO', 'PO', 'SR', 'SO'];
 
 // SKUs typed into Zoho sometimes carry a stray tab or double space (the same
 // cleaning services/investigation.js does). A raw tab must never reach an email.
@@ -119,6 +119,7 @@ const TYPE_WORDS = {
   DUPLICATE_EARLY_RECEIPT: ['line with more received than ordered', 'lines with more received than ordered'],
   RECEIVING_WAREHOUSE_MISMATCH: ['receipt into the wrong location', 'receipts into the wrong location'],
   WRONG_WAREHOUSE_SO: ['sales order leaving the wrong location', 'sales orders leaving the wrong location'],
+  SO_NOT_PRIMARY_WAREHOUSE: ['sales order not on the Primary Warehouse', 'sales orders not on the Primary Warehouse'],
   UNEXPLAINED_DISCREPANCY: ['item whose stock does not add up', 'items whose stock does not add up'],
 };
 const typeWords = (t, n) => {
