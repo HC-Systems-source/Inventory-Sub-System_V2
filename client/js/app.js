@@ -197,7 +197,7 @@
     [/^#\/(ia|to)\/(mine|approval|all)$/, (m) => RequestViews.list(m[1], m[2])],
     [/^#\/to\/open$/, () => RequestViews.openTransfers()],
     [/^#\/(ia|to)\/(\d+)$/, (m) => RequestViews.detail(m[1], m[2])],
-    [/^#\/findings\/(IA|TO|PO|SR)(?:\/(\w+))?$/, (m) => FindingViews.inbox(m[1], m[2])],
+    [/^#\/findings\/(IA|TO|PO|SR|SO)(?:\/(\w+))?$/, (m) => FindingViews.inbox(m[1], m[2])],
     [/^#\/finding\/(\d+)$/, (m) => FindingViews.detail(m[1])],
     [/^#\/locks$/, () => FindingViews.locks()],
     [/^#\/admin\/(users|warehouses|reasons|settings|health)$/, (m) => AdminViews[m[1]]()],

@@ -67,7 +67,7 @@
     const btns = [];
     if (open && resolver) {
       // Only a Resolver can start a corrective request (it still runs every guardrail).
-      if (has('RESOLVER') && (['IA', 'TO'].includes(f.module) || f.item_id)) {
+      if (has('RESOLVER') && f.module !== 'SO' && (['IA', 'TO'].includes(f.module) || f.item_id)) {
         btns.push(`<a class="btn btn-ghost" href="#/ia/new/f/${f.ROWID}">Start corrective IA</a>`, `<a class="btn btn-ghost" href="#/to/new/f/${f.ROWID}">Start corrective TO</a>`);
       }
       if (f.finding_type === 'PO_RECEIVED_NO_BILL' && !f.zoho_draft_id) btns.push('<button class="btn" data-a="draft-bill">Create Draft Bill</button>');
