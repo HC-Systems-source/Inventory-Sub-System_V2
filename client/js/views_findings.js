@@ -33,15 +33,16 @@
       .map(([k, l]) => `<a href="#/findings/${module}/${k}" class="${k === status ? 'active' : ''}">${l}</a>`).join('');
     const head = `${pageHead(TITLES[module], { sub: HELP[module], actions: module === 'IA' ? '<a class="btn btn-ghost" href="#/locks">Locked SKUs</a>' : '' })}<div class="tabs">${tabs}</div>`;
     setView(`${head}<p class="muted">Loading…</p>`);
+    const showSku = module === 'IA' || module === 'TO';
     const { rows } = await API.get(`/findings?module=${module}&status=${status}`);
     const body = rows.map((f) => `<tr class="clickable" data-go="#/finding/${f.ROWID}">
       <td class="nowrap">${shortId(f.ROWID)}</td><td><b>${esc(nice(f.finding_type))}</b>${locked(f) ? ' <span class="pill LOCK">LOCK</span>' : ''}</td>
-      <td class="nowrap">${f.sku ? `<b>${esc(f.sku)}</b>` : '<span class="muted">—</span>'}</td>
+      ${showSku ? `<td class="nowrap">${f.sku ? `<b>${esc(f.sku)}</b>` : '<span class="muted">—</span>'}</td>` : ''}
       <td class="nowrap">${f.reference_no ? esc(f.reference_no) : f.reference_id ? `${esc(f.reference_type)} ${esc(f.reference_id)}` : '<span class="muted">—</span>'}</td>
       <td class="nowrap">${esc(whName(f.warehouse_id) || (f.warehouse_id ? '' : 'org-wide'))}</td>
       <td>${pill(f.status)}</td><td>${esc(/^investigate$/i.test(f.suggested_action || '') ? 'Open to see what the system recommends' : f.suggested_action)}</td><td>${esc(f.assigned_to || '—')}</td><td class="nowrap" title="${dt(f.first_seen)}">${dt(f.first_seen).slice(0, 10)}</td></tr>`);
     setView(`${head}
-      ${table(['#', 'Finding', 'SKU', 'Document', 'Warehouse', 'Status', 'Suggested action', 'Assigned', 'First seen'], body, status === 'open' ? 'No open findings — nothing to fix here.' : 'No findings.', 'Search by SKU, document, type, warehouse…')}`);
+      ${table(['#', 'Finding', ...(showSku ? ['SKU'] : []), 'Document', 'Warehouse', 'Status', 'Suggested action', 'Assigned', 'First seen'], body, status === 'open' ? 'No open findings — nothing to fix here.' : 'No findings.', showSku ? 'Search by SKU, document, type, warehouse…' : 'Search by document, type, warehouse…')}`);
     goRows();
   }
 
