@@ -109,6 +109,7 @@ const TYPE_WORDS = {
   // [one, many] - a count of 1 must not read "1 adjustments".
   PO_RECEIVED_NO_BILL: ['received with no bill', 'received with no bill'],
   PO_NOT_RECEIVED: ['ordered but not received', 'ordered but not received'],
+  PO_NOT_ISSUED: ['approved but not yet issued', 'approved but not yet issued'],
   PREORDER_OVERDUE: ['pre-order overdue', 'pre-orders overdue'],
   SR_NO_CREDIT_NOTE: ['return with no credit note', 'returns with no credit note'],
   CN_QTY_MISMATCH: ['credit note that does not match the return', 'credit notes that do not match the return'],

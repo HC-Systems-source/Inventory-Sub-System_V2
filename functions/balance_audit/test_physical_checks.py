@@ -16,6 +16,7 @@ import physical_checks as pc
 from routing import finalize
 
 TODAY = datetime.date(2026, 10, 5)
+NOW = datetime.datetime(2026, 10, 5, 12, 0, 0)
 WH1, WH2 = "100", "200"
 
 ITEMS = [
@@ -99,6 +100,21 @@ PO_DETAIL = {
 PURCHASE_ORDERS.append({"purchaseorder_id": "P-4", "purchaseorder_number": "PO-00013", "date": "2026-09-23",
                         "status": "received", "received_status": "received", "vendor_name": "Test Vendor"})
 
+# Approved, over the 24h default threshold: PO_NOT_ISSUED must flag this.
+PURCHASE_ORDERS.append({"purchaseorder_id": "P-5", "purchaseorder_number": "PO-00014", "date": "2026-10-03",
+                        "status": "approved", "vendor_name": "Test Vendor"})
+# Approved, well within the window: must stay quiet.
+PURCHASE_ORDERS.append({"purchaseorder_id": "P-6", "purchaseorder_number": "PO-00015", "date": "2026-10-04",
+                        "status": "approved", "vendor_name": "Test Vendor"})
+# Approved, but no approval comment on record at all: must degrade quietly, not crash.
+PURCHASE_ORDERS.append({"purchaseorder_id": "P-7", "purchaseorder_number": "PO-00016", "date": "2026-10-04",
+                        "status": "approved", "vendor_name": "Test Vendor"})
+
+COMMENTS = {
+    "P-5": [{"description": "Purchase order approved by Jane Doe.", "date": "2026-10-04", "time": "6:00 AM"}],
+    "P-6": [{"description": "Purchase order approved by Jane Doe.", "date": "2026-10-05", "time": "10:00 AM"}],
+}
+
 RECEIVE_DETAIL = {
     "R-1": {"receive_id": "R-1", "location_id": WH1,
             "line_items": [{"item_id": "I-OK", "sku": "SKU-OK", "quantity": 7, "location_id": WH1}]},
@@ -153,6 +169,8 @@ class FakeZoho(object):
             return {"storage_locations": BINS.get((str(query.get("location_id")), str(query.get("item_id"))), [])}
         if path.startswith("/inventoryadjustments/"):
             return {"inventory_adjustment": ADJUSTMENT_DETAIL.get(path.split("/")[-1], {})}
+        if path.endswith("/comments") and path.startswith("/purchaseorders/"):
+            return {"comments": COMMENTS.get(path.split("/")[-2], [])}
         if path.startswith("/purchaseorders/"):
             return {"purchaseorder": PO_DETAIL.get(path.split("/")[-1], {})}
         if path.startswith("/purchasereceives/"):
@@ -371,6 +389,17 @@ def main():
           and _setting_int({"po5_bill_days": ""}, "po5_bill_days", 7) == 7
           and _setting_int({}, "po5_bill_days", 7) == 7
           and _setting_int({"po5_bill_days": "9"}, "po5_bill_days", 7) == 9)
+
+    from completeness_checks import check_purchase_orders
+    po_found, po_covered = check_purchase_orders(FakeZoho(), {}, TODAY, now=NOW)
+    po_not_issued = [f for f in po_found if f["finding_type"] == "PO_NOT_ISSUED"]
+    check("PO_NOT_ISSUED flags an approved PO past the 24h default threshold",
+          any(f["reference_id"] == "P-5" for f in po_not_issued), po_not_issued)
+    check("PO_NOT_ISSUED stays quiet for an approved PO still within the window",
+          not any(f["reference_id"] == "P-6" for f in po_not_issued), po_not_issued)
+    check("PO_NOT_ISSUED stays quiet (does not crash) when there's no approval comment on record",
+          not any(f["reference_id"] == "P-7" for f in po_not_issued), po_not_issued)
+    check("PO_NOT_ISSUED is listed as covered", "PO_NOT_ISSUED" in po_covered)
 
     print("\n%d check(s) run, %d failed." % (len(RUN), len(FAILED)))
     return 1 if FAILED else 0

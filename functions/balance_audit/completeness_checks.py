@@ -8,10 +8,21 @@ VERIFY on the test org: list/detail field names used below
 (received_status, billed_status, purchasereceives, bills, salesreturnreceives,
 creditnotes, quantity_received). Unknown fields degrade to "not detected",
 so run a known bad case on the test org for every type before go-live.
+
+PO_RECEIVED_NO_BILL's warehouse comes straight from the PO's own line_items
+(warehouse_id/warehouse_name) -- Zoho already tags each PO line item with the
+warehouse it was received into, confirmed live, so no extra purchasereceives
+fetch is needed to find it.
+
+PO_NOT_ISSUED reads a PO's approval timestamp from its /comments history feed
+("Purchase order approved by {name}.") since Zoho's purchase order object has
+no approved_time field of its own -- confirmed live on this org's real data.
 """
 import datetime
 
 import audit_config as cfg
+
+MANILA = datetime.timezone(datetime.timedelta(hours=8))
 
 
 def _date(value):
@@ -50,12 +61,36 @@ def _is_preorder(po):
     return False
 
 
-def check_purchase_orders(zoho, settings, today):
+def _approved_at(zoho, po_id):
+    """When a PO was last approved, and by whom. Zoho's purchase order object
+    has no approved_time field of its own -- this only shows up in its
+    history/comments feed, as a system comment ("Purchase order approved by
+    {name}."), newest first."""
+    try:
+        comments = zoho.get("/purchaseorders/%s/comments" % po_id).get("comments", [])
+    except Exception:
+        return None, ""
+    for c in comments:
+        desc = str(c.get("description", ""))
+        idx = desc.lower().find("approved by")
+        if idx == -1:
+            continue
+        try:
+            dt = datetime.datetime.strptime("%s %s" % (c.get("date"), c.get("time")), "%Y-%m-%d %I:%M %p")
+        except (TypeError, ValueError):
+            return None, ""
+        return dt, desc[idx + len("approved by"):].strip().rstrip(".")
+    return None, ""
+
+
+def check_purchase_orders(zoho, settings, today, now=None):
     bill_days = _setting_int(settings, "po5_bill_days", 7)
     receive_days = _setting_int(settings, "po5_receive_days", 14)
     preorder_days = _setting_int(settings, "preorder_days", 150)
+    issue_hours = _setting_int(settings, "po_issue_hours", 24)
     lookback = cfg.get_int("SCAN_LOOKBACK_DAYS", 200)
     since = today - datetime.timedelta(days=max(lookback, preorder_days + 30))
+    now = now or datetime.datetime.now(MANILA).replace(tzinfo=None)
 
     findings = []
     pos = zoho.list_all("/purchaseorders", "purchaseorders", date_start=since.isoformat())
@@ -76,17 +111,46 @@ def check_purchase_orders(zoho, settings, today):
             detail = zoho.get("/purchaseorders/%s" % po["purchaseorder_id"]).get("purchaseorder", {})
             receives = detail.get("purchasereceives") or []
             bills = detail.get("bills") or []
-            first_receive = min([_date(r.get("date")) for r in receives if _date(r.get("date"))] or [None]) if receives else None
+            dated_receives = [(_date(r.get("date")), r) for r in receives if _date(r.get("date"))]
+            first_receive, first_receive_row = min(dated_receives, key=lambda x: x[0]) if dated_receives else (None, None)
             if receives and not bills and first_receive and (today - first_receive).days > bill_days:
+                receive_wh = ""
+                for li in detail.get("line_items") or []:
+                    if li.get("warehouse_id"):
+                        receive_wh = str(li["warehouse_id"])
+                        break
                 findings.append({
                     "finding_type": "PO_RECEIVED_NO_BILL",
                     "reference_type": "PO",
                     "reference_id": po["purchaseorder_id"],
                     "reference_no": po.get("purchaseorder_number", ""),
+                    "warehouse_id": receive_wh,
                     "evidence": "%s (%s) was first received on %s (%d days ago) and has no linked Bill. Threshold: %d days." % (
                         po.get("purchaseorder_number"), po.get("vendor_name", ""), first_receive.isoformat(),
                         (today - first_receive).days, bill_days),
                 })
+            continue
+
+        # Approved, but not yet issued to the supplier (within N hours of approval).
+        if status == "approved":
+            approved_dt, approved_by = _approved_at(zoho, po["purchaseorder_id"])
+            if approved_dt:
+                hours = (now - approved_dt).total_seconds() / 3600
+                if hours > issue_hours:
+                    findings.append({
+                        "finding_type": "PO_NOT_ISSUED",
+                        "reference_type": "PO",
+                        "reference_id": po["purchaseorder_id"],
+                        "reference_no": po.get("purchaseorder_number", ""),
+                        "evidence": {
+                            "message": "%s (%s) was approved by %s on %s and still hasn't been issued to the supplier, %d hours later. Threshold: %d hours." % (
+                                po.get("purchaseorder_number"), po.get("vendor_name", ""), approved_by or "someone",
+                                approved_dt.strftime("%Y-%m-%d %H:%M"), hours, issue_hours),
+                            "approved_at": approved_dt.strftime("%Y-%m-%d %H:%M"),
+                            "approved_by": approved_by,
+                            "hours_since_approval": int(hours),
+                        },
+                    })
             continue
 
         # Not received at all.
@@ -110,7 +174,7 @@ def check_purchase_orders(zoho, settings, today):
                     "evidence": "%s (%s) dated %s is %d days old with no Purchase Receive. Threshold: %d days." % (
                         po.get("purchaseorder_number"), po.get("vendor_name", ""), po.get("date"), po_age, receive_days),
                 })
-    return findings, ["PO_RECEIVED_NO_BILL", "PO_NOT_RECEIVED", "PREORDER_OVERDUE"]
+    return findings, ["PO_RECEIVED_NO_BILL", "PO_NOT_RECEIVED", "PREORDER_OVERDUE", "PO_NOT_ISSUED"]
 
 
 def check_sales_returns(zoho, settings, today):
@@ -145,17 +209,23 @@ def check_sales_returns(zoho, settings, today):
             continue
 
         if credit_notes:
-            returned = {}
+            returned, names = {}, {}
             for line in detail.get("line_items", []) or []:
-                returned[str(line.get("item_id"))] = returned.get(str(line.get("item_id")), 0) + float(line.get("quantity", 0) or 0)
+                iid = str(line.get("item_id"))
+                returned[iid] = returned.get(iid, 0) + float(line.get("quantity", 0) or 0)
+                if line.get("name"):
+                    names[iid] = line.get("name")
             credited = {}
             for cn in credit_notes:
                 cn_detail = zoho.get("/creditnotes/%s" % cn["creditnote_id"]).get("creditnote", {})
                 if str(cn_detail.get("status", "")).lower() == "void":
                     continue
                 for line in cn_detail.get("line_items", []) or []:
-                    credited[str(line.get("item_id"))] = credited.get(str(line.get("item_id")), 0) + float(line.get("quantity", 0) or 0)
-            diffs = ["item %s returned %g, credited %g" % (i, returned.get(i, 0), credited.get(i, 0))
+                    iid = str(line.get("item_id"))
+                    credited[iid] = credited.get(iid, 0) + float(line.get("quantity", 0) or 0)
+                    if iid not in names and line.get("name"):
+                        names[iid] = line.get("name")
+            diffs = ["%s returned %g, credited %g" % (names.get(i, "item %s" % i), returned.get(i, 0), credited.get(i, 0))
                      for i in sorted(set(returned) | set(credited)) if abs(returned.get(i, 0) - credited.get(i, 0)) > 1e-9]
             if diffs:
                 findings.append({

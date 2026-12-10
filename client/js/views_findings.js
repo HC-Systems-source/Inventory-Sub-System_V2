@@ -83,7 +83,7 @@
       ${open ? '<div class="card inv" id="investigation"><h2>What to do</h2><p class="muted">The system is checking Zoho and the requests for this item…</p></div>' : ''}
       <div class="card"><dl class="kv">
         <dt>Type</dt><dd><b>${esc(nice(f.finding_type))}</b> · ${esc(f.module)} inbox</dd>
-        <dt>SKU</dt><dd>${esc(f.sku || '—')}</dd>
+        ${f.module === 'PO' ? '' : `<dt>SKU</dt><dd>${esc(f.sku || '—')}</dd>`}
         <dt>Warehouse</dt><dd>${esc(whName(f.warehouse_id) || 'org-wide')}</dd>
         <dt>Document</dt><dd>${f.reference_no ? esc(f.reference_no) : f.reference_id ? `${esc(f.reference_type)} ${esc(f.reference_id)}` : '—'}</dd>
         <dt>Assigned to</dt><dd>${esc(f.assigned_to || '—')}</dd>

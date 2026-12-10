@@ -306,6 +306,16 @@ async function investigatePo(ctx, f, facts) {
     };
   }
 
+  if (f.finding_type === 'PO_NOT_ISSUED') {
+    if (ev.approved_at) facts.push({ label: 'Approved', value: `${ev.approved_at}${ev.approved_by ? ` by ${ev.approved_by}` : ''}${ev.hours_since_approval ? ` (${ev.hours_since_approval} hours ago)` : ''}` });
+    const status = String(po.status || '').toLowerCase();
+    if (status !== 'approved') return { conclusion: `${po.purchaseorder_number} is now ${status.replace(/_/g, ' ')} in Zoho. Nothing is left to do.`, action: { kind: 'RESOLVE', label: 'Resolve the finding', note: `Status in Zoho is now ${status.replace(/_/g, ' ')}.` } };
+    return {
+      conclusion: `${po.purchaseorder_number} was approved but still hasn't been issued to ${po.vendor_name || 'the supplier'}. Issue it in Zoho (email it or mark it Issued) so the order actually reaches the vendor.`,
+      action: { kind: 'FOLLOW_UP', label: 'Record a follow-up', note: `Issued ${po.purchaseorder_number} to ${po.vendor_name || 'the supplier'} in Zoho: ` },
+    };
+  }
+
   // PO_NOT_RECEIVED / PREORDER_OVERDUE
   if (receives.length) return { conclusion: `${po.purchaseorder_number} has now been received (${receives.map((r) => r.receive_number).join(', ')}). Nothing is left to do.`, action: { kind: 'RESOLVE', label: 'Resolve the finding', note: `Received in Zoho: ${receives.map((r) => r.receive_number).join(', ')}.` } };
   if (['cancelled', 'void'].includes(String(po.status).toLowerCase())) return { conclusion: `${po.purchaseorder_number} was cancelled in Zoho. Nothing is left to do.`, action: { kind: 'RESOLVE', label: 'Resolve the finding', note: 'Purchase order cancelled in Zoho.' } };
@@ -321,7 +331,11 @@ async function investigateSr(ctx, f, facts) {
   facts.push({ label: 'Sales order', value: soNumber || '—' });
   const receivedItems = (sr.salesreturnreceives || []).map((r) => `${r.receive_number} on ${r.date}`);
   facts.push({ label: 'Received', value: receivedItems.length ? receivedItems.join(', ') : 'Not received yet', list: receivedItems });
-  const returnedItems = (sr.line_items || []).map((l) => `${clean(l.sku || l.name)}: ${num(l.quantity)}`);
+  const returnedItems = (sr.line_items || []).map((l) => {
+    const name = clean(l.name);
+    const sku = clean(l.sku);
+    return `${name ? (sku ? `${name} (${sku})` : name) : (sku || '—')}: ${num(l.quantity)}`;
+  });
   facts.push({ label: 'Returned', value: returnedItems.join(', '), list: returnedItems });
   const cnItems = cns.map((c) => `${c.creditnote_number} (${c.status})`);
   facts.push({ label: 'Credit notes', value: cns.length ? cnItems.join(', ') : 'None', tone: cns.length ? '' : 'warn', list: cnItems });
