@@ -1,7 +1,7 @@
 'use strict';
 // Scheduled jobs (architecture Section 13), triggered by scheduled webhooks
 // carrying the shared SUBSYSTEM_SECRET.
-const { inList } = require('../lib/db');
+const { inList, q } = require('../lib/db');
 const time = require('../lib/time');
 const { numSetting } = require('../lib/settings');
 const { OPEN_FINDING } = require('../guardrails/common');
@@ -32,6 +32,33 @@ async function stuckPushes(ctx) {
   return out;
 }
 
+// A PO_BILL_DRAFT_STUCK finding left untouched (still OPEN, no note/resolve)
+// past po_bill_followup_hours after it first appeared gets an explicit
+// follow-up notification -- the daily digest alone would only mention it
+// once a day, buried among every other open finding. Sent at most once per
+// finding (recorded as a finding_actions row, checked before sending again).
+async function billDraftFollowUps(ctx) {
+  const s = await ctx.settings();
+  const hours = numSetting(s, 'po_bill_followup_hours') ?? 24;
+  const rows = await ctx.db.queryAll('findings', "finding_type = 'PO_BILL_DRAFT_STUCK' AND status = 'OPEN'");
+  const owner = await ownerEmail(ctx, 'PO');
+  const notified = [];
+  for (const f of rows) {
+    const age = time.ageDays(f.first_seen);
+    if (age === null || age * 24 < hours) continue;
+    const already = await ctx.db.queryAll('finding_actions', `finding_id = ${q(f.ROWID)} AND action = ${q('BILL_DRAFT_FOLLOWUP')}`);
+    if (already.length) continue;
+    await notify(ctx, {
+      emails: [owner].filter(Boolean), roles: owner ? [] : ['RESOLVER', 'ADMIN'], type: 'BILL_DRAFT_FOLLOWUP', reference: `Finding #${f.ROWID}`, email: true,
+      subject: `[Follow up] Draft bill still unfinalized — ${f.reference_no}`,
+      message: `${f.reference_no}: the draft Bill flagged on this purchase order is still open with no action, ${Math.floor(age * 24)} hours after it was first found. Follow up in Zoho.`,
+    });
+    await ctx.db.insert('finding_actions', { finding_id: String(f.ROWID), user_id: 'system', user_name: 'Balance Audit', action: 'BILL_DRAFT_FOLLOWUP', notes: `No action after ${Math.floor(age * 24)} hours; notified for follow-up.`, action_at: time.now() });
+    notified.push(f.ROWID);
+  }
+  return notified;
+}
+
 async function toMonitor(ctx) {
   const stuck = await stuckPushes(ctx);
   for (const r of stuck) {
@@ -50,7 +77,8 @@ async function toMonitor(ctx) {
       message: `${r.request_no} has been ${r.status} for ${Math.floor(r.age_days)} days. Confirm receipt or follow up.`,
     });
   }
-  return { overdue: overdue.length, stuck: stuck.length };
+  const billFollowUps = await billDraftFollowUps(ctx);
+  return { overdue: overdue.length, stuck: stuck.length, bill_followups: billFollowUps.length };
 }
 
 // Morning digest to each module owner: open findings and overdue items.
@@ -85,4 +113,4 @@ async function dailyDigest(ctx) {
   return { sent, summary_generated: !!summary.generated };
 }
 
-module.exports = { toMonitor, dailyDigest, floatingTransfers };
+module.exports = { toMonitor, dailyDigest, floatingTransfers, billDraftFollowUps };

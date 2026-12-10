@@ -935,6 +935,24 @@ async function expectOk(res, label) {
   s = await expectOk(await call('POST', '/api/system/jobs/to-monitor', {}, SYS), 'to-monitor');
   assert.strictEqual(s.stuck, 1, 'interrupted push reported');
   assert.ok(tables.notifications.some((n) => n.type === 'IA_PUSH_INTERRUPTED' && n.reference === 'IA-STUCK-1'));
+
+  // A PO_BILL_DRAFT_STUCK finding left OPEN past po_bill_followup_hours (default
+  // 24h) with no action gets an explicit follow-up notification, once.
+  tables.findings.push({
+    ROWID: nextId++, finding_type: 'PO_BILL_DRAFT_STUCK', module: 'PO', status: 'OPEN',
+    reference_type: 'PO', reference_id: 'PO-BILL-1', reference_no: 'PO-BILL-1',
+    dedup_key: 'PO_BILL_DRAFT_STUCK|PO|PO-BILL-1', first_seen: '2020-01-01 08:00:00',
+  });
+  const billFinding = tables.findings.find((f) => f.finding_type === 'PO_BILL_DRAFT_STUCK');
+  s = await expectOk(await call('POST', '/api/system/jobs/to-monitor', {}, SYS), 'to-monitor, bill follow-up');
+  assert.strictEqual(s.bill_followups, 1, 'bill follow-up reported');
+  assert.ok(tables.notifications.some((n) => n.type === 'BILL_DRAFT_FOLLOWUP' && n.reference === `Finding #${billFinding.ROWID}`), 'follow-up notification sent');
+  assert.ok(tables.finding_actions.some((a) => String(a.finding_id) === String(billFinding.ROWID) && a.action === 'BILL_DRAFT_FOLLOWUP'), 'follow-up recorded on the finding');
+  const followUpsBefore = tables.notifications.filter((n) => n.type === 'BILL_DRAFT_FOLLOWUP').length;
+  s = await expectOk(await call('POST', '/api/system/jobs/to-monitor', {}, SYS), 'to-monitor, bill follow-up again');
+  assert.strictEqual(s.bill_followups, 0, 'no second follow-up once already sent');
+  assert.strictEqual(tables.notifications.filter((n) => n.type === 'BILL_DRAFT_FOLLOWUP').length, followUpsBefore, 'no duplicate follow-up notification sent');
+
   // ---- Morning digest, and the Qwen paragraph on top of it ----------------
   // The rule being proved throughout: the figures are the subsystem's, the
   // wording may be the model's, and the digest goes out either way.

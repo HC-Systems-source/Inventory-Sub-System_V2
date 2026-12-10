@@ -261,6 +261,15 @@ async function investigatePo(ctx, f, facts) {
   }
   const ev = parseEvidence(f.evidence);
 
+  if (f.finding_type === 'PO_BILL_DRAFT_STUCK') {
+    const stillDraft = bills.filter((b) => String(b.status).toLowerCase() === 'draft');
+    if (!stillDraft.length) return { conclusion: `${po.purchaseorder_number}'s bill(s) are no longer stuck as drafts in Zoho. Nothing is left to do.`, action: { kind: 'RESOLVE', label: 'Resolve the finding', note: `Bill(s) finalized in Zoho: ${bills.map((b) => b.bill_number).join(', ')}.` } };
+    return {
+      conclusion: `${stillDraft.map((b) => b.bill_number).join(', ')} on ${po.purchaseorder_number} ${stillDraft.length > 1 ? 'are' : 'is'} still a draft in Zoho and ${stillDraft.length > 1 ? 'have' : 'has'} not been finalized. Ask accounting to review and approve it in Zoho.`,
+      action: { kind: 'FOLLOW_UP', label: 'Record a follow-up', note: `Asked accounting to finalize ${stillDraft.map((b) => b.bill_number).join(', ')} in Zoho: ` },
+    };
+  }
+
   if (f.finding_type === 'DUPLICATE_EARLY_RECEIPT') {
     // One order may carry the same item on several lines (split deliveries or
     // two destinations), so the quantities are added up: looking at the first

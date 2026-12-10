@@ -109,10 +109,34 @@ PURCHASE_ORDERS.append({"purchaseorder_id": "P-6", "purchaseorder_number": "PO-0
 # Approved, but no approval comment on record at all: must degrade quietly, not crash.
 PURCHASE_ORDERS.append({"purchaseorder_id": "P-7", "purchaseorder_number": "PO-00016", "date": "2026-10-04",
                         "status": "approved", "vendor_name": "Test Vendor"})
+# Billed with a draft Bill created well past the 24h default threshold: must flag.
+PURCHASE_ORDERS.append({"purchaseorder_id": "P-8", "purchaseorder_number": "PO-00017", "date": "2026-10-01",
+                        "status": "billed", "vendor_name": "Test Vendor"})
+# Billed with a draft Bill created recently: must stay quiet.
+PURCHASE_ORDERS.append({"purchaseorder_id": "P-9", "purchaseorder_number": "PO-00018", "date": "2026-10-01",
+                        "status": "billed", "vendor_name": "Test Vendor"})
+# Billed with a Bill that is no longer a draft: must stay quiet regardless of age.
+PURCHASE_ORDERS.append({"purchaseorder_id": "P-10", "purchaseorder_number": "PO-00019", "date": "2026-10-01",
+                        "status": "billed", "vendor_name": "Test Vendor"})
 
 COMMENTS = {
     "P-5": [{"description": "Purchase order approved by Jane Doe.", "date": "2026-10-04", "time": "6:00 AM"}],
     "P-6": [{"description": "Purchase order approved by Jane Doe.", "date": "2026-10-05", "time": "10:00 AM"}],
+}
+
+PO_DETAIL.update({
+    "P-8": {"purchaseorder_id": "P-8", "purchaseorder_number": "PO-00017", "vendor_name": "Test Vendor",
+            "bills": [{"bill_id": "B-1", "bill_number": "BILL-0001", "status": "draft", "date": "2026-10-03"}]},
+    "P-9": {"purchaseorder_id": "P-9", "purchaseorder_number": "PO-00018", "vendor_name": "Test Vendor",
+            "bills": [{"bill_id": "B-2", "bill_number": "BILL-0002", "status": "draft", "date": "2026-10-05"}]},
+    "P-10": {"purchaseorder_id": "P-10", "purchaseorder_number": "PO-00019", "vendor_name": "Test Vendor",
+             "bills": [{"bill_id": "B-3", "bill_number": "BILL-0003", "status": "open", "date": "2026-10-03"}]},
+})
+
+BILL_DETAIL = {
+    "B-1": {"bill_id": "B-1", "bill_number": "BILL-0001", "status": "draft", "created_time": "2026-10-03T10:00:00+0800", "location_id": WH1},
+    "B-2": {"bill_id": "B-2", "bill_number": "BILL-0002", "status": "draft", "created_time": "2026-10-05T10:00:00+0800", "location_id": WH1},
+    "B-3": {"bill_id": "B-3", "bill_number": "BILL-0003", "status": "open", "created_time": "2026-10-03T10:00:00+0800", "location_id": WH1},
 }
 
 RECEIVE_DETAIL = {
@@ -175,6 +199,8 @@ class FakeZoho(object):
             return {"purchaseorder": PO_DETAIL.get(path.split("/")[-1], {})}
         if path.startswith("/purchasereceives/"):
             return {"purchasereceive": RECEIVE_DETAIL.get(path.split("/")[-1], {})}
+        if path.startswith("/bills/"):
+            return {"bill": BILL_DETAIL.get(path.split("/")[-1], {})}
         if path.startswith("/salesorders/"):
             return {"salesorder": SO_DETAIL.get(path.split("/")[-1], {})}
         if path.startswith("/transferorders/"):
@@ -400,6 +426,17 @@ def main():
     check("PO_NOT_ISSUED stays quiet (does not crash) when there's no approval comment on record",
           not any(f["reference_id"] == "P-7" for f in po_not_issued), po_not_issued)
     check("PO_NOT_ISSUED is listed as covered", "PO_NOT_ISSUED" in po_covered)
+
+    po_bill_stuck = [f for f in po_found if f["finding_type"] == "PO_BILL_DRAFT_STUCK"]
+    check("PO_BILL_DRAFT_STUCK flags a draft bill past the 24h default threshold",
+          any(f["reference_id"] == "P-8" for f in po_bill_stuck), po_bill_stuck)
+    check("PO_BILL_DRAFT_STUCK stays quiet for a draft bill still within the window",
+          not any(f["reference_id"] == "P-9" for f in po_bill_stuck), po_bill_stuck)
+    check("PO_BILL_DRAFT_STUCK stays quiet for a bill that is no longer a draft",
+          not any(f["reference_id"] == "P-10" for f in po_bill_stuck), po_bill_stuck)
+    check("PO_BILL_DRAFT_STUCK is listed as covered", "PO_BILL_DRAFT_STUCK" in po_covered)
+    check("PO_BILL_DRAFT_STUCK carries the warehouse the bill was received into",
+          next(f["warehouse_id"] for f in po_bill_stuck if f["reference_id"] == "P-8") == WH1, po_bill_stuck)
 
     print("\n%d check(s) run, %d failed." % (len(RUN), len(FAILED)))
     return 1 if FAILED else 0

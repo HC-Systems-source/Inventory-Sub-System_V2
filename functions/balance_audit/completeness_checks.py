@@ -17,6 +17,10 @@ fetch is needed to find it.
 PO_NOT_ISSUED reads a PO's approval timestamp from its /comments history feed
 ("Purchase order approved by {name}.") since Zoho's purchase order object has
 no approved_time field of its own -- confirmed live on this org's real data.
+
+PO_BILL_DRAFT_STUCK reads a Bill's created_time from its own detail endpoint
+(/bills/{id}) -- the summary already nested in a PO's own `bills` list carries
+`status`/`date` but not a time, confirmed live on this org's real data.
 """
 import datetime
 
@@ -83,11 +87,21 @@ def _approved_at(zoho, po_id):
     return None, ""
 
 
+def _parse_zoho_dt(value):
+    """Zoho's created_time/last_modified_time, e.g. "2026-12-07T10:54:21+0800"."""
+    try:
+        dt = datetime.datetime.strptime(str(value), "%Y-%m-%dT%H:%M:%S%z")
+    except (TypeError, ValueError):
+        return None
+    return dt.astimezone(MANILA).replace(tzinfo=None)
+
+
 def check_purchase_orders(zoho, settings, today, now=None):
     bill_days = _setting_int(settings, "po5_bill_days", 7)
     receive_days = _setting_int(settings, "po5_receive_days", 14)
     preorder_days = _setting_int(settings, "preorder_days", 150)
     issue_hours = _setting_int(settings, "po_issue_hours", 24)
+    draft_hours = _setting_int(settings, "po_bill_draft_hours", 24)
     lookback = cfg.get_int("SCAN_LOOKBACK_DAYS", 200)
     since = today - datetime.timedelta(days=max(lookback, preorder_days + 30))
     now = now or datetime.datetime.now(MANILA).replace(tzinfo=None)
@@ -128,6 +142,39 @@ def check_purchase_orders(zoho, settings, today, now=None):
                     "evidence": "%s (%s) was first received on %s (%d days ago) and has no linked Bill. Threshold: %d days." % (
                         po.get("purchaseorder_number"), po.get("vendor_name", ""), first_receive.isoformat(),
                         (today - first_receive).days, bill_days),
+                })
+            continue
+
+        # A Bill already exists for this PO but is still a Zoho draft, older
+        # than N hours -- an accountant needs to review/finalize it, not have
+        # a brand-new one created.
+        if has_bill:
+            detail = zoho.get("/purchaseorders/%s" % po["purchaseorder_id"]).get("purchaseorder", {})
+            stuck = []
+            for b in detail.get("bills") or []:
+                if str(b.get("status", "")).lower() != "draft":
+                    continue
+                bdetail = zoho.get("/bills/%s" % b["bill_id"]).get("bill", {})
+                created = _parse_zoho_dt(bdetail.get("created_time"))
+                if created is None:
+                    continue
+                hours = (now - created).total_seconds() / 3600
+                if hours > draft_hours:
+                    stuck.append((b, hours, bdetail))
+            if stuck:
+                lines = ["%s created %s, %d hours ago" % (b.get("bill_number"), b.get("date"), int(h)) for b, h, _ in stuck]
+                bill_wh = str(stuck[0][2].get("location_id") or "")
+                findings.append({
+                    "finding_type": "PO_BILL_DRAFT_STUCK",
+                    "reference_type": "PO",
+                    "reference_id": po["purchaseorder_id"],
+                    "reference_no": po.get("purchaseorder_number", ""),
+                    "warehouse_id": bill_wh,
+                    "evidence": {
+                        "message": "%s (%s) has %d draft Bill(s) not yet finalized in Zoho: %s. Threshold: %d hours." % (
+                            po.get("purchaseorder_number"), po.get("vendor_name", ""), len(stuck), "; ".join(lines), draft_hours),
+                        "bills": lines,
+                    },
                 })
             continue
 
@@ -174,7 +221,7 @@ def check_purchase_orders(zoho, settings, today, now=None):
                     "evidence": "%s (%s) dated %s is %d days old with no Purchase Receive. Threshold: %d days." % (
                         po.get("purchaseorder_number"), po.get("vendor_name", ""), po.get("date"), po_age, receive_days),
                 })
-    return findings, ["PO_RECEIVED_NO_BILL", "PO_NOT_RECEIVED", "PREORDER_OVERDUE", "PO_NOT_ISSUED"]
+    return findings, ["PO_RECEIVED_NO_BILL", "PO_NOT_RECEIVED", "PREORDER_OVERDUE", "PO_NOT_ISSUED", "PO_BILL_DRAFT_STUCK"]
 
 
 def check_sales_returns(zoho, settings, today):

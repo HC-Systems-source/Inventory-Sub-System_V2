@@ -20,6 +20,7 @@ ROUTING = {
     "PO_RECEIVED_NO_BILL":           ("PO", False, "Create Draft Bill"),
     "PO_NOT_RECEIVED":               ("PO", False, "Follow up"),
     "PO_NOT_ISSUED":                 ("PO", False, "Issue to supplier"),
+    "PO_BILL_DRAFT_STUCK":           ("PO", False, "Finalize Bill in Zoho"),
     "SR_NO_CREDIT_NOTE":             ("SR", False, "Create Draft Credit Note"),
     "CN_QTY_MISMATCH":               ("SR", False, "Correct manually"),
 }
