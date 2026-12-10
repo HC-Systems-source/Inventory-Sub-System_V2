@@ -37,7 +37,7 @@
     const body = rows.map((f) => `<tr class="clickable" data-go="#/finding/${f.ROWID}">
       <td class="nowrap">${shortId(f.ROWID)}</td><td><b>${esc(nice(f.finding_type))}</b>${locked(f) ? ' <span class="pill LOCK">LOCK</span>' : ''}</td>
       <td class="nowrap">${f.sku ? `<b>${esc(f.sku)}</b>` : '<span class="muted">—</span>'}</td>
-      <td class="nowrap">${f.reference_no || f.reference_id ? `${esc(f.reference_type)} ${esc(f.reference_no || f.reference_id)}` : '<span class="muted">—</span>'}</td>
+      <td class="nowrap">${f.reference_no ? esc(f.reference_no) : f.reference_id ? `${esc(f.reference_type)} ${esc(f.reference_id)}` : '<span class="muted">—</span>'}</td>
       <td class="nowrap">${esc(whName(f.warehouse_id) || (f.warehouse_id ? '' : 'org-wide'))}</td>
       <td>${pill(f.status)}</td><td>${esc(/^investigate$/i.test(f.suggested_action || '') ? 'Open to see what the system recommends' : f.suggested_action)}</td><td>${esc(f.assigned_to || '—')}</td><td class="nowrap" title="${dt(f.first_seen)}">${dt(f.first_seen).slice(0, 10)}</td></tr>`);
     setView(`${head}
@@ -85,7 +85,7 @@
         <dt>Type</dt><dd><b>${esc(nice(f.finding_type))}</b> · ${esc(f.module)} inbox</dd>
         <dt>SKU</dt><dd>${esc(f.sku || '—')}</dd>
         <dt>Warehouse</dt><dd>${esc(whName(f.warehouse_id) || 'org-wide')}</dd>
-        <dt>Document</dt><dd>${esc(f.reference_type)} ${esc(f.reference_no || f.reference_id || '—')}</dd>
+        <dt>Document</dt><dd>${f.reference_no ? esc(f.reference_no) : f.reference_id ? `${esc(f.reference_type)} ${esc(f.reference_id)}` : '—'}</dd>
         <dt>Assigned to</dt><dd>${esc(f.assigned_to || '—')}</dd>
         <dt>Zoho draft</dt><dd>${esc(f.zoho_draft_id || '—')}</dd>
         <dt>First seen</dt><dd>${dt(f.first_seen)}</dd>
