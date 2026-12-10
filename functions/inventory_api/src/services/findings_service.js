@@ -205,13 +205,23 @@ async function ingest(ctx, body) {
   const reopened = [];
   for (const f of incoming) {
     const e = byKey.get(f.dedup_key);
+    // Fields Balance Audit recomputes fresh from Zoho on every scan, so a
+    // recheck refreshes them on the existing row (e.g. a warehouse fix in
+    // the check logic should correct an already-open finding, not just the
+    // next brand-new one). Only overwrite with a non-empty value -- a run
+    // that doesn't send one (e.g. an older check script) must not blank out
+    // what's already stored.
+    const refreshed = {};
+    for (const key of ['warehouse_id', 'sku', 'item_id', 'reference_no']) {
+      if (f[key]) refreshed[key] = f[key];
+    }
     if (!e) {
       inserts.push({ ...f, status: 'OPEN', first_seen: now, last_seen: now });
     } else if (OPEN_FINDING.includes(e.status)) {
-      updates.push({ ROWID: e.ROWID, last_seen: now, run_id: runId, evidence: f.evidence });
+      updates.push({ ROWID: e.ROWID, last_seen: now, run_id: runId, evidence: f.evidence, ...refreshed });
     } else {
       // A finding marked resolved that shows up again is reopened and flagged (Section 10.7).
-      updates.push({ ROWID: e.ROWID, last_seen: now, run_id: runId, evidence: f.evidence, status: 'REOPENED', resolved_at: null });
+      updates.push({ ROWID: e.ROWID, last_seen: now, run_id: runId, evidence: f.evidence, ...refreshed, status: 'REOPENED', resolved_at: null });
       reopened.push(e);
     }
   }
