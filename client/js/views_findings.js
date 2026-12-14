@@ -11,6 +11,14 @@
     SO: 'Open Sales Orders found by Balance Audit on a warehouse other than Zoho’s Primary Warehouse.',
   };
   const locked = (f) => f.blocks_sku === true || f.blocks_sku === 'true';
+  // The draft (Bill or Credit Note) already exists once a finding is
+  // DRAFT_CREATED -- "Create Draft Bill"/"Create Draft Credit Note" no longer
+  // describes what's left to do, so show the actual next step instead.
+  const suggestedActionText = (f) => {
+    if (f.status === 'DRAFT_CREATED') return 'Waiting to be approved';
+    if (/^investigate$/i.test(f.suggested_action || '')) return 'Open to see what the system recommends';
+    return f.suggested_action;
+  };
   const goRows = () => $$('[data-go]').forEach((tr) => tr.addEventListener('click', () => { location.hash = tr.dataset.go; }));
   const FACT_COLLAPSE = 6;
   const FACT_NUM_COLS = new Set(['Ordered', 'Received', 'Billed', 'Qty']);
@@ -40,7 +48,7 @@
       ${showSku ? `<td class="nowrap">${f.sku ? `<b>${esc(f.sku)}</b>` : '<span class="muted">—</span>'}</td>` : ''}
       <td class="nowrap">${f.reference_no ? esc(f.reference_no) : f.reference_id ? `${esc(f.reference_type)} ${esc(f.reference_id)}` : '<span class="muted">—</span>'}</td>
       <td class="nowrap">${esc(whName(f.warehouse_id) || (f.warehouse_id ? '' : 'org-wide'))}</td>
-      <td>${pill(f.status)}</td><td>${esc(/^investigate$/i.test(f.suggested_action || '') ? 'Open to see what the system recommends' : f.suggested_action)}</td><td>${esc(f.assigned_to || '—')}</td><td class="nowrap" title="${dt(f.first_seen)}">${dt(f.first_seen).slice(0, 10)}</td></tr>`);
+      <td>${pill(f.status)}</td><td>${esc(suggestedActionText(f))}</td><td>${esc(f.assigned_to || '—')}</td><td class="nowrap" title="${dt(f.first_seen)}">${dt(f.first_seen).slice(0, 10)}</td></tr>`);
     setView(`${head}
       ${table(['#', 'Finding', ...(showSku ? ['SKU'] : []), 'Document', 'Warehouse', 'Status', 'Suggested action', 'Assigned', 'First seen'], body, status === 'open' ? 'No open findings — nothing to fix here.' : 'No findings.', showSku ? 'Search by SKU, document, type, warehouse…' : 'Search by document, type, warehouse…')}`);
     goRows();
