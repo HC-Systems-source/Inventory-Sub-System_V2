@@ -188,7 +188,25 @@ async function autoIssuePass(ctx, incoming, rowByDedup) {
     try {
       const po = await ctx.zoho.getPurchaseOrder(current.reference_id);
       if (String(po.status || '').toLowerCase() !== 'approved') continue; // already moved on in Zoho
-      await ctx.zoho.markPurchaseOrderIssued(po.purchaseorder_id);
+      const resp = await ctx.zoho.markPurchaseOrderIssued(po.purchaseorder_id);
+      // Zoho can answer 200/code 0 (so the call doesn't throw) while the
+      // status change lands a few seconds late -- confirmed live on this org,
+      // where a re-read right after the call still said "approved" but the PO
+      // was genuinely "issued" within the minute. So re-read with a couple of
+      // short retries before concluding anything, and only resolve the
+      // finding once the status has genuinely moved; log Zoho's own response
+      // either way so a real failure is diagnosable from the Action History.
+      let afterStatus = '';
+      for (const delayMs of [0, 3000, 6000]) {
+        if (delayMs) await new Promise((r) => setTimeout(r, delayMs));
+        const after = await ctx.zoho.getPurchaseOrder(po.purchaseorder_id);
+        afterStatus = String(after.status || '').toLowerCase();
+        if (afterStatus === 'issued') break;
+      }
+      if (afterStatus !== 'issued') {
+        await addAction(ctx, current, 'AUTO_ISSUE_FAILED', `Zoho accepted the request for ${po.purchaseorder_number} but its status is still "${afterStatus}", not "issued", after a few seconds. Zoho response: ${JSON.stringify(resp).slice(0, 500)}. If this was just a delay on Zoho's side, the next scan will pick it up again and retry.`);
+        continue;
+      }
       await ctx.db.update('findings', current.ROWID, { status: 'RESOLVED', resolved_at: time.now(), assigned_to: current.assigned_to || '' });
       await addAction(ctx, current, 'AUTO_ISSUED', `${po.purchaseorder_number} marked Issued in Zoho automatically (given to the supplier).`);
     } catch (e) {

@@ -237,7 +237,7 @@ global.fetch = async (url, opts = {}) => {
   }
   if (p.startsWith('/transferorders/')) return ok({ transfer_order: zoho.transfers.find((t) => t.transfer_order_id === p.split('/')[2]) });
   if (p.endsWith('/status/issued') && opts.method === 'POST') {
-    zoho.purchaseOrder.status = 'issued';
+    if (!zoho.issueNoOp) zoho.purchaseOrder.status = 'issued';
     zoho.issuedCalls = (zoho.issuedCalls || 0) + 1;
     return ok({});
   }
@@ -989,6 +989,21 @@ async function expectOk(res, label) {
   ] }, SYS), 'ingest, auto-issue off');
   const notIssued = tables.findings.find((f) => f.reference_id === 'PO6');
   assert.strictEqual(notIssued.status, 'OPEN', 'automation off: approved PO is left for a human');
+
+  // Confirmed live on the real org: Zoho can answer 200/code 0 for the issue
+  // call without the status actually moving. The finding must stay open and
+  // get AUTO_ISSUE_FAILED, not resolve on a response code alone.
+  await expectOk(await call('PUT', '/api/admin/settings', { values: { po_auto_issue: 'true' } }), 're-enable po_auto_issue');
+  zoho.purchaseOrder.status = 'approved';
+  zoho.issueNoOp = true;
+  await expectOk(await call('POST', '/api/system/ingest/findings', { run_id: 'RUN1', findings: [
+    { finding_type: 'PO_NOT_ISSUED', module: 'PO', reference_type: 'PO', reference_id: 'PO7', reference_no: 'PO-0007', evidence: 'not issued' },
+  ] }, SYS), 'ingest, Zoho no-ops the issue call');
+  const noOpFinding = tables.findings.find((f) => f.reference_id === 'PO7');
+  assert.strictEqual(noOpFinding.status, 'OPEN', 'finding stays open when Zoho\'s status never actually changed');
+  assert.ok(tables.finding_actions.some((a) => String(a.finding_id) === String(noOpFinding.ROWID) && a.action === 'AUTO_ISSUE_FAILED'), 'the no-op is logged so it\'s diagnosable from the Action History');
+  zoho.issueNoOp = false;
+  await expectOk(await call('PUT', '/api/admin/settings', { values: { po_auto_issue: 'false' } }), 'disable po_auto_issue');
 
   // Jobs
   // A request left APPROVED (interrupted push) is reported by the monitor job
