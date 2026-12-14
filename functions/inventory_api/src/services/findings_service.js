@@ -89,11 +89,11 @@ async function resolve(ctx, findingId, notes) {
   return detail(ctx, f.ROWID);
 }
 
-// ---- PO module: Create Draft Bill (Section 9.1) ----
-async function createDraftBill(ctx, findingId) {
-  requireResolver(ctx);
-  const f = await loadOpen(ctx, findingId);
-  if (f.finding_type !== 'PO_RECEIVED_NO_BILL') throw badRequest('Create Draft Bill is only available for "PO received, no Bill" findings.');
+// Shared by the Resolver-triggered endpoint below and the po_auto_draft_bill
+// automation in ingest() -- creates the draft Bill in Zoho and updates the
+// finding. Never finalizes/approves it: that stays a separate, human (or
+// another system's) step either way.
+async function doCreateDraftBill(ctx, f) {
   if (f.zoho_draft_id) throw conflict(`A draft Bill was already created (${f.zoho_draft_id}).`);
   const s = await ctx.settings();
   const po = await ctx.zoho.getPurchaseOrder(f.reference_id);
@@ -109,6 +109,7 @@ async function createDraftBill(ctx, findingId) {
       ...(li.receive_id ? { receive_id: li.receive_id, receive_item_id: li.receive_item_id } : {}),
     })).filter((l) => l.quantity > 0);
   if (!lines.length) throw conflict(`Nothing left to bill on ${po.purchaseorder_number} using the "${basis}" quantity.`);
+  const auto = !ctx.user;
   const payload = {
     vendor_id: po.vendor_id,
     purchaseorder_ids: [po.purchaseorder_id],
@@ -117,7 +118,7 @@ async function createDraftBill(ctx, findingId) {
     date: time.today(),
     is_draft: true, // verified on the test org: without it Zoho saves the bill as open
     line_items: lines,
-    notes: `Draft created by the Inventory Subsystem from finding #${f.ROWID}. Quantity basis: ${basis}.`,
+    notes: `Draft created by the Inventory Subsystem from finding #${f.ROWID}. Quantity basis: ${basis}.${auto ? ' Auto-created once the purchase order was fully received.' : ''}`,
   };
   const bill = await ctx.zoho.createBill(payload);
   await ctx.db.insert('zoho_push_log', {
@@ -125,9 +126,50 @@ async function createDraftBill(ctx, findingId) {
     payload: JSON.stringify(payload).slice(0, 30000), response: JSON.stringify(bill).slice(0, 30000), attempt: 1, status: 'OK', logged_at: time.now(),
   });
   const zStatus = String(bill.status || '').toLowerCase();
-  await ctx.db.update('findings', f.ROWID, { status: 'DRAFT_CREATED', zoho_draft_id: String(bill.bill_id), assigned_to: f.assigned_to || ctx.user.name });
-  await addAction(ctx, f, 'DRAFT_BILL_CREATED', `Bill ${bill.bill_number || bill.bill_id} created in Zoho with status "${bill.status}".${zStatus && zStatus !== 'draft' ? ' WARNING: not a draft — review it in Zoho.' : ''}`);
+  await ctx.db.update('findings', f.ROWID, { status: 'DRAFT_CREATED', zoho_draft_id: String(bill.bill_id), assigned_to: f.assigned_to || (ctx.user ? ctx.user.name : '') });
+  await addAction(ctx, f, auto ? 'AUTO_DRAFT_BILL_CREATED' : 'DRAFT_BILL_CREATED', `Bill ${bill.bill_number || bill.bill_id} created in Zoho with status "${bill.status}".${auto ? ' Created automatically once the purchase order was fully received; another system still needs to review and approve it in Zoho.' : ''}${zStatus && zStatus !== 'draft' ? ' WARNING: not a draft — review it in Zoho.' : ''}`);
+  return bill;
+}
+
+// ---- PO module: Create Draft Bill (Section 9.1) ----
+async function createDraftBill(ctx, findingId) {
+  requireResolver(ctx);
+  const f = await loadOpen(ctx, findingId);
+  if (f.finding_type !== 'PO_RECEIVED_NO_BILL') throw badRequest('Create Draft Bill is only available for "PO received, no Bill" findings.');
+  await doCreateDraftBill(ctx, f);
   return detail(ctx, f.ROWID);
+}
+
+// A PO is "fully received" when every line has arrived in full -- a partial
+// receive still needs a human's judgment call, so automation leaves it alone.
+function isFullyReceived(po) {
+  const lines = po.line_items || [];
+  return lines.length > 0 && lines.every((l) => Number(l.quantity_received || 0) >= Number(l.quantity || 0));
+}
+
+// po_auto_draft_bill: automatically create the draft Bill for every open
+// PO_RECEIVED_NO_BILL finding touched by this ingest, once the PO is fully
+// received. Runs for findings new to this batch and ones already open (a
+// finding stays the same row across days until it's resolved, so a PO that
+// only finishes receiving after the finding first appeared must still be
+// picked up on a later scan, not just at creation time).
+async function autoDraftBillPass(ctx, incoming, rowByDedup) {
+  const s = await ctx.settings();
+  if (!boolSetting(s, 'po_auto_draft_bill')) return;
+  for (const f of incoming) {
+    if (f.finding_type !== 'PO_RECEIVED_NO_BILL') continue;
+    const row = rowByDedup.get(f.dedup_key);
+    if (!row) continue;
+    const current = await ctx.db.get('findings', row.ROWID);
+    if (!current || !OPEN_FINDING.includes(current.status) || current.zoho_draft_id) continue;
+    try {
+      const po = await ctx.zoho.getPurchaseOrder(current.reference_id);
+      if (!isFullyReceived(po)) continue;
+      await doCreateDraftBill(ctx, current);
+    } catch (e) {
+      await addAction(ctx, current, 'AUTO_DRAFT_BILL_FAILED', `Automatic draft bill creation failed: ${e.message}`);
+    }
+  }
 }
 
 // ---- SR module: Create Draft Credit Note (Section 9.2) ----
@@ -246,6 +288,12 @@ async function ingest(ctx, body) {
       message: `${f.status === 'OPEN' || !f.status ? 'New' : 'Reopened'} ${f.module} finding: ${f.finding_type} ${f.sku || ''} ${f.reference_no || f.reference_id || ''}. Suggested action: ${f.suggested_action || '—'}.${locksSku ? ' This SKU is now locked for adjustments and transfers.' : ''}`,
     });
   }
+
+  const rowByDedup = new Map();
+  for (const c of created) rowByDedup.set(c.dedup_key, c);
+  for (const [k, v] of byKey) if (!rowByDedup.has(k)) rowByDedup.set(k, v);
+  await autoDraftBillPass(ctx, incoming, rowByDedup);
+
   return { received: incoming.length, created: inserts.length, updated: updates.length - reopened.length, reopened: reopened.length };
 }
 

@@ -928,6 +928,39 @@ async function expectOk(res, label) {
   await expectOk(await call('POST', '/api/system/ingest/findings', { run_id: 'RUN3', findings: [{ finding_type: 'PHANTOM_ADJUSTMENT', module: 'IA', sku: 'SOFA-GRY', item_id: 'I1', warehouse_id: 'W1', blocks_sku: true, dedup_key: 'PHANTOM_ADJUSTMENT|SOFA-GRY|W1' }] }, SYS), 'reopen');
   assert.strictEqual(tables.findings.find((f) => f.ROWID === phantom.ROWID).status, 'REOPENED');
 
+  // po_auto_draft_bill: once a PO is fully received, the draft Bill is
+  // created automatically on ingest -- no Resolver has to click anything.
+  // Off by default; a Resolver's own "Create Draft Bill" button is untouched.
+  as(ADMIN);
+  await expectOk(await call('PUT', '/api/admin/settings', { values: { po_auto_draft_bill: 'true' } }), 'enable po_auto_draft_bill');
+  zoho.purchaseOrder.line_items[0].quantity_received = zoho.purchaseOrder.line_items[0].quantity; // fully received
+  await expectOk(await call('POST', '/api/system/ingest/findings', { run_id: 'RUN1', findings: [
+    { finding_type: 'PO_RECEIVED_NO_BILL', module: 'PO', reference_type: 'PO', reference_id: 'PO2', reference_no: 'PO-0002', evidence: 'no bill' },
+  ] }, SYS), 'ingest auto-bill candidate');
+  const auto1 = tables.findings.find((f) => f.reference_id === 'PO2');
+  assert.strictEqual(auto1.status, 'DRAFT_CREATED', 'fully received PO gets its draft bill automatically');
+  assert.ok(auto1.zoho_draft_id, 'zoho_draft_id recorded');
+  assert.ok(tables.finding_actions.some((a) => String(a.finding_id) === String(auto1.ROWID) && a.action === 'AUTO_DRAFT_BILL_CREATED'), 'automatic creation logged on the finding');
+
+  // A partially-received PO is left for a human: automation never guesses here.
+  zoho.purchaseOrder.line_items[0].quantity_received = 3; // partial again
+  await expectOk(await call('POST', '/api/system/ingest/findings', { run_id: 'RUN1', findings: [
+    { finding_type: 'PO_RECEIVED_NO_BILL', module: 'PO', reference_type: 'PO', reference_id: 'PO3', reference_no: 'PO-0003', evidence: 'no bill' },
+  ] }, SYS), 'ingest partial, no auto-bill');
+  const auto2 = tables.findings.find((f) => f.reference_id === 'PO3');
+  assert.strictEqual(auto2.status, 'OPEN', 'a partially received PO is not auto-billed');
+  assert.ok(!auto2.zoho_draft_id, 'no draft bill created for a partial receive');
+
+  // Off by default: a fresh PO still waits for a human once the setting is off again.
+  await expectOk(await call('PUT', '/api/admin/settings', { values: { po_auto_draft_bill: 'false' } }), 'disable po_auto_draft_bill');
+  zoho.purchaseOrder.line_items[0].quantity_received = zoho.purchaseOrder.line_items[0].quantity;
+  await expectOk(await call('POST', '/api/system/ingest/findings', { run_id: 'RUN1', findings: [
+    { finding_type: 'PO_RECEIVED_NO_BILL', module: 'PO', reference_type: 'PO', reference_id: 'PO4', reference_no: 'PO-0004', evidence: 'no bill' },
+  ] }, SYS), 'ingest, automation off');
+  const auto3 = tables.findings.find((f) => f.reference_id === 'PO4');
+  assert.strictEqual(auto3.status, 'OPEN', 'automation off: fully received PO still waits for a human');
+  zoho.purchaseOrder.line_items[0].quantity_received = 3; // restore baseline
+
   // Jobs
   // A request left APPROVED (interrupted push) is reported by the monitor job
   const reqRowId = tables.users_roles.find((u) => u.email === REQ.email).ROWID;
