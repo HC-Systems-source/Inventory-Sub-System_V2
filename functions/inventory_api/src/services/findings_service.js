@@ -138,7 +138,7 @@ async function doCreateDraftBill(ctx, f) {
     payload: JSON.stringify(payload).slice(0, 30000), response: JSON.stringify(bill).slice(0, 30000), attempt: 1, status: 'OK', logged_at: time.now(),
   });
   const zStatus = String(bill.status || '').toLowerCase();
-  await ctx.db.update('findings', f.ROWID, { status: 'DRAFT_CREATED', zoho_draft_id: String(bill.bill_id), assigned_to: f.assigned_to || (ctx.user ? ctx.user.name : '') });
+  await ctx.db.update('findings', f.ROWID, { status: 'DRAFT_CREATED', zoho_draft_id: String(bill.bill_id), assigned_to: f.assigned_to || (ctx.user ? ctx.user.name : 'Balance Audit') });
   await addAction(ctx, f, auto ? 'AUTO_DRAFT_BILL_CREATED' : 'DRAFT_BILL_CREATED', `Bill ${bill.bill_number || bill.bill_id} created in Zoho with status "${bill.status}".${auto ? ' Created automatically once the purchase order was fully received; another system still needs to review and approve it in Zoho.' : ''}${zStatus && zStatus !== 'draft' ? ' WARNING: not a draft — review it in Zoho.' : ''}`);
   return bill;
 }
@@ -219,7 +219,7 @@ async function autoIssuePass(ctx, incoming, rowByDedup) {
         await addAction(ctx, current, 'AUTO_ISSUE_FAILED', `Zoho accepted the request for ${po.purchaseorder_number} but its status is still "${afterStatus}", not "issued", after a few seconds. Zoho response: ${JSON.stringify(resp).slice(0, 500)}. If this was just a delay on Zoho's side, the next scan will pick it up again and retry.`);
         continue;
       }
-      await ctx.db.update('findings', current.ROWID, { status: 'RESOLVED', resolved_at: time.now(), assigned_to: current.assigned_to || '' });
+      await ctx.db.update('findings', current.ROWID, { status: 'RESOLVED', resolved_at: time.now(), assigned_to: current.assigned_to || 'Balance Audit' });
       await addAction(ctx, current, 'AUTO_ISSUED', `${po.purchaseorder_number} marked Issued in Zoho automatically (given to the supplier).`);
     } catch (e) {
       await addAction(ctx, current, 'AUTO_ISSUE_FAILED', `Automatic issuing failed: ${e.message}`);

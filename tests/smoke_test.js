@@ -945,6 +945,7 @@ async function expectOk(res, label) {
   const auto1 = tables.findings.find((f) => f.reference_id === 'PO2');
   assert.strictEqual(auto1.status, 'DRAFT_CREATED', 'fully received PO gets its draft bill automatically');
   assert.ok(auto1.zoho_draft_id, 'zoho_draft_id recorded');
+  assert.strictEqual(auto1.assigned_to, 'Balance Audit', 'an automatic action is assigned to Balance Audit, not left blank');
   assert.ok(tables.finding_actions.some((a) => String(a.finding_id) === String(auto1.ROWID) && a.action === 'AUTO_DRAFT_BILL_CREATED'), 'automatic creation logged on the finding');
 
   // A partially-received PO is left for a human: automation never guesses here.
@@ -979,6 +980,7 @@ async function expectOk(res, label) {
   assert.strictEqual(autoIssued.status, 'RESOLVED', 'approved PO is marked Issued and the finding resolves itself');
   assert.strictEqual(zoho.purchaseOrder.status, 'issued', 'Zoho\'s own status actually changed');
   assert.strictEqual(zoho.issuedCalls, issuedBefore + 1, 'Zoho\'s issue endpoint was called exactly once');
+  assert.strictEqual(autoIssued.assigned_to, 'Balance Audit', 'an automatic action is assigned to Balance Audit, not left blank');
   assert.ok(tables.finding_actions.some((a) => String(a.finding_id) === String(autoIssued.ROWID) && a.action === 'AUTO_ISSUED'), 'automatic issuing logged on the finding');
 
   // Off by default: with the setting off, an approved PO is left alone.
