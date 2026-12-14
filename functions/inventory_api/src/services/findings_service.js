@@ -89,6 +89,13 @@ async function resolve(ctx, findingId, notes) {
   return detail(ctx, f.ROWID);
 }
 
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+// "14-Dec-2026", matching the date suffix Zoho itself appends to a Bill made
+// from a Purchase Receive.
+function billDateLabel(d = new Date()) {
+  return `${d.getDate()}-${MONTHS[d.getMonth()]}-${d.getFullYear()}`;
+}
+
 // Shared by the Resolver-triggered endpoint below and the po_auto_draft_bill
 // automation in ingest() -- creates the draft Bill in Zoho and updates the
 // finding. Never finalizes/approves it: that stays a separate, human (or
@@ -110,11 +117,16 @@ async function doCreateDraftBill(ctx, f) {
     })).filter((l) => l.quantity > 0);
   if (!lines.length) throw conflict(`Nothing left to bill on ${po.purchaseorder_number} using the "${basis}" quantity.`);
   const auto = !ctx.user;
+  // Match Zoho's own naming for a Bill made from a Purchase Receive
+  // (confirmed live, e.g. "PR-07162Bill14-Dec-2026") so an auto-created draft
+  // looks the same as one made by hand -- PR number(s) + "Bill" + today's date.
+  const prNumbers = (po.purchasereceives || []).filter((x) => unbilled.includes(x.receive_id)).map((x) => x.receive_number).filter(Boolean);
+  const prLabel = prNumbers.length ? prNumbers.join('+') : po.purchaseorder_number;
   const payload = {
     vendor_id: po.vendor_id,
     purchaseorder_ids: [po.purchaseorder_id],
-    bill_number: `${po.purchaseorder_number}-DRAFT`,
-    reference_number: po.purchaseorder_number,
+    bill_number: `${prLabel}Bill${billDateLabel()}`,
+    reference_number: prLabel,
     date: time.today(),
     is_draft: true, // verified on the test org: without it Zoho saves the bill as open
     line_items: lines,
