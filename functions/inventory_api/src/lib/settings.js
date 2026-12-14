@@ -43,6 +43,7 @@ const DEFAULTS = {
   po_bill_draft_hours: { value: '24', help: 'Balance Audit: a Bill created from a PO is still a draft in Zoho, older than N hours' },
   po_bill_followup_hours: { value: '24', help: 'A draft-Bill finding still open (no action) this many hours after it first appeared triggers a follow-up notification' },
   po_auto_draft_bill: { value: 'false', help: 'Automatically create the draft Bill for a "PO received, no Bill" finding once the PO is fully received (another system still verifies and approves the draft)' },
+  po_auto_issue: { value: 'false', help: 'Automatically mark a "PO not issued" finding\'s purchase order as Issued in Zoho (given to the supplier) once it has been approved past po_issue_hours' },
   sr2_days: { value: '7', help: 'SR-2 (OPEN-7, Balance Audit): Sales Return with no Credit Note older than N days' },
   preorder_days: { value: '150', help: 'Balance Audit pre-order overdue window (days)' },
   negative_stock_preorder_aware: { value: 'true', help: 'Balance Audit: a negative stock level is not reported while an open pre-order purchase order covers the shortfall' },

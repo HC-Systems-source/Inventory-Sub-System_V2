@@ -172,6 +172,31 @@ async function autoDraftBillPass(ctx, incoming, rowByDedup) {
   }
 }
 
+// po_auto_issue: once a PO_NOT_ISSUED finding's purchase order is still
+// "approved" in Zoho, mark it Issued automatically and resolve the finding.
+// Unlike the draft-bill automation, nothing is left for a human to review
+// afterward -- "Issued" means it has genuinely been given to the supplier.
+async function autoIssuePass(ctx, incoming, rowByDedup) {
+  const s = await ctx.settings();
+  if (!boolSetting(s, 'po_auto_issue')) return;
+  for (const f of incoming) {
+    if (f.finding_type !== 'PO_NOT_ISSUED') continue;
+    const row = rowByDedup.get(f.dedup_key);
+    if (!row) continue;
+    const current = await ctx.db.get('findings', row.ROWID);
+    if (!current || !OPEN_FINDING.includes(current.status)) continue;
+    try {
+      const po = await ctx.zoho.getPurchaseOrder(current.reference_id);
+      if (String(po.status || '').toLowerCase() !== 'approved') continue; // already moved on in Zoho
+      await ctx.zoho.markPurchaseOrderIssued(po.purchaseorder_id);
+      await ctx.db.update('findings', current.ROWID, { status: 'RESOLVED', resolved_at: time.now(), assigned_to: current.assigned_to || '' });
+      await addAction(ctx, current, 'AUTO_ISSUED', `${po.purchaseorder_number} marked Issued in Zoho automatically (given to the supplier).`);
+    } catch (e) {
+      await addAction(ctx, current, 'AUTO_ISSUE_FAILED', `Automatic issuing failed: ${e.message}`);
+    }
+  }
+}
+
 // ---- SR module: Create Draft Credit Note (Section 9.2) ----
 async function createDraftCreditNote(ctx, findingId) {
   requireResolver(ctx);
@@ -293,6 +318,7 @@ async function ingest(ctx, body) {
   for (const c of created) rowByDedup.set(c.dedup_key, c);
   for (const [k, v] of byKey) if (!rowByDedup.has(k)) rowByDedup.set(k, v);
   await autoDraftBillPass(ctx, incoming, rowByDedup);
+  await autoIssuePass(ctx, incoming, rowByDedup);
 
   return { received: incoming.length, created: inserts.length, updated: updates.length - reopened.length, reopened: reopened.length };
 }

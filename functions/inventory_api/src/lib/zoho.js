@@ -487,6 +487,12 @@ class Zoho {
     return r.purchaseorder;
   }
 
+  // Confirmed live: a GET here answers 405 (method not allowed), not 404, so
+  // the route is real even though Zoho's own docs don't surface it plainly.
+  async markPurchaseOrderIssued(id) {
+    return this.call('POST', `/purchaseorders/${id}/status/issued`);
+  }
+
   async openPurchaseOrdersForItem(itemId) {
     const r = await this.call('GET', '/purchaseorders', { query: { item_id: itemId } });
     const open = ['issued', 'open', 'partially_received'];

@@ -236,6 +236,11 @@ global.fetch = async (url, opts = {}) => {
     return ok({ documents: [{ file_name: 'attachment' }] });
   }
   if (p.startsWith('/transferorders/')) return ok({ transfer_order: zoho.transfers.find((t) => t.transfer_order_id === p.split('/')[2]) });
+  if (p.endsWith('/status/issued') && opts.method === 'POST') {
+    zoho.purchaseOrder.status = 'issued';
+    zoho.issuedCalls = (zoho.issuedCalls || 0) + 1;
+    return ok({});
+  }
   if (p.startsWith('/purchaseorders/')) {
     return ok({ purchaseorder: zoho.purchaseOrder });
   }
@@ -960,6 +965,30 @@ async function expectOk(res, label) {
   const auto3 = tables.findings.find((f) => f.reference_id === 'PO4');
   assert.strictEqual(auto3.status, 'OPEN', 'automation off: fully received PO still waits for a human');
   zoho.purchaseOrder.line_items[0].quantity_received = 3; // restore baseline
+
+  // po_auto_issue: an approved PO behind an open PO_NOT_ISSUED finding gets
+  // marked Issued in Zoho automatically, and the finding resolves itself --
+  // there's nothing left for a human to review once it's genuinely issued.
+  await expectOk(await call('PUT', '/api/admin/settings', { values: { po_auto_issue: 'true' } }), 'enable po_auto_issue');
+  zoho.purchaseOrder.status = 'approved';
+  const issuedBefore = zoho.issuedCalls || 0;
+  await expectOk(await call('POST', '/api/system/ingest/findings', { run_id: 'RUN1', findings: [
+    { finding_type: 'PO_NOT_ISSUED', module: 'PO', reference_type: 'PO', reference_id: 'PO5', reference_no: 'PO-0005', evidence: 'not issued' },
+  ] }, SYS), 'ingest auto-issue candidate');
+  const autoIssued = tables.findings.find((f) => f.reference_id === 'PO5');
+  assert.strictEqual(autoIssued.status, 'RESOLVED', 'approved PO is marked Issued and the finding resolves itself');
+  assert.strictEqual(zoho.purchaseOrder.status, 'issued', 'Zoho\'s own status actually changed');
+  assert.strictEqual(zoho.issuedCalls, issuedBefore + 1, 'Zoho\'s issue endpoint was called exactly once');
+  assert.ok(tables.finding_actions.some((a) => String(a.finding_id) === String(autoIssued.ROWID) && a.action === 'AUTO_ISSUED'), 'automatic issuing logged on the finding');
+
+  // Off by default: with the setting off, an approved PO is left alone.
+  await expectOk(await call('PUT', '/api/admin/settings', { values: { po_auto_issue: 'false' } }), 'disable po_auto_issue');
+  zoho.purchaseOrder.status = 'approved';
+  await expectOk(await call('POST', '/api/system/ingest/findings', { run_id: 'RUN1', findings: [
+    { finding_type: 'PO_NOT_ISSUED', module: 'PO', reference_type: 'PO', reference_id: 'PO6', reference_no: 'PO-0006', evidence: 'not issued' },
+  ] }, SYS), 'ingest, auto-issue off');
+  const notIssued = tables.findings.find((f) => f.reference_id === 'PO6');
+  assert.strictEqual(notIssued.status, 'OPEN', 'automation off: approved PO is left for a human');
 
   // Jobs
   // A request left APPROVED (interrupted push) is reported by the monitor job
