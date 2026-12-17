@@ -192,6 +192,9 @@ r.post('/to/requests/:id/qr-labels/scan', wrap(async (req, res) => {
   const b = req.body || {};
   res.json(await toQr.scan(req.ctx, req.params.id, b.code, b.type));
 }));
+r.post('/to/requests/:id/qr-labels/finish', wrap(async (req, res) => {
+  res.json(await toQr.finish(req.ctx, req.params.id, (req.body || {}).stage));
+}));
 
 // ---- Findings (IA / TO / PO / SR inboxes) ----
 r.get('/findings', wrap(async (req, res) => res.json({ rows: await findings.list(req.ctx, { module: req.query.module, status: req.query.status }) })));

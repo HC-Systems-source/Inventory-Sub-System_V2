@@ -380,4 +380,4 @@ async function finishRun(ctx, body) {
   return { run_id: runId, auto_resolved: autoResolved };
 }
 
-module.exports = { list, locks, detail, pickUp, note, resolve, createDraftBill, createDraftCreditNote, startRun, ingest, finishRun, MODULES };
+module.exports = { list, locks, detail, pickUp, note, resolve, createDraftBill, createDraftCreditNote, startRun, ingest, finishRun, MODULES, addAction };

@@ -46,6 +46,7 @@
         <select id="scanType"><option value="sent">Packing at source (Sent)</option><option value="received">Arrived at destination (Received)</option></select>
         <div class="scan-wrap"><video id="scanVideo" playsinline muted></video><canvas id="scanCanvas" class="hidden"></canvas></div>
         <p id="scanMsg" class="muted">Point the camera at a box's QR label.</p>
+        <button class="btn btn-plain" id="finishBtn">Finish scanning</button>
       </div>
       <div class="card"><h2>Tally</h2><div id="scanTally"></div></div>`);
 
@@ -61,6 +62,15 @@
       $('#scanTally').innerHTML = tallyTable(data.tally);
     }
     await refreshTally();
+
+    $('#finishBtn').addEventListener('click', () => act($('#finishBtn'), async () => {
+      const stage = $('#scanType').value;
+      const r = await API.post(`/to/requests/${id}/qr-labels/finish`, { stage });
+      await refreshTally();
+      toast(r.mismatches
+        ? `${r.mismatches} SKU${r.mismatches === 1 ? '' : 's'} short — flagged to the TO Findings Inbox for review.`
+        : 'All boxes accounted for. Nothing to flag.', !!r.mismatches);
+    }));
 
     function stop() {
       scanning = false;

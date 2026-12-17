@@ -6,10 +6,18 @@
 // even when a box holds exactly one bulky item, which is the common case
 // this was built for (furniture/lighting: QTY per box is usually 1).
 const crypto = require('crypto');
-const { q } = require('../lib/db');
+const { q, inList } = require('../lib/db');
 const time = require('../lib/time');
 const { forbidden, conflict, badRequest } = require('../lib/errors');
+const { OPEN_FINDING } = require('../guardrails/common');
 const to = require('./to_service');
+const findings = require('./findings_service');
+
+// finishSent compares the scanned "Sent" tally against the declared quantity
+// (every line's generated box count); finishReceived compares "Received"
+// against "Sent", not the original declared quantity, so a deliberate partial
+// shipment is never itself flagged as a mismatch.
+const FINISH_TYPE = { sent: 'TO_QR_SENT_SHORT', received: 'TO_QR_RECEIVED_SHORT' };
 
 function canHandle(ctx) {
   return ctx.has('REQUESTER') || ctx.has('RESOLVER') || ctx.has('ADMIN');
@@ -39,7 +47,7 @@ async function generate(ctx, requestId) {
   return list(ctx, requestId);
 }
 
-async function list(ctx, requestId) {
+async function tallyFor(ctx, requestId) {
   const { request } = await to.load(ctx, requestId);
   const labels = await ctx.db.queryAll('to_qr_labels', `request_id = ${q(request.ROWID)}`);
   const bySku = new Map();
@@ -51,7 +59,54 @@ async function list(ctx, requestId) {
     if (l.scanned_sent_at) row.sent += 1;
     if (l.scanned_received_at) row.received += 1;
   }
-  return { request_no: request.request_no, labels, tally: [...bySku.values()] };
+  return { request, labels, tally: [...bySku.values()] };
+}
+
+async function list(ctx, requestId) {
+  const { request, labels, tally } = await tallyFor(ctx, requestId);
+  return { request_no: request.request_no, labels, tally };
+}
+
+function dedupKeyFor(findingType, requestRowId, sku) {
+  return [findingType, 'TO_REQUEST', String(requestRowId), sku, ''].join('|');
+}
+
+// Called once a side (packing at source, or arrival at destination) is done
+// scanning -- not after every single scan, since a partially-scanned batch is
+// not yet a mismatch, just incomplete. Any SKU short of its target is flagged
+// into the TO module's Findings Inbox; a SKU that now matches, but had an
+// open flag from an earlier call, is auto-resolved.
+async function finish(ctx, requestId, stage) {
+  if (!canHandle(ctx)) throw forbidden();
+  if (!['sent', 'received'].includes(stage)) throw badRequest('stage must be "sent" or "received".');
+  const { request, tally } = await tallyFor(ctx, requestId);
+  if (!tally.length) throw conflict('No boxes generated for this transfer yet.');
+  const findingType = FINISH_TYPE[stage];
+  const keys = tally.map((t) => dedupKeyFor(findingType, request.ROWID, t.sku));
+  const existing = await ctx.db.queryAll('findings', `dedup_key IN ${inList(keys)}`);
+  const byKey = new Map(existing.map((e) => [e.dedup_key, e]));
+  const toFlag = [];
+  for (const t of tally) {
+    const actual = stage === 'sent' ? t.sent : t.received;
+    const target = stage === 'sent' ? t.expected : t.sent;
+    const open = byKey.get(dedupKeyFor(findingType, request.ROWID, t.sku));
+    if (actual < target) {
+      toFlag.push({
+        module: 'TO', finding_type: findingType, reference_type: 'TO_REQUEST', reference_id: String(request.ROWID),
+        reference_no: request.request_no, sku: t.sku, item_id: '', warehouse_id: '',
+        evidence: JSON.stringify({ stage, expected: t.expected, sent: t.sent, received: t.received }),
+        suggested_action: stage === 'sent'
+          ? 'Recount the boxes before dispatch -- the scanned "Sent" count is short of the declared quantity.'
+          : 'Investigate the missing boxes -- the scanned "Received" count is short of what was marked Sent.',
+        blocks_sku: false,
+      });
+    } else if (open && OPEN_FINDING.includes(open.status)) {
+      await ctx.db.update('findings', open.ROWID, { status: 'RESOLVED', resolved_at: time.now() });
+      await findings.addAction(ctx, open, 'AUTO_RESOLVED', `Box count now matches (${actual}/${target}) after further scanning.`);
+    }
+  }
+  if (toFlag.length) await findings.ingest(ctx, { run_id: `TO-QR-${request.ROWID}-${stage}-${Date.now()}`, findings: toFlag });
+  return { ...(await list(ctx, requestId)), mismatches: toFlag.length };
 }
 
 // `type` is 'sent' (scanned while packing at the source) or 'received'
@@ -70,4 +125,4 @@ async function scan(ctx, requestId, code, type) {
   return { sku: label.sku, item_name: label.item_name, box_seq: label.box_seq, ...(await list(ctx, requestId)) };
 }
 
-module.exports = { generate, list, scan };
+module.exports = { generate, list, scan, finish };

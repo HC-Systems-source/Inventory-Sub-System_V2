@@ -733,6 +733,27 @@ async function expectOk(res, label) {
   assert.strictEqual(r.tally[0].sent, 3);
   assert.strictEqual(r.tally[0].received, 1, 'sent and received are tracked separately per box');
 
+  // "Finish scanning" is an explicit per-side action (not checked after every
+  // scan, since a partial batch is not yet a mismatch) that flags a short
+  // count into the TO Findings Inbox, and auto-resolves it once a later
+  // finish call finds the count now matches.
+  r = await expectOk(await call('POST', `/api/to/requests/${toId}/qr-labels/finish`, { stage: 'sent' }), 'finish sent, fully scanned');
+  assert.strictEqual(r.mismatches, 0, 'sent (3) matches declared qty (3), nothing to flag');
+  r = await expectOk(await call('POST', `/api/to/requests/${toId}/qr-labels/finish`, { stage: 'received' }), 'finish received, only 1 of 3 scanned');
+  assert.strictEqual(r.mismatches, 1, 'received (1) is short of sent (3)');
+  r = await expectOk(await call('GET', '/api/findings?module=TO&status=all'), 'TO findings inbox after a short receive');
+  let mismatchFinding = r.rows.find((f) => f.finding_type === 'TO_QR_RECEIVED_SHORT' && f.reference_id === String(toId));
+  assert.ok(mismatchFinding, 'short receive count is flagged into the TO findings inbox');
+  assert.strictEqual(mismatchFinding.sku, 'SOFA-GRY');
+  assert.strictEqual(mismatchFinding.status, 'OPEN');
+  await expectOk(await call('POST', `/api/to/requests/${toId}/qr-labels/scan`, { code: codes[1], type: 'received' }), 'scan box 2 received');
+  await expectOk(await call('POST', `/api/to/requests/${toId}/qr-labels/scan`, { code: codes[2], type: 'received' }), 'scan box 3 received');
+  r = await expectOk(await call('POST', `/api/to/requests/${toId}/qr-labels/finish`, { stage: 'received' }), 'finish received, now fully scanned');
+  assert.strictEqual(r.mismatches, 0, 'received (3) now matches sent (3)');
+  r = await expectOk(await call('GET', '/api/findings?module=TO&status=all'), 'TO findings inbox after the count catches up');
+  mismatchFinding = r.rows.find((f) => f.finding_type === 'TO_QR_RECEIVED_SHORT' && f.reference_id === String(toId));
+  assert.strictEqual(mismatchFinding.status, 'RESOLVED', 'the earlier flag is auto-resolved once the count matches');
+
   // Receipt is now a claim -> Approver-confirms flow, not instant: claiming
   // receipt only moves it to RECEIPT_REVIEW, with an optional photo that is
   // pushed to Zoho as an attachment once an Approver (not the claimant) confirms.
