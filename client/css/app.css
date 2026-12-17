@@ -613,9 +613,19 @@ input, select, textarea { border-radius: var(--radius-sm); }
 .qr-cap { margin-top: 6px; font-size: 12px; line-height: 1.4; color: var(--ink-2); }
 @media print {
   /* Only the QR labels themselves print -- no nav chrome, page title, Tally
-     card or headings, matching a label print (not a page screenshot). */
+     card or headings, matching a label print (not a page screenshot). One box
+     per page, sized for the same Xprinter XP-420B (100 x 150mm) label stock
+     the Receiving module's own QR box labels print on. */
   .side, .topbar, .back, .page-head, .print-hide, .tabs, h2 + .table-tools { display: none !important; }
-  .qr-box { break-inside: avoid; }
+  @page { size: 100mm 150mm; margin: 4mm; }
+  .qr-grid { display: block; }
+  .qr-box {
+    width: 100%; height: 142mm; box-sizing: border-box; border: none; break-inside: avoid; break-after: page;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+  }
+  .qr-box:last-child { break-after: auto; }
+  .qr-box img { width: auto; height: auto; max-width: 80mm; max-height: 80mm; }
+  .qr-cap { font-size: 14px; }
 }
 .scan-wrap { position: relative; max-width: 480px; margin: 10px 0; border-radius: 10px; overflow: hidden; background: #000; }
 .scan-wrap video { width: 100%; display: block; }
