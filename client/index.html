@@ -35,8 +35,10 @@
   <div id="toast" class="toast hidden" role="status"></div>
   <div id="modal" class="modal hidden"><div class="modal-box" id="modalBox" role="dialog" aria-modal="true"></div></div>
 
-  <!-- QR generation (soldair/node-qrcode, MIT) and QR decoding (cozmo/jsQR, Apache-2.0) for TO box scanning -->
-  <script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js"></script>
+  <!-- QR generation (kazuhikoarase/qrcode-generator, MIT -- plain global, unlike
+       the `qrcode` npm package which ships no browser-ready build) and QR
+       decoding (cozmo/jsQR, Apache-2.0) for TO box scanning -->
+  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
   <script src="js/api.js?v=20261015b"></script>
   <script src="js/ui.js?v=20261015b"></script>

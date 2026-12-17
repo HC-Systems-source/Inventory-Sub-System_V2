@@ -26,12 +26,19 @@
         $('#genBtn').addEventListener('click', () => act($('#genBtn'), async () => { await API.post(`/to/requests/${id}/qr-labels/generate`); await render(); }));
         return;
       }
-      const cards = data.labels.map((l) => `<div class="qr-box"><canvas data-code="${esc(l.code)}"></canvas>
+      const cards = data.labels.map((l) => `<div class="qr-box"><img data-code="${esc(l.code)}" alt="QR code for box ${l.box_seq}">
           <div class="qr-cap"><b>${esc(l.sku)}</b><br>${esc(l.item_name)}<br>Box ${l.box_seq}${l.scanned_sent_at ? ' · Sent' : ''}${l.scanned_received_at ? ' · Received' : ''}</div></div>`).join('');
       setView(`${pageHead(`QR boxes — ${esc(req.request_no)}`, { back, actions: `<a class="btn" href="#/to/${id}/scan">Scan boxes</a> <button class="btn btn-plain" id="printBtn">Print</button>` })}
         <div class="card"><h2>Tally</h2>${tallyTable(data.tally)}</div>
         <h2>Box labels</h2><div class="qr-grid">${cards}</div>`);
-      $$('canvas[data-code]').forEach((c) => window.QRCode.toCanvas(c, c.dataset.code, { width: 128, margin: 1 }, () => {}));
+      $$('img[data-code]').forEach((img) => {
+        const qr = window.qrcode(0, 'M');
+        qr.addData(img.dataset.code);
+        qr.make();
+        // A full 4-module quiet zone (margin = cellSize * 4) around the code
+        // so jsQR can reliably find it later when scanned off a printed label.
+        img.src = qr.createDataURL(4, 16);
+      });
       $('#printBtn').addEventListener('click', () => window.print());
     }
     await render();
