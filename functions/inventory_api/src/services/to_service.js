@@ -7,6 +7,7 @@ const { notify } = require('../lib/notify');
 const { forbidden, conflict, badRequest } = require('../lib/errors');
 const { boolSetting } = require('../lib/settings');
 const { q } = require('../lib/db');
+const toPhoto = require('./to_photo_service');
 
 const str = (v, max = 255) => String(v === undefined || v === null ? '' : v).trim().slice(0, max);
 const day = (v) => (/^\d{4}-\d{2}-\d{2}/.test(String(v || '')) ? String(v).slice(0, 10) : '');
@@ -67,6 +68,33 @@ const service = makeService({
     source_bin: str(l.source_bin),
     dest_bin: str(l.dest_bin),
   }),
+
+  // Both dispatch checks (QR Sent scan AND Jev dispatch photo SKU/qty match)
+  // must pass before a Transfer Order can be approved.
+  async beforeApprove(ctx, request) {
+    const s = await ctx.settings();
+    if (!boolSetting(s, 'to_require_dispatch_check')) return;
+    const toQr = require('./to_qr_service');
+    const [qr, photoData] = await Promise.all([
+      toQr.isDispatchScanned(ctx, request.ROWID),
+      toPhoto.list(ctx, request.ROWID),
+    ]);
+    const missing = [];
+    if (!qr.ok) {
+      missing.push(qr.hasLabels ? `QR Sent scan incomplete (${qr.sent}/${qr.expected} boxes)` : 'QR box labels not generated/scanned (Sent)');
+    }
+    if (!photoData.dispatch.matched) {
+      const latest = photoData.dispatch.latest_check;
+      if (!photoData.dispatch.photos.length) missing.push('dispatch photo not uploaded');
+      else if (!photoData.dispatch.is_current) missing.push('dispatch photo needs a fresh Jev verification');
+      else if (latest && latest.status === 'MISMATCH') missing.push('Jev dispatch photo check found a SKU/quantity mismatch (flagged in TO Findings)');
+      else if (latest && latest.status === 'ERROR') missing.push(`Jev dispatch photo check failed (${latest.error_message || 'error'})`);
+      else missing.push('Jev dispatch photo check not completed');
+    }
+    if (missing.length) {
+      throw conflict(`Cannot approve yet — dispatch verification is incomplete: ${missing.join('; ')}.`);
+    }
+  },
 
   async pushToZoho(ctx, request, lines, { isRetry, log }) {
     if (isRetry) {
@@ -170,6 +198,29 @@ async function approveReceipt(ctx, requestId) {
   const first = (await service.load(ctx, requestId)).request;
   if (first.status !== 'RECEIPT_REVIEW') throw conflict(`No receipt claim is waiting on this transfer (it is ${first.status}).`);
   if (String(first.receipt_claimed_by) === String(ctx.user.name)) throw forbidden('You cannot confirm your own receipt claim.');
+  const s = await ctx.settings();
+  if (boolSetting(s, 'to_require_receiving_check')) {
+    const toQr = require('./to_qr_service');
+    const [qr, photoData] = await Promise.all([
+      toQr.isReceivingScanned(ctx, first.ROWID),
+      toPhoto.list(ctx, first.ROWID),
+    ]);
+    const missing = [];
+    if (!qr.ok) {
+      missing.push(qr.hasLabels ? `QR Received scan incomplete (${qr.received}/${qr.sent} boxes)` : 'QR box labels not generated/scanned (Received)');
+    }
+    if (!photoData.receiving.matched) {
+      const latest = photoData.receiving.latest_check;
+      if (!photoData.receiving.photos.length) missing.push('receiving photo not uploaded');
+      else if (!photoData.receiving.is_current) missing.push('receiving photo needs a fresh Jev verification');
+      else if (latest && latest.status === 'MISMATCH') missing.push('Jev receiving photo check found a SKU/quantity mismatch (flagged in TO Findings)');
+      else if (latest && latest.status === 'ERROR') missing.push(`Jev receiving photo check failed (${latest.error_message || 'error'})`);
+      else missing.push('Jev receiving photo check not completed');
+    }
+    if (missing.length) {
+      throw conflict(`Cannot mark as Transferred yet — receiving verification is incomplete: ${missing.join('; ')}.`);
+    }
+  }
   await service.withClaim(ctx, first, async () => {
     const { request } = await service.load(ctx, requestId);
     if (request.status !== 'RECEIPT_REVIEW') return;

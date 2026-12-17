@@ -164,6 +164,31 @@ CREATE TABLE IF NOT EXISTS to_qr_labels (
   created_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS to_photos (
+  rowid BIGSERIAL PRIMARY KEY,
+  request_id VARCHAR(255),
+  stage VARCHAR(255),
+  photo_b64 TEXT,
+  photo_mime VARCHAR(255),
+  photo_name VARCHAR(255),
+  uploaded_by VARCHAR(255),
+  uploaded_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS to_photo_checks (
+  rowid BIGSERIAL PRIMARY KEY,
+  request_id VARCHAR(255),
+  stage VARCHAR(255),
+  status VARCHAR(255),
+  photo_count INTEGER,
+  photo_ids TEXT,
+  results TEXT,
+  model VARCHAR(255),
+  error_message TEXT,
+  checked_by VARCHAR(255),
+  checked_at TEXT
+);
+
 CREATE TABLE IF NOT EXISTS findings (
   rowid BIGSERIAL PRIMARY KEY,
   dedup_key VARCHAR(255),

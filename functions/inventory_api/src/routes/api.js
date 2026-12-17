@@ -8,6 +8,7 @@ const { OPEN_FINDING } = require('../guardrails/common');
 const ia = require('../services/ia_service');
 const to = require('../services/to_service');
 const toQr = require('../services/to_qr_service');
+const toPhoto = require('../services/to_photo_service');
 const findings = require('../services/findings_service');
 const explain = require('../services/explain');
 const { floatingTransfers } = require('../services/jobs_service');
@@ -194,6 +195,18 @@ r.post('/to/requests/:id/qr-labels/scan', wrap(async (req, res) => {
 }));
 r.post('/to/requests/:id/qr-labels/finish', wrap(async (req, res) => {
   res.json(await toQr.finish(req.ctx, req.params.id, (req.body || {}).stage));
+}));
+
+r.get('/to/requests/:id/photos', wrap(async (req, res) => res.json(await toPhoto.list(req.ctx, req.params.id))));
+r.post('/to/requests/:id/photos', wrap(async (req, res) => {
+  const b = req.body || {};
+  res.json(await toPhoto.upload(req.ctx, req.params.id, b.stage, b.photos, { runCheck: b.run_check !== false }));
+}));
+r.post('/to/requests/:id/photos/check', wrap(async (req, res) => {
+  res.json(await toPhoto.check(req.ctx, req.params.id, (req.body || {}).stage));
+}));
+r.delete('/to/requests/:id/photos/:photoId', wrap(async (req, res) => {
+  res.json(await toPhoto.removePhoto(req.ctx, req.params.id, req.params.photoId));
 }));
 
 // ---- Findings (IA / TO / PO / SR inboxes) ----

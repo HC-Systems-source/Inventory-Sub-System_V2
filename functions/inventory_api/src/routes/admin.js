@@ -9,6 +9,7 @@ const { checkSchema, errorText, buildDDL } = require('../schema');
 const config = require('../lib/config');
 const auth = require('../lib/auth');
 const llm = require('../lib/llm');
+const jev = require('../lib/jev');
 const samples = require('../services/samples_service');
 const digestSummary = require('../services/digest_summary');
 
@@ -163,6 +164,10 @@ r.get('/runs', wrap(async (req, res) => res.json({ rows: newestFirst(await req.c
 // calling a mail provider that is not wired up yet.
 r.post('/email-test', wrap(async (req, res) => {
   res.json({ ok: false, message: 'Email is not wired up yet on Railway (deferred to a later pass). In-app notifications still work.' });
+}));
+
+r.post('/jev-test', wrap(async (req, res) => {
+  res.json(await jev.testConnection(req.ctx));
 }));
 
 // Builds the digest paragraph now and reports what happened, so a wrong

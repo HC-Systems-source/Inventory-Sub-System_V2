@@ -11,8 +11,10 @@ const time = require('../lib/time');
 const { forbidden, conflict, badRequest } = require('../lib/errors');
 const { OPEN_FINDING } = require('../guardrails/common');
 const { notify } = require('../lib/notify');
+const { boolSetting } = require('../lib/settings');
 const to = require('./to_service');
 const findings = require('./findings_service');
+const toPhoto = require('./to_photo_service');
 
 // finishSent compares the scanned "Sent" tally against the declared quantity
 // (every line's generated box count); finishReceived compares "Received"
@@ -112,8 +114,41 @@ async function finish(ctx, requestId, stage) {
   // totalTarget > 0 guards against a vacuous "match" when nothing has been
   // sent yet (0 received meeting a 0 target is not a completed transfer).
   let autoCompleted = null;
-  if (stage === 'received' && !toFlag.length && totalTarget > 0) autoCompleted = await autoCompleteIfMatched(ctx, request);
+  if (stage === 'received' && !toFlag.length && totalTarget > 0) {
+    const s = await ctx.settings();
+    if (boolSetting(s, 'to_require_receiving_check') && !(await toPhoto.isStageMatched(ctx, request.ROWID, 'receiving'))) {
+      autoCompleted = 'awaiting_photo_check';
+    } else {
+      autoCompleted = await autoCompleteIfMatched(ctx, request);
+    }
+  }
   return { ...(await list(ctx, requestId)), mismatches: toFlag.length, auto_completed: autoCompleted };
+}
+
+async function isDispatchScanned(ctx, requestId) {
+  const { labels, tally } = await tallyFor(ctx, requestId);
+  const expected = tally.reduce((n, t) => n + t.expected, 0);
+  const sent = tally.reduce((n, t) => n + t.sent, 0);
+  return { ok: labels.length > 0 && expected > 0 && tally.every((t) => t.sent >= t.expected), expected, sent, hasLabels: labels.length > 0 };
+}
+
+async function isReceivingScanned(ctx, requestId) {
+  const { labels, tally } = await tallyFor(ctx, requestId);
+  const sent = tally.reduce((n, t) => n + t.sent, 0);
+  const received = tally.reduce((n, t) => n + t.received, 0);
+  return { ok: labels.length > 0 && sent > 0 && tally.every((t) => t.received >= t.sent), sent, received, hasLabels: labels.length > 0 };
+}
+
+// Called after a receiving Jev photo check matches: if QR Received scans also
+// match Sent, complete the transfer automatically.
+async function tryAutoComplete(ctx, requestId) {
+  const { request } = await tallyFor(ctx, requestId);
+  if (!['PUSHED', 'RECEIPT_REVIEW'].includes(request.status)) return null;
+  const qr = await isReceivingScanned(ctx, requestId);
+  if (!qr.ok) return null;
+  const s = await ctx.settings();
+  if (boolSetting(s, 'to_require_receiving_check') && !(await toPhoto.isStageMatched(ctx, requestId, 'receiving'))) return null;
+  return autoCompleteIfMatched(ctx, request);
 }
 
 // Every box's QR code matching on arrival is itself the proof a human photo
@@ -178,4 +213,4 @@ async function scan(ctx, requestId, code, type) {
   return { sku: label.sku, item_name: label.item_name, box_seq: label.box_seq, ...(await list(ctx, requestId)) };
 }
 
-module.exports = { generate, list, scan, finish };
+module.exports = { generate, list, scan, finish, isDispatchScanned, isReceivingScanned, tryAutoComplete };

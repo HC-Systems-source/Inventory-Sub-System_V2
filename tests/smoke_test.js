@@ -20,6 +20,8 @@ process.env.PREVIEW_LOGIN = 'off'; // the test exercises real role checks
 // Qwen on QuickML: the endpoint and the OAuth credentials the client needs
 // before it will make a call at all (llm.js returns null without them).
 process.env.QUICKML_ENDPOINT_URL = 'https://quickml.test/llm/v1/endpoint/qwen14b';
+process.env.TYPESAFE_API_KEY = 'test-typesafe-key';
+process.env.TYPESAFE_API_URL = 'https://jev.test/v1/systemone';
 process.env.ZOHO_CLIENT_ID = 'test-client';
 process.env.ZOHO_CLIENT_SECRET = 'test-secret';
 process.env.ZOHO_REFRESH_TOKEN = 'test-refresh';
@@ -163,11 +165,32 @@ const zoho = {
 // 'ok' answers like a chat server, 'odd' puts the text somewhere the client
 // does not know about, 'http500' refuses, 'hang' never answers (timeout).
 const quickml = { mode: 'ok', calls: 0, lastPrompt: '', lastBody: null, lastKey: undefined };
+// Fake TypeSafe AI Jev System One endpoint for multi-photo SKU/qty checks.
+const jevMock = { mode: 'match', calls: 0, lastBody: null, lastHeaders: null, mismatchKeys: [] };
 global.fetch = async (url, opts = {}) => {
   const u = new URL(url);
   const p = u.pathname.replace('/inventory/v1', '');
   const body = opts.body && !(opts.body instanceof FormData) ? JSON.parse(opts.body) : null;
   const ok = (j) => ({ ok: true, status: 200, text: async () => JSON.stringify({ code: 0, ...j }), json: async () => ({ code: 0, ...j }) });
+  if (u.hostname === 'jev.test') {
+    jevMock.calls++;
+    jevMock.lastBody = body;
+    jevMock.lastHeaders = opts.headers || {};
+    const plain = (j, status = 200) => ({ ok: status < 400, status, text: async () => JSON.stringify(j), json: async () => j });
+    if (opts.headers.Authorization !== 'Bearer test-typesafe-key') {
+      return plain({ detail: { error_type: 'authentication_error', message: 'bad key' } }, 401);
+    }
+    if (body && body.assets && opts.headers['TypeSafe-Danger-Zone-Images'] !== 'true') {
+      return plain({ detail: { message: 'missing danger-zone header' } }, 400);
+    }
+    if (jevMock.mode === 'error') return plain({ detail: { message: 'jev temporarily unavailable' } }, 503);
+    const answers = {};
+    for (const qk of Object.keys((body && body.questions) || {})) {
+      const fail = jevMock.mode === 'mismatch' && (!jevMock.mismatchKeys.length || jevMock.mismatchKeys.includes(qk));
+      answers[qk] = { type: 'noul', noul: fail ? 0.22 : 0.94 };
+    }
+    return plain({ model: (body && body.model) || 'jev-latest', answers, usage: { input_tokens: 200, output_tokens: 18 } });
+  }
   if (u.hostname === 'quickml.test') {
     quickml.calls++;
     quickml.lastBody = body;
@@ -558,10 +581,13 @@ async function expectOk(res, label) {
     'the description names the subsystem ticket, who submitted it and the notes',
   );
 
-  // Back to the plain set-up for the rest of the run.
+  // Back to the plain set-up for the rest of the run (legacy TO tests below
+  // run without the QR + Jev dual-check gate; the dedicated dual-check block
+  // further down turns both gates ON and tests them end-to-end).
   as(ADMIN);
   await expectOk(await call('PUT', '/api/admin/settings', { values: {
     ia_account_options: '', ia_branch_options: '', ia_sub_reason_options: '', ia_adjustment_account_id: '', ia12_open_so_outcome: 'BLOCK',
+    to_require_dispatch_check: 'false', to_require_receiving_check: 'false',
   } }), 'creator fields off');
   zoho.salesOrders = [];
   zoho.packages = [];
@@ -892,6 +918,140 @@ async function expectOk(res, label) {
   assert.strictEqual(r.request.status, 'PENDING_APPROVAL', 'TO-5 round trip is flagged for approval, so auto-approve does not apply even though the setting is on');
   as(ADMIN);
   await expectOk(await call('PUT', '/api/admin/settings', { values: { to_auto_approve: 'false' } }), 'disable to_auto_approve');
+
+  // Dual verification (QR scan + Jev TypeSafe photo comparison for SKU & qty)
+  // on both Dispatch (before approval) and Receiving (before Transferred).
+  // Mismatches go to the TO Findings Inbox and auto-resolve once re-checked clean.
+  r = await expectOk(await call('POST', '/api/admin/jev-test'), 'admin jev connection test');
+  assert.strictEqual(r.ok, true, 'jev test succeeds with TYPESAFE_API_KEY');
+  await expectOk(await call('PUT', '/api/admin/settings', { values: {
+    to_require_dispatch_check: 'true', to_require_receiving_check: 'true', to_auto_approve: 'true',
+  } }), 'enable dual check gates');
+  zoho.items.I7 = { item_id: 'I7', name: 'Chair Oak', sku: 'CHAIR-OAK', locations: [{ location_id: 'W1', location_stock_on_hand: 10 }, { location_id: 'W2', location_stock_on_hand: 2 }] };
+  zoho.items.I8 = { item_id: 'I8', name: 'Table Pine', sku: 'TABLE-PIN', locations: [{ location_id: 'W1', location_stock_on_hand: 10 }, { location_id: 'W2', location_stock_on_hand: 2 }] };
+  const sampleJpg = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC';
+
+  as(REQ);
+  r = await expectOk(await call('POST', '/api/to/requests', {
+    source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE',
+    lines: [{ item_id: 'I7', sku: 'CHAIR-OAK', item_name: 'Chair Oak', qty: 2 }, { item_id: 'I8', sku: 'TABLE-PIN', item_name: 'Table Pine', qty: 1 }],
+    confirmed: true, balances_shown: [], submit: true,
+  }), 'dual-check TO create');
+  const dualToId = r.request.ROWID;
+  assert.strictEqual(r.request.status, 'PENDING_APPROVAL', 'even with to_auto_approve on, dispatch QR + Jev gate prevents bypassing verification');
+
+  // Trying to approve before QR Sent + Dispatch photo -> blocked (409).
+  as(APP);
+  res = await call('POST', `/api/to/requests/${dualToId}/approve`);
+  assert.strictEqual(res.status, 409, 'cannot approve before dispatch QR + Jev photo check');
+  as(REQ);
+
+  // Generate QR boxes and scan all 3 Sent -> still cannot approve without Jev dispatch photo.
+  r = await expectOk(await call('POST', `/api/to/requests/${dualToId}/qr-labels/generate`), 'dual TO generate qr');
+  assert.strictEqual(r.labels.length, 3, '2 + 1 = 3 boxes');
+  const dualCodes = r.labels.map((l) => l.code);
+  for (const code of dualCodes) {
+    await expectOk(await call('POST', `/api/to/requests/${dualToId}/qr-labels/scan`, { code, type: 'sent' }), 'dual TO scan sent');
+  }
+  as(APP);
+  res = await call('POST', `/api/to/requests/${dualToId}/approve`);
+  assert.strictEqual(res.status, 409, 'QR Sent alone is not enough — Jev dispatch photo is also required');
+  as(REQ);
+
+  // Upload multiple dispatch photos while Jev flags a qty mismatch on SKU 0 -> TO Findings Inbox + still cannot approve.
+  jevMock.mode = 'mismatch';
+  jevMock.mismatchKeys = ['qty_0'];
+  r = await expectOk(await call('POST', `/api/to/requests/${dualToId}/photos`, {
+    stage: 'dispatch',
+    photos: [
+      { data: sampleJpg, mime: 'image/png', name: 'dispatch-1.png' },
+      { data: sampleJpg, mime: 'image/png', name: 'dispatch-2.png' },
+    ],
+  }), 'upload 2 dispatch photos (mismatch)');
+  assert.strictEqual(r.dispatch.photos.length, 2, 'multiple dispatch photos stored on one TO');
+  assert.strictEqual(Object.keys(jevMock.lastBody.assets).length, 2, 'all uploaded stage photos sent together to Jev');
+  assert.strictEqual(r.check.status, 'MISMATCH');
+  assert.strictEqual(r.mismatches, 1);
+  let jevFindings = await expectOk(await call('GET', '/api/findings?module=TO&status=all'), 'TO findings after dispatch photo mismatch');
+  let dispFinding = jevFindings.rows.find((f) => f.finding_type === 'TO_PHOTO_DISPATCH_MISMATCH' && f.reference_id === String(dualToId));
+  assert.ok(dispFinding && dispFinding.status === 'OPEN', 'dispatch photo mismatch is flagged in TO Findings Inbox');
+  as(APP);
+  res = await call('POST', `/api/to/requests/${dualToId}/approve`);
+  assert.strictEqual(res.status, 409, 'cannot approve while Jev dispatch photo check is MISMATCH');
+  as(REQ);
+
+  // Removing a photo invalidates the stale check (is_current: false).
+  r = await expectOk(await call('DELETE', `/api/to/requests/${dualToId}/photos/${r.dispatch.photos[1].ROWID}`), 'remove one dispatch photo');
+  assert.strictEqual(r.dispatch.photos.length, 1);
+  assert.strictEqual(r.dispatch.is_current, false);
+
+  // Re-upload replacement photo with Jev returning MATCH -> finding auto-resolves & Approver can now approve!
+  jevMock.mode = 'match';
+  jevMock.mismatchKeys = [];
+  r = await expectOk(await call('POST', `/api/to/requests/${dualToId}/photos`, {
+    stage: 'dispatch',
+    photos: [{ data: sampleJpg, mime: 'image/png', name: 'dispatch-clear.png' }],
+  }), 'upload clear dispatch photo (match)');
+  assert.strictEqual(r.check.status, 'MATCH');
+  assert.strictEqual(r.dispatch.matched, true);
+  jevFindings = await expectOk(await call('GET', '/api/findings?module=TO&status=all'), 'TO findings after dispatch photo match');
+  dispFinding = jevFindings.rows.find((f) => f.finding_type === 'TO_PHOTO_DISPATCH_MISMATCH' && f.reference_id === String(dualToId));
+  assert.strictEqual(dispFinding.status, 'RESOLVED', 'earlier dispatch mismatch finding auto-resolves once Jev matches');
+
+  as(APP);
+  r = await expectOk(await call('POST', `/api/to/requests/${dualToId}/approve`), 'approve succeeds once both QR Sent and Jev Dispatch match');
+  assert.strictEqual(r.request.status, 'PUSHED');
+  as(REQ);
+
+  // Receiving side: claim receipt, then try approve-receipt without QR Received + Jev Receiving -> 409.
+  await expectOk(await call('POST', `/api/to/requests/${dualToId}/confirm-receipt`, { notes: 'Arrived' }), 'claim receipt on dual TO');
+  as(APP);
+  res = await call('POST', `/api/to/requests/${dualToId}/approve-receipt`);
+  assert.strictEqual(res.status, 409, 'cannot mark Transferred before receiving QR + Jev photo check');
+  as(REQ);
+
+  // Scan all 3 QR boxes Received and finish -> waits for Jev receiving photo check instead of completing early.
+  for (const code of dualCodes) {
+    await expectOk(await call('POST', `/api/to/requests/${dualToId}/qr-labels/scan`, { code, type: 'received' }), 'dual TO scan received');
+  }
+  r = await expectOk(await call('POST', `/api/to/requests/${dualToId}/qr-labels/finish`, { stage: 'received' }), 'finish received before Jev photo');
+  assert.strictEqual(r.auto_completed, 'awaiting_photo_check', 'QR Received alone does not auto-complete while Jev receiving photo is required');
+
+  // Upload 2 receiving photos with Jev MISMATCH -> TO_PHOTO_RECEIVING_MISMATCH finding created, approve-receipt still 409.
+  jevMock.mode = 'mismatch';
+  jevMock.mismatchKeys = ['sku_1'];
+  r = await expectOk(await call('POST', `/api/to/requests/${dualToId}/photos`, {
+    stage: 'receiving',
+    photos: [
+      { data: sampleJpg, mime: 'image/png', name: 'recv-1.png' },
+      { data: sampleJpg, mime: 'image/png', name: 'recv-2.png' },
+    ],
+  }), 'upload receiving photos (mismatch)');
+  assert.strictEqual(r.check.status, 'MISMATCH');
+  jevFindings = await expectOk(await call('GET', '/api/findings?module=TO&status=all'), 'TO findings after receiving photo mismatch');
+  let recvFinding = jevFindings.rows.find((f) => f.finding_type === 'TO_PHOTO_RECEIVING_MISMATCH' && f.reference_id === String(dualToId));
+  assert.ok(recvFinding && recvFinding.status === 'OPEN', 'receiving photo mismatch is flagged in TO Findings Inbox');
+  as(APP);
+  res = await call('POST', `/api/to/requests/${dualToId}/approve-receipt`);
+  assert.strictEqual(res.status, 409, 'cannot mark Transferred while Jev receiving check is MISMATCH');
+  as(REQ);
+
+  // Re-check receiving photos with Jev MATCH -> finding auto-resolves AND since QR Received is already complete, TO auto-completes as TRANSFERRED!
+  jevMock.mode = 'match';
+  jevMock.mismatchKeys = [];
+  r = await expectOk(await call('POST', `/api/to/requests/${dualToId}/photos/check`, { stage: 'receiving' }), 're-check receiving photos (match)');
+  assert.strictEqual(r.check.status, 'MATCH');
+  assert.strictEqual(r.auto_completed, 'transferred', 'once both QR Received and Jev Receiving match, transfer marks Transferred');
+  jevFindings = await expectOk(await call('GET', '/api/findings?module=TO&status=all'), 'TO findings after receiving photo match');
+  recvFinding = jevFindings.rows.find((f) => f.finding_type === 'TO_PHOTO_RECEIVING_MISMATCH' && f.reference_id === String(dualToId));
+  assert.strictEqual(recvFinding.status, 'RESOLVED', 'earlier receiving mismatch finding auto-resolves');
+  r = await expectOk(await call('GET', `/api/to/requests/${dualToId}`), 'dual TO detail after completion');
+  assert.strictEqual(r.request.status, 'TRANSFERRED');
+
+  as(ADMIN);
+  await expectOk(await call('PUT', '/api/admin/settings', { values: {
+    to_auto_approve: 'false', to_require_dispatch_check: 'false', to_require_receiving_check: 'false',
+  } }), 'restore legacy TO settings for corrective TO test');
   as(REQ);
 
   // Balance Audit ingestion: a locking finding blocks the SKU

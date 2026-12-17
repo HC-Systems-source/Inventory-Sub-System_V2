@@ -13,10 +13,24 @@ try {
   console.error('secrets.json could not be read:', e.message);
 }
 
+// Local .env fallback (never overrides real process.env or secrets.json; .env is git-ignored).
+const dotenvValues = {};
+for (const envPath of [path.join(__dirname, '..', '..', '.env'), path.join(__dirname, '..', '..', '..', '..', '.env')]) {
+  try {
+    if (!fs.existsSync(envPath)) continue;
+    for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
+      const m = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/);
+      if (!m || dotenvValues[m[1]] !== undefined) continue;
+      dotenvValues[m[1]] = m[2].replace(/^['"]|['"]$/g, '').trim();
+    }
+  } catch (e) { /* ignore unreadable .env */ }
+}
+
 function get(name, fallback = '') {
   const v = process.env[name];
   if (v !== undefined && v !== '') return v;
   if (fileSecrets[name] !== undefined && fileSecrets[name] !== '') return fileSecrets[name];
+  if (dotenvValues[name] !== undefined && dotenvValues[name] !== '') return dotenvValues[name];
   return fallback;
 }
 

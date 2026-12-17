@@ -177,6 +177,33 @@ const SCHEMA = {
       created_at: ['datetime', ''],
     },
   },
+  to_photos: {
+    purpose: 'Dispatch and receiving photos uploaded for a Transfer Order (multiple photos per stage), verified against TO SKUs and quantities by Jev (TypeSafe)',
+    columns: {
+      request_id: ['varchar', 'to_requests.ROWID'],
+      stage: ['varchar', 'dispatch or receiving'],
+      photo_b64: ['text', 'Base64 image bytes (JPEG or PNG)'],
+      photo_mime: ['varchar', 'image/jpeg or image/png'],
+      photo_name: ['varchar', 'Original filename'],
+      uploaded_by: ['varchar', ''],
+      uploaded_at: ['datetime', ''],
+    },
+  },
+  to_photo_checks: {
+    purpose: 'Jev (TypeSafe) photo verification runs for a Transfer Order stage (dispatch or receiving)',
+    columns: {
+      request_id: ['varchar', 'to_requests.ROWID'],
+      stage: ['varchar', 'dispatch or receiving'],
+      status: ['varchar', 'MATCH, MISMATCH or ERROR'],
+      photo_count: ['int', 'Number of photos evaluated in this run'],
+      photo_ids: ['text', 'JSON array of to_photos.ROWID values checked'],
+      results: ['text', 'JSON array of per-SKU Jev results (sku_prob, qty_prob, matched)'],
+      model: ['varchar', 'TypeSafe model that answered'],
+      error_message: ['text', 'Error detail when status is ERROR'],
+      checked_by: ['varchar', ''],
+      checked_at: ['datetime', ''],
+    },
+  },
   findings: {
     purpose: 'Findings sent in by Balance Audit (Section 10)',
     columns: {

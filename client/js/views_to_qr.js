@@ -115,10 +115,11 @@
       let msg;
       if (res.mismatches) msg = `${res.mismatches} SKU${res.mismatches === 1 ? '' : 's'} short — flagged to the TO Findings Inbox for review.`;
       else if (res.auto_completed === 'transferred') msg = 'All boxes matched on arrival — transfer marked as Transferred.';
+      else if (res.auto_completed === 'awaiting_photo_check') msg = 'All boxes matched on arrival — upload and pass the Jev receiving photo check to complete the transfer.';
       else if (res.auto_completed === 'verify_failed') msg = 'All boxes matched, but Zoho did not confirm Transferred — check the transfer page.';
       else if (res.auto_completed === 'failed') msg = 'All boxes matched, but marking it Transferred in Zoho failed — check the transfer page.';
       else msg = 'All boxes accounted for.';
-      toast(msg, !!res.mismatches || (res.auto_completed && res.auto_completed !== 'transferred'));
+      toast(msg, !!res.mismatches || (res.auto_completed && !['transferred', 'awaiting_photo_check'].includes(res.auto_completed)));
       setTimeout(() => { window.location.hash = `#/to/${id}`; }, 1500);
     }
 

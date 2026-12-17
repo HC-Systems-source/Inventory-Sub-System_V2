@@ -13,7 +13,7 @@
 
 // Order matters only for reading clearly in the answer; every row goes.
 const TABLES = [
-  'ia_requests', 'ia_lines', 'to_requests', 'to_lines', 'to_qr_labels',
+  'ia_requests', 'ia_lines', 'to_requests', 'to_lines', 'to_qr_labels', 'to_photos', 'to_photo_checks',
   'findings', 'finding_actions',
   'guardrail_audit_log', 'zoho_push_log',
   'notifications', 'balance_audit_runs',

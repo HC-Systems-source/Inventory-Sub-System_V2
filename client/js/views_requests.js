@@ -762,6 +762,119 @@
     return `<div class="card steps-card"><ul class="steps">${rows.join('')}</ul></div>`;
   }
 
+  // Prepares a photo file for Jev (TypeSafe): scales down to at most 1400px
+  // (safely below TypeSafe's 1568px ceiling) and pads/keeps each side at least
+  // 320px (safely above TypeSafe's minimum image dimension), outputting clean
+  // JPEG base64 so multi-photo uploads stay fast and never trip dimension errors.
+  async function preparePhotoFile(file) {
+    if (file.size > 10 * 1024 * 1024) throw new Error(`${file.name} is larger than 10MB.`);
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await new Promise((res, rej) => {
+        const el = new Image();
+        el.onload = () => res(el);
+        el.onerror = () => rej(new Error(`Could not read ${file.name}.`));
+        el.src = url;
+      });
+      const maxDim = 1400;
+      const minDim = 320;
+      const srcW = img.width || 1;
+      const srcH = img.height || 1;
+      const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
+      const drawW = Math.max(1, Math.round(srcW * scale));
+      const drawH = Math.max(1, Math.round(srcH * scale));
+      const c = document.createElement('canvas');
+      c.width = Math.max(minDim, drawW);
+      c.height = Math.max(minDim, drawH);
+      const ctx2d = c.getContext('2d');
+      ctx2d.fillStyle = '#ffffff';
+      ctx2d.fillRect(0, 0, c.width, c.height);
+      ctx2d.drawImage(img, Math.floor((c.width - drawW) / 2), Math.floor((c.height - drawH) / 2), drawW, drawH);
+      const dataUrl = c.toDataURL('image/jpeg', 0.85);
+      return { data: dataUrl.split(',')[1], mime: 'image/jpeg', name: file.name.replace(/\.[^.]+$/, '') + '.jpg' };
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  function toVerificationSection(r, qrTally, photoData) {
+    const canUpload = has('REQUESTER') || has('RESOLVER') || has('ADMIN');
+    const tally = qrTally.tally || [];
+    const expected = tally.reduce((n, t) => n + (Number(t.expected) || 0), 0);
+    const sent = tally.reduce((n, t) => n + (Number(t.sent) || 0), 0);
+    const received = tally.reduce((n, t) => n + (Number(t.received) || 0), 0);
+    const qrDispatchOk = tally.length > 0 && expected > 0 && tally.every((t) => t.sent >= t.expected);
+    const qrReceivingOk = tally.length > 0 && sent > 0 && tally.every((t) => t.received >= t.sent);
+    const pct = (v) => `${Math.round((Number(v) || 0) * 100)}%`;
+
+    function stageCard(stage, title, sub, qrOk, qrText, editable) {
+      const st = (photoData && photoData[stage]) || { photos: [], latest_check: null, is_current: false, matched: false };
+      const latest = st.latest_check;
+      let jevPill = pill('PENDING_APPROVAL', 'No photos yet');
+      if (st.photos.length && !st.is_current) jevPill = pill('FLAG', 'Needs Jev check');
+      else if (latest && latest.status === 'MATCH') jevPill = pill('MATCH', 'Jev matched');
+      else if (latest && latest.status === 'MISMATCH') jevPill = pill('MISMATCH', 'Jev mismatch');
+      else if (latest && latest.status === 'ERROR') jevPill = pill('ERROR', 'Jev error');
+
+      const thumbs = st.photos.length
+        ? `<div class="photo-thumbs">${st.photos.map((p) => `<div class="photo-thumb">
+            <img src="data:${esc(p.photo_mime || 'image/jpeg')};base64,${p.photo_b64}" alt="${esc(p.photo_name || stage)}">
+            <div class="photo-meta"><span title="${esc(p.photo_name || '')}">${esc(p.photo_name || 'photo')}</span>${editable && canUpload ? `<button type="button" class="photo-del" data-photo-del="${esc(p.ROWID)}" title="Remove photo">&times;</button>` : ''}</div>
+          </div>`).join('')}</div>`
+        : '<p class="small muted">No photos uploaded for this stage yet.</p>';
+
+      const resultsHtml = latest && latest.status === 'ERROR'
+        ? `<div class="alert bad" style="margin-top:10px"><b>Jev check error:</b> ${esc(latest.error_message || 'Could not reach Jev.')}</div>`
+        : (latest && latest.results && latest.results.length
+          ? `<div style="margin-top:10px">${table(['SKU', ['Expected', 'num'], ['SKU match', 'num'], ['Qty match', 'num'], 'Result'],
+              latest.results.map((x) => `<tr><td class="nowrap"><b>${esc(x.sku)}</b></td><td class="num">${esc(x.expected_qty)}</td><td class="num">${pct(x.sku_prob)}</td><td class="num">${pct(x.qty_prob)}</td><td>${x.matched ? pill('MATCH', 'Match') : pill('MISMATCH', 'Mismatch')}</td></tr>`))}
+              <p class="small muted" style="margin:6px 0 0">Checked ${dt(latest.checked_at)} by ${esc(latest.checked_by)}${latest.model ? ` · ${esc(latest.model)}` : ''}${!st.is_current ? ' · <b>Photos changed — run Jev check again</b>' : ''}</p></div>`
+          : '');
+
+      const controls = editable && canUpload
+        ? `<div class="photo-upload-row">
+            <input type="file" accept="image/*" multiple data-photo-input="${stage}">
+            <button type="button" class="btn btn-sm" data-photo-upload="${stage}">Upload &amp; check with Jev</button>
+            ${st.photos.length ? `<button type="button" class="btn btn-plain btn-sm" data-photo-recheck="${stage}">Re-check with Jev</button>` : ''}
+          </div>`
+        : '';
+
+      return `<div class="card verify-card">
+        <div class="verify-head"><div><h3>${esc(title)}</h3><p class="small muted" style="margin:2px 0 0">${esc(sub)}</p></div></div>
+        <div class="verify-badges">
+          <span>QR scan: ${qrOk ? pill('OK', qrText) : pill('FLAG', qrText)}</span>
+          <span>Photo (Jev): ${jevPill}</span>
+        </div>
+        ${thumbs}
+        ${controls}
+        ${resultsHtml}
+      </div>`;
+    }
+
+    const canDispatch = ['DRAFT', 'BLOCKED', 'PENDING_APPROVAL'].includes(r.status);
+    const canReceiving = ['PUSHED', 'RECEIPT_REVIEW'].includes(r.status);
+    const showReceiving = canReceiving || r.status === 'TRANSFERRED' || (photoData && photoData.receiving && photoData.receiving.photos.length > 0);
+    const dispatchCard = stageCard(
+      'dispatch',
+      'Dispatch verification',
+      'Required before approval: QR Sent scan + Jev SKU & quantity photo match.',
+      qrDispatchOk,
+      tally.length ? `Sent ${sent}/${expected}` : 'Not generated',
+      canDispatch,
+    );
+    const receivingCard = showReceiving
+      ? stageCard(
+        'receiving',
+        'Receiving verification',
+        'Required before Transferred: QR Received scan + Jev SKU & quantity photo match.',
+        qrReceivingOk,
+        tally.length ? `Received ${received}/${sent}` : 'Not generated',
+        canReceiving,
+      )
+      : '';
+    return `<h2>Verification (QR + Jev Photo Check)</h2><div class="verify-grid">${dispatchCard}${receivingCard}</div>`;
+  }
+
   async function detail(mod, id) {
     setView('<p class="muted">Loading…</p>');
     const d = await API.get(`/${mod}/requests/${id}`);
@@ -770,7 +883,12 @@
     // Received next to the declared quantity -- only drawn in when boxes were
     // actually generated for this transfer, so a TO that never used QR
     // scanning looks exactly as it did before.
-    const qrTally = mod === 'to' ? await API.get(`/to/requests/${id}/qr-labels`).catch(() => ({ tally: [] })) : { tally: [] };
+    const [qrTally, photoData] = mod === 'to'
+      ? await Promise.all([
+        API.get(`/to/requests/${id}/qr-labels`).catch(() => ({ tally: [] })),
+        API.get(`/to/requests/${id}/photos`).catch(() => null),
+      ])
+      : [{ tally: [] }, null];
     const qrBySku = new Map((qrTally.tally || []).map((t) => [t.sku, t]));
     const hasQr = qrBySku.size > 0;
     const qrCols = (sku) => { const t = qrBySku.get(sku) || { sent: 0, received: 0 }; return `<td class="num">${t.sent}</td><td class="num">${t.received}</td>`; };
@@ -850,6 +968,7 @@
         ${r.received_by ? `<dt>Received by</dt><dd>${esc(r.received_by)}${r.receipt_approved_by ? `, confirmed by ${esc(r.receipt_approved_by)}` : ''} · ${dt(r.transferred_at)}${receiptPhoto(r)}</dd>` : ''}
       </dl></div>
       <h2>Lines</h2>${table(mod === 'ia' ? [['#', 'col-n'], 'SKU', 'Item name', ['Qty', 'num'], 'Bin', ['Bin qty', 'num']] : [['#', 'col-n'], 'SKU', 'Item name', ['Qty', 'num'], 'Source bin', 'Destination bin', ...(hasQr ? [['Qty Sent', 'num'], ['Qty Received', 'num']] : [])], lines)}
+      ${mod === 'to' && !['CANCELLED', 'REJECTED'].includes(r.status) ? toVerificationSection(r, qrTally, photoData) : ''}
       ${d.why_blocked ? `<div class="card inv"><div class="inv-head"><h2>Why this was stopped</h2></div><p class="inv-say bad">${esc(d.why_blocked)}</p></div>` : ''}
       <h2>Checks</h2>${checksSection(d.audit)}
       <h2>Timeline</h2>${timelineSection(r, mod, d.audit)}
@@ -934,6 +1053,38 @@
       }
       detail(mod, id);
     })));
+
+    if (mod === 'to') {
+      const notifyJevResult = (res, stage) => {
+        const chk = res && res.check;
+        if (!chk) { toast('Photos updated.'); return; }
+        if (chk.status === 'ERROR') toast(`Jev check failed: ${chk.error_message || 'error'}`, true);
+        else if (chk.status === 'MISMATCH') toast(`Jev ${stage} photo mismatch (${res.mismatches} SKU${res.mismatches === 1 ? '' : 's'}) — flagged to TO Findings Inbox.`, true);
+        else if (res.auto_completed === 'transferred') toast('Jev receiving check matched and QR boxes matched — transfer marked as Transferred!');
+        else toast(`Jev ${stage} photo check matched!`);
+      };
+      $$('[data-photo-upload]').forEach((b) => b.addEventListener('click', () => act(b, async () => {
+        const stage = b.dataset.photoUpload;
+        const input = $(`[data-photo-input="${stage}"]`);
+        const files = input && input.files ? Array.from(input.files) : [];
+        if (!files.length) { toast('Choose at least one photo first.', true); return; }
+        const photos = await Promise.all(files.map(preparePhotoFile));
+        const res = await API.post(`/to/requests/${id}/photos`, { stage, photos });
+        notifyJevResult(res, stage);
+        detail(mod, id);
+      })));
+      $$('[data-photo-recheck]').forEach((b) => b.addEventListener('click', () => act(b, async () => {
+        const stage = b.dataset.photoRecheck;
+        const res = await API.post(`/to/requests/${id}/photos/check`, { stage });
+        notifyJevResult(res, stage);
+        detail(mod, id);
+      })));
+      $$('[data-photo-del]').forEach((b) => b.addEventListener('click', () => act(b, async () => {
+        await API.del(`/to/requests/${id}/photos/${b.dataset.photoDel}`);
+        toast('Photo removed.');
+        detail(mod, id);
+      })));
+    }
   }
 
   window.RequestViews = { list, form, detail, openTransfers };

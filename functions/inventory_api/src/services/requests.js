@@ -198,9 +198,12 @@ function makeService(def) {
       // stands in for that second person itself.
       await ctx.db.update(T, request.ROWID, { status: 'PENDING_APPROVAL', last_check: lastCheck });
       const s = await ctx.settings();
-      if (def.type === 'TO' && !check.needsApproval && !check.summary.flags.length && boolSetting(s, 'to_auto_approve')) {
-        await autoApprove(ctx, request.ROWID);
-      } else {
+      const autoApproved = def.type === 'TO'
+        && !check.needsApproval
+        && !check.summary.flags.length
+        && boolSetting(s, 'to_auto_approve')
+        && await autoApprove(ctx, request.ROWID);
+      if (!autoApproved) {
         const reasons = check.summary.approvals.length
           ? check.summary.approvals.join(' | ')
           : (check.summary.flags.length ? check.summary.flags.join(' | ') : 'routine approval before writing to Zoho.');
@@ -218,8 +221,14 @@ function makeService(def) {
   // -- APPROVED, logged, notified, pushed to Zoho -- but attributed to the
   // system, since nobody actually clicked anything.
   async function autoApprove(ctx, requestId) {
-    const { request } = await load(ctx, requestId);
-    if (request.status !== 'PENDING_APPROVAL') return;
+    const { request, lines } = await load(ctx, requestId);
+    if (request.status !== 'PENDING_APPROVAL') return false;
+    // Never bypass a module's pre-approval verification gate (e.g. TO dispatch
+    // QR + Jev photo check): if those checks haven't passed yet, stay in
+    // PENDING_APPROVAL so the requester can complete them first.
+    if (def.beforeApprove) {
+      try { await def.beforeApprove(ctx, request, lines); } catch (e) { return false; }
+    }
     await ctx.db.insert('guardrail_audit_log', {
       request_type: def.type, request_id: String(request.ROWID), rule_id: 'APPROVAL', outcome: 'AUTO_APPROVED', phase: 'APPROVAL',
       evidence: JSON.stringify({ reason: 'to_auto_approve: every guardrail check passed clean' }),
@@ -231,14 +240,16 @@ function makeService(def) {
       message: `${request.request_no} passed every guardrail check and was approved automatically. It is now being written to Zoho.`,
     });
     await push(ctx, request.ROWID);
+    return true;
   }
 
   async function approve(ctx, requestId) {
     if (!ctx.has('APPROVER')) throw forbidden('Only Approvers can approve.');
-    const { request } = await load(ctx, requestId);
+    const { request, lines } = await load(ctx, requestId);
     if (request.status !== 'PENDING_APPROVAL') throw conflict(`Only PENDING_APPROVAL requests can be approved (this one is ${request.status}).`);
     // Approver must not be the submitter — checked by user ID on every request (IA-3).
     if (String(request.submitter_id) === String(ctx.user.id)) throw forbidden('You cannot approve a request you submitted yourself.');
+    if (def.beforeApprove) await def.beforeApprove(ctx, request, lines);
     await ctx.db.insert('guardrail_audit_log', {
       request_type: def.type, request_id: String(request.ROWID), rule_id: 'APPROVAL', outcome: 'PASS', phase: 'APPROVAL',
       evidence: JSON.stringify({ approver_id: ctx.user.id, approver: ctx.user.name, submitter_id: request.submitter_id }),
