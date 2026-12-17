@@ -41,6 +41,10 @@ async function generate(ctx, requestId) {
       inserts.push({
         request_id: String(request.ROWID), line_id: String(l.ROWID), sku: l.sku, item_name: l.item_name,
         box_seq: i, code: crypto.randomUUID(), created_at: now,
+        // The transfer's own declared quantity *is* the Sent count -- there is
+        // nothing to scan at the source, only at the destination -- so a box
+        // counts as sent the moment its label is generated.
+        scanned_sent_at: now, scanned_sent_by: ctx.user ? ctx.user.name : 'system',
       });
     }
   }

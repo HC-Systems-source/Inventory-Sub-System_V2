@@ -197,7 +197,6 @@
     [/^#\/(ia|to)\/(mine|approval|all)$/, (m) => RequestViews.list(m[1], m[2])],
     [/^#\/to\/open$/, () => RequestViews.openTransfers()],
     [/^#\/to\/(\d+)\/qr$/, (m) => ToQrViews.labels(m[1])],
-    [/^#\/to\/(\d+)\/scan\/(sent|received)$/, (m) => ToQrViews.scan(m[1], m[2])],
     [/^#\/to\/(\d+)\/scan$/, (m) => ToQrViews.scan(m[1])],
     [/^#\/(ia|to)\/(\d+)$/, (m) => RequestViews.detail(m[1], m[2])],
     [/^#\/findings\/(IA|TO|PO|SR|SO)(?:\/(\w+))?$/, (m) => FindingViews.inbox(m[1], m[2])],

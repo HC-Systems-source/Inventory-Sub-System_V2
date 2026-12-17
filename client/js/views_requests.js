@@ -799,15 +799,15 @@
     if (canEdit && ['DRAFT', 'BLOCKED', 'PENDING_APPROVAL'].includes(r.status)) btn.push(`<a class="btn" href="#/${mod}/edit/${r.ROWID}">Edit &amp; resubmit</a>`);
     // APPROVED normally lasts a moment; if a push was interrupted it stays, and this sends it again safely.
     if ((mine || has('ADMIN')) && ['PUSH_FAILED', 'VERIFY_FAILED', 'APPROVED'].includes(r.status)) btn.push(`<button class="btn" data-a="retry">${r.status === 'VERIFY_FAILED' ? 'Re-verify' : r.status === 'APPROVED' ? 'Write to Zoho now' : 'Retry push'}</button>`);
-    // QR box labels: generate while the transfer is still being put together or
-    // in transit, scan while packing (Sent) and again on arrival (Received).
-    // Linking straight to the stage that matches where the transfer actually is
-    // (instead of one link with a dropdown defaulting to "Sent") avoids someone
-    // forgetting to switch modes and scanning a receipt as if it were a dispatch.
+    // QR box labels: the transfer's own declared quantity is the Sent count
+    // (nothing to scan at the source), so "QR boxes" to generate/print is
+    // available from the start, but "Scan boxes" (always Received -- arrival
+    // at the destination) only makes sense once it is actually in transit.
     if (mod === 'to' && ['PENDING_APPROVAL', 'APPROVED', 'PUSHED', 'RECEIPT_REVIEW'].includes(r.status)) {
-      const stage = ['PUSHED', 'RECEIPT_REVIEW'].includes(r.status) ? 'received' : 'sent';
-      const label = stage === 'received' ? 'Scan boxes (receiving)' : 'Scan boxes (packing)';
-      btn.push(`<a class="btn btn-plain" href="#/to/${r.ROWID}/qr">QR boxes</a>`, `<a class="btn btn-plain" href="#/to/${r.ROWID}/scan/${stage}">${label}</a>`);
+      btn.push(`<a class="btn btn-plain" href="#/to/${r.ROWID}/qr">QR boxes</a>`);
+    }
+    if (mod === 'to' && ['PUSHED', 'RECEIPT_REVIEW'].includes(r.status)) {
+      btn.push(`<a class="btn btn-plain" href="#/to/${r.ROWID}/scan">Scan boxes</a>`);
     }
     if (mod === 'to' && r.status === 'PUSHED') btn.push('<button class="btn btn-ok" data-a="confirm-receipt">Confirm receipt at destination</button>');
     // A receipt claim needs a different Approver to confirm or reject it — not the person who claimed it.

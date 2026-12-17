@@ -1,7 +1,8 @@
-/* QR box labels for a Transfer Order: generate one label per box, then scan
-   them while packing (Sent) and again on arrival (Received). Counting boxes
-   this way is reliable even for a single bulky item per box, which a photo a
-   person (or an AI) has to count by eye is not. */
+/* QR box labels for a Transfer Order: generate one label per box (Sent is the
+   transfer's own declared quantity, filled in automatically), then scan each
+   box on arrival (Received) to confirm it. Counting boxes this way is
+   reliable even for a single bulky item per box, which a photo a person (or
+   an AI) has to count by eye is not. */
 (function () {
   const { esc, $, $$, pageHead, setView, toast, act, table } = UI;
 
@@ -44,19 +45,17 @@
     await render();
   }
 
-  async function scan(id, presetStage) {
+  // The transfer's declared quantity is the Sent count (filled in automatically
+  // when the labels are generated -- see to_qr_service.generate), so there is
+  // nothing to scan at the source. Scanning only ever happens on arrival.
+  const STAGE = 'received';
+
+  async function scan(id) {
     const r = await API.get(`/to/requests/${id}`);
     const req = r.request;
-    // Default to whichever side actually makes sense for where the transfer is
-    // right now, so a link from the TO page never lands on the wrong mode --
-    // scanning a receipt as "Sent" (or vice versa) silently counts it on the
-    // wrong side instead of erroring, which is easy to miss.
-    const stage = presetStage || (['PUSHED', 'RECEIPT_REVIEW'].includes(req.status) ? 'received' : 'sent');
     setView(`${pageHead(`Scan boxes — ${esc(req.request_no)}`, { back: [`#/to/${id}/qr`, req.request_no] })}
       <div class="card">
-        <label for="scanType">Scanning</label>
-        <select id="scanType"><option value="sent">Packing at source (Sent)</option><option value="received">Arrived at destination (Received)</option></select>
-        <p id="scanModeBanner" class="scan-mode-banner"></p>
+        <p class="scan-mode-banner received">Scanning as RECEIVED (arrival at destination)</p>
         <div class="scan-wrap"><video id="scanVideo" playsinline muted></video><canvas id="scanCanvas" class="hidden"></canvas></div>
         <p id="scanMsg" class="muted">Point the camera at a box's QR label.</p>
         <button class="btn btn-plain" id="finishBtn">Finish scanning</button>
@@ -70,17 +69,6 @@
     let scanning = false;
     let busy = false;
 
-    function updateModeBanner() {
-      const v = $('#scanType').value;
-      $('#scanModeBanner').textContent = v === 'received'
-        ? 'Scanning as RECEIVED (arrival at destination)'
-        : 'Scanning as SENT (packing at source)';
-      $('#scanModeBanner').className = `scan-mode-banner ${v}`;
-    }
-    $('#scanType').value = stage;
-    updateModeBanner();
-    $('#scanType').addEventListener('change', updateModeBanner);
-
     async function refreshTally() {
       const data = await API.get(`/to/requests/${id}/qr-labels`);
       $('#scanTally').innerHTML = tallyTable(data.tally);
@@ -88,13 +76,13 @@
     }
     await refreshTally();
 
-    // Once every generated box has been scanned for the active side, there is
-    // nothing left to point the camera at -- finish automatically (same check
-    // as the manual button) and head back to the transfer instead of leaving
-    // the camera running on an already-complete scan.
-    async function finishAndClose(stage) {
+    // Once every generated box has been scanned, there is nothing left to
+    // point the camera at -- finish automatically (same check as the manual
+    // button) and head back to the transfer instead of leaving the camera
+    // running on an already-complete scan.
+    async function finishAndClose() {
       stop();
-      const r = await API.post(`/to/requests/${id}/qr-labels/finish`, { stage });
+      const r = await API.post(`/to/requests/${id}/qr-labels/finish`, { stage: STAGE });
       let msg;
       if (r.mismatches) msg = `${r.mismatches} SKU${r.mismatches === 1 ? '' : 's'} short — flagged to the TO Findings Inbox for review.`;
       else if (r.auto_completed === 'transferred') msg = 'All boxes matched on arrival — transfer marked as Transferred.';
@@ -105,7 +93,7 @@
       setTimeout(() => { window.location.hash = `#/to/${id}`; }, 1500);
     }
 
-    $('#finishBtn').addEventListener('click', () => act($('#finishBtn'), () => finishAndClose($('#scanType').value)));
+    $('#finishBtn').addEventListener('click', () => act($('#finishBtn'), finishAndClose));
 
     function stop() {
       scanning = false;
@@ -122,13 +110,12 @@
         const found = window.jsQR(img.data, img.width, img.height);
         if (found && found.data) {
           busy = true;
-          const stageNow = $('#scanType').value;
           try {
-            await API.post(`/to/requests/${id}/qr-labels/scan`, { code: found.data, type: stageNow });
+            await API.post(`/to/requests/${id}/qr-labels/scan`, { code: found.data, type: STAGE });
             toast('Box scanned.');
             const data = await refreshTally();
-            const complete = data.tally.length > 0 && data.tally.every((t) => (stageNow === 'sent' ? t.sent >= t.expected : t.received >= t.sent));
-            if (complete) { await finishAndClose(stageNow); return; }
+            const complete = data.tally.length > 0 && data.tally.every((t) => t.received >= t.sent);
+            if (complete) { await finishAndClose(); return; }
           } catch (e) {
             toast(e.message, true);
           } finally {
