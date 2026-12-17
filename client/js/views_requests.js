@@ -411,7 +411,15 @@
       <div class="section-head"><h2>Item table</h2></div>
       ${isPair ? '<div class="alert info">Repaint / Variant Conversion: exactly two lines — the source SKU going out and the target SKU coming in. Enter both quantities as positive numbers; the source is sent as a minus.</div>' : ''}
       <div class="table-wrap lines-wrap"><table class="lines"><thead><tr>${lineHead}</tr></thead><tbody>${lineRows}</tbody></table></div>
-      ${mod === 'ia' && !isPair ? '<p class="hint">Quantity: positive adds stock, negative removes stock (a write-down needs approval).</p>' : ''}`;
+      ${mod === 'ia' && !isPair ? '<p class="hint">Quantity: positive adds stock, negative removes stock (a write-down needs approval).</p>' : ''}
+      ${mod === 'to' ? `<div class="card" style="margin-top:14px">
+        <div class="section-head" style="margin-top:0"><h2>Dispatch photos (Jev SKU &amp; qty check)</h2></div>
+        <p class="small muted" style="margin:0 0 8px">Upload one or more photos of the packed items/labels. Jev will compare the SKU and quantity against your lines before approval.</p>
+        <div class="photo-upload-row">
+          <input id="f-dispatch-photos" type="file" accept="image/*" multiple>
+          <span class="small muted" id="f-dispatch-count">${(st.dispatchFiles || []).length ? `${st.dispatchFiles.length} photo${st.dispatchFiles.length === 1 ? '' : 's'} ready: ${esc(st.dispatchFiles.map((f) => f.name).join(', '))}` : 'You can attach photos here or on the TO page after submitting.'}</span>
+        </div>
+      </div>` : ''}`;
     const buttons = `
         ${isPair ? '' : '<button class="btn btn-ghost" id="f-add" type="button">+ Add line</button>'}
         <span class="spacer"></span>
@@ -434,7 +442,15 @@
 
     // Wire inputs back into state.
     const sync = () => { collect(st); st.dirty = true; keepUnsaved(st); };
-    $$('select, input, textarea', rootEl).forEach((el) => el.addEventListener('change', sync));
+    $$('select, input:not([type="file"]), textarea', rootEl).forEach((el) => el.addEventListener('change', sync));
+    const dispInput = $('#f-dispatch-photos', rootEl);
+    if (dispInput) {
+      dispInput.addEventListener('change', () => {
+        st.dispatchFiles = Array.from(dispInput.files || []);
+        const lbl = $('#f-dispatch-count', rootEl);
+        if (lbl) lbl.textContent = st.dispatchFiles.length ? `${st.dispatchFiles.length} photo${st.dispatchFiles.length === 1 ? '' : 's'} ready: ${st.dispatchFiles.map((f) => f.name).join(', ')}` : 'You can attach photos here or on the TO page after submitting.';
+      });
+    }
     $$('#f-reason, #f-wh, #f-src, #f-dst, #f-subreason, #f-type').forEach((el) => el.addEventListener('change', () => {
       // With only two warehouses, choosing the source decides the destination.
       const active = activeWarehouses();
@@ -575,8 +591,22 @@
     st.dirty = false;
     rememberChoices(st);
     st.header = { ...st.header, ...d.request };
+    let jevNotice = '';
+    if (st.mod === 'to' && st.dispatchFiles && st.dispatchFiles.length && ['DRAFT', 'BLOCKED', 'PENDING_APPROVAL'].includes(d.request.status)) {
+      const files = st.dispatchFiles;
+      st.dispatchFiles = [];
+      try {
+        const photos = await Promise.all(files.map(preparePhotoFile));
+        const jr = await API.post(`/to/requests/${st.id}/photos`, { stage: 'dispatch', photos });
+        if (jr && jr.check && jr.check.status === 'MATCH') jevNotice = ' Dispatch photos matched with Jev.';
+        else if (jr && jr.check && jr.check.status === 'MISMATCH') jevNotice = ' Dispatch photo mismatch flagged to TO Findings Inbox.';
+        else if (jr && jr.check && jr.check.status === 'ERROR') jevNotice = ` Dispatch photos saved (Jev error: ${jr.check.error_message || 'check failed'}).`;
+      } catch (e) {
+        jevNotice = ` Dispatch photo upload failed: ${e.message}`;
+      }
+    }
     if (!submit) {
-      toast('Draft saved.');
+      toast(`Draft saved.${jevNotice}`);
       if (st.popup) await list(st.mod, 'mine'); // the new draft appears in the list behind the pop-up
       else history.replaceState(null, '', `#/${st.mod}/edit/${st.id}`);
       renderForm(st);
@@ -589,11 +619,11 @@
       if (d.check && d.check.results.some((r) => r.rule_id === 'IA-1' && r.outcome === 'BLOCK')) {
         $('#checkBox').insertAdjacentHTML('beforeend', '<div class="actions" style="margin:-8px 0 16px"><a class="btn" href="#/to/new">Open the Transfer Order form</a></div>');
       }
-      toast('Blocked — see the reasons at the top.', true);
+      toast(`Blocked — see the reasons at the top.${jevNotice}`, true);
       return;
     }
     const msg = { PENDING_APPROVAL: 'Submitted — waiting for an Approver.', VERIFIED: 'Written to Zoho and verified.', TRANSFERRED: 'Transferred in Zoho and verified.', PUSHED: 'Written to Zoho (in transit).' }[d.request.status];
-    toast(msg || `Status: ${d.request.status}`, /FAILED/.test(d.request.status));
+    toast(`${msg || `Status: ${d.request.status}`}${jevNotice}`, /FAILED|mismatch|failed/.test(`${d.request.status}${jevNotice}`));
     if (st.popup) closeModal();
     location.hash = `#/${st.mod}/${st.id}`;
   }
@@ -837,9 +867,11 @@
             <button type="button" class="btn btn-sm" data-photo-upload="${stage}">Upload &amp; check with Jev</button>
             ${st.photos.length ? `<button type="button" class="btn btn-plain btn-sm" data-photo-recheck="${stage}">Re-check with Jev</button>` : ''}
           </div>`
-        : '';
+        : (!editable && stage === 'receiving' && ['DRAFT', 'BLOCKED', 'PENDING_APPROVAL', 'APPROVED'].includes(r.status)
+          ? '<p class="small muted" style="margin:6px 0 0">Receiving photo upload opens once this Transfer Order is approved and in transit.</p>'
+          : '');
 
-      return `<div class="card verify-card">
+      return `<div class="card verify-card" id="verify-${stage}">
         <div class="verify-head"><div><h3>${esc(title)}</h3><p class="small muted" style="margin:2px 0 0">${esc(sub)}</p></div></div>
         <div class="verify-badges">
           <span>QR scan: ${qrOk ? pill('OK', qrText) : pill('FLAG', qrText)}</span>
@@ -853,25 +885,22 @@
 
     const canDispatch = ['DRAFT', 'BLOCKED', 'PENDING_APPROVAL'].includes(r.status);
     const canReceiving = ['PUSHED', 'RECEIPT_REVIEW'].includes(r.status);
-    const showReceiving = canReceiving || r.status === 'TRANSFERRED' || (photoData && photoData.receiving && photoData.receiving.photos.length > 0);
     const dispatchCard = stageCard(
       'dispatch',
-      'Dispatch verification',
+      'Dispatch photo & QR check',
       'Required before approval: QR Sent scan + Jev SKU & quantity photo match.',
       qrDispatchOk,
       tally.length ? `Sent ${sent}/${expected}` : 'Not generated',
       canDispatch,
     );
-    const receivingCard = showReceiving
-      ? stageCard(
-        'receiving',
-        'Receiving verification',
-        'Required before Transferred: QR Received scan + Jev SKU & quantity photo match.',
-        qrReceivingOk,
-        tally.length ? `Received ${received}/${sent}` : 'Not generated',
-        canReceiving,
-      )
-      : '';
+    const receivingCard = stageCard(
+      'receiving',
+      'Receiving photo & QR check',
+      'Required before Transferred: QR Received scan + Jev SKU & quantity photo match.',
+      qrReceivingOk,
+      tally.length ? `Received ${received}/${sent}` : 'Not generated',
+      canReceiving,
+    );
     return `<h2>Verification (QR + Jev Photo Check)</h2><div class="verify-grid">${dispatchCard}${receivingCard}</div>`;
   }
 
@@ -930,6 +959,13 @@
       const stage = ['PUSHED', 'RECEIPT_REVIEW'].includes(r.status) && totalSent > 0 ? 'received' : 'sent';
       const label = stage === 'received' ? 'Scan boxes (receiving)' : 'Scan boxes (packing)';
       btn.push(`<a class="btn btn-plain" href="#/to/${r.ROWID}/qr">QR boxes</a>`, `<a class="btn btn-plain" href="#/to/${r.ROWID}/scan/${stage}">${label}</a>`);
+    }
+    if (mod === 'to' && (has('REQUESTER') || has('RESOLVER') || has('ADMIN'))) {
+      if (['DRAFT', 'BLOCKED', 'PENDING_APPROVAL'].includes(r.status)) {
+        btn.push('<button class="btn btn-plain" type="button" data-photo-jump="dispatch">Upload dispatch photo</button>');
+      } else if (['PUSHED', 'RECEIPT_REVIEW'].includes(r.status)) {
+        btn.push('<button class="btn btn-plain" type="button" data-photo-jump="receiving">Upload receiving photo</button>');
+      }
     }
     if (mod === 'to' && r.status === 'PUSHED') btn.push('<button class="btn btn-ok" data-a="confirm-receipt">Confirm receipt at destination</button>');
     // A receipt claim needs a different Approver to confirm or reject it — not the person who claimed it.
@@ -1003,24 +1039,20 @@
             title: 'Confirm receipt',
             okText: 'Submit for approval',
             okClass: 'btn-ok',
-            body: `<p>This says ${esc(r.request_no)} was received at ${esc(whName(r.dest_wh))}. An Approver still has to confirm it before Zoho is updated.</p>
+            body: `<p>This says ${esc(r.request_no)} was received at ${esc(whName(r.dest_wh))}. Both QR Received scan and Jev receiving photo verification must match before marking as Transferred.</p>
               <div><label for="rc-notes">Notes</label><textarea id="rc-notes" placeholder="Optional"></textarea></div>
-              <div><label for="rc-photo">Proof-of-receipt photo (optional, max 10MB)</label><input id="rc-photo" type="file" accept="image/*"></div>`,
+              <div><label for="rc-photo">Receiving photos for Jev SKU &amp; qty check (multiple allowed, max 10MB each)</label><input id="rc-photo" type="file" accept="image/*" multiple></div>`,
             onOk: async (box) => {
               const notes = $('#rc-notes', box).value.trim();
-              const file = $('#rc-photo', box).files[0];
-              let photo;
-              if (file) {
-                if (file.size > 10 * 1024 * 1024) throw new Error('Photo is larger than 10MB.');
-                const data = await new Promise((res, rej) => {
-                  const fr = new FileReader();
-                  fr.onload = () => res(String(fr.result).split(',')[1]);
-                  fr.onerror = () => rej(new Error('Could not read the photo.'));
-                  fr.readAsDataURL(file);
-                });
-                photo = { data, mime: file.type, name: file.name };
+              const files = Array.from($('#rc-photo', box).files || []);
+              let photos = [];
+              if (files.length) photos = await Promise.all(files.map(preparePhotoFile));
+              await API.post(`/${mod}/requests/${id}/confirm-receipt`, { notes, photo: photos[0] });
+              if (photos.length) {
+                const jr = await API.post(`/to/requests/${id}/photos`, { stage: 'receiving', photos });
+                if (jr && jr.check && jr.check.status === 'MISMATCH') toast('Receiving photo mismatch flagged to TO Findings Inbox.', true);
+                else if (jr && jr.auto_completed === 'transferred') toast('Jev receiving photo & QR matched — transfer marked as Transferred!');
               }
-              await API.post(`/${mod}/requests/${id}/confirm-receipt`, { notes, photo });
               resolve(true);
             },
             onClose: () => resolve(false),
@@ -1084,6 +1116,13 @@
         toast('Photo removed.');
         detail(mod, id);
       })));
+      $$('[data-photo-jump]').forEach((b) => b.addEventListener('click', () => {
+        const stage = b.dataset.photoJump;
+        const card = $(`#verify-${stage}`);
+        if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        const input = $(`[data-photo-input="${stage}"]`);
+        if (input) input.click();
+      }));
     }
   }
 
