@@ -630,7 +630,7 @@
     if (typeof raw === 'string') { try { v = JSON.parse(raw); } catch (e) { v = raw; } }
     return v && typeof v === 'object' ? v : { message: v ? String(v) : '' };
   };
-  const tone = (outcome) => (['PASS', 'OK'].includes(outcome) ? 'ok' : ['BLOCK', 'REJECTED', 'FAILED', 'MISMATCH'].includes(outcome) ? 'bad' : 'warn');
+  const tone = (outcome) => (['PASS', 'OK', 'AUTO_APPROVED'].includes(outcome) ? 'ok' : ['BLOCK', 'REJECTED', 'FAILED', 'MISMATCH'].includes(outcome) ? 'bad' : 'warn');
 
   // Checks: one line per rule (its latest result). Anything that needs attention
   // is shown; passed checks and the full audit log are one click away.
@@ -641,14 +641,18 @@
     sorted.forEach((a) => latest.set(a.rule_id, a));
     const text = (a) => {
       const ev = parsed(a.evidence);
-      if (a.rule_id === 'APPROVAL') return a.outcome === 'PASS' ? `Approved by ${ev.approver || 'an Approver'}` : `Rejected${ev.reason ? `: ${ev.reason}` : ''}`;
+      if (a.rule_id === 'APPROVAL') {
+        if (a.outcome === 'AUTO_APPROVED') return 'Approved automatically by Balance Audit';
+        return a.outcome === 'PASS' ? `Approved by ${ev.approver || 'an Approver'}` : `Rejected${ev.reason ? `: ${ev.reason}` : ''}`;
+      }
       if (a.rule_id === 'EDIT') return `Edited by ${ev.editor || 'someone'}`;
       return ev.message || nice(a.outcome);
     };
     const line = (a) => `<li class="${tone(a.outcome)}"><span class="step-text">${esc(text(a))}</span><span class="step-tag">${esc(a.rule_id)}</span></li>`;
     const all = [...latest.values()];
-    const open = all.filter((a) => a.outcome !== 'PASS');
-    const passed = all.filter((a) => a.outcome === 'PASS');
+    const isPass = (a) => ['PASS', 'AUTO_APPROVED'].includes(a.outcome);
+    const open = all.filter((a) => !isPass(a));
+    const passed = all.filter(isPass);
     const head = open.length
       ? `${open.length} ${open.length === 1 ? 'check needs' : 'checks need'} attention, ${passed.length} passed`
       : `All ${passed.length} checks passed`;
@@ -799,15 +803,15 @@
     if (canEdit && ['DRAFT', 'BLOCKED', 'PENDING_APPROVAL'].includes(r.status)) btn.push(`<a class="btn" href="#/${mod}/edit/${r.ROWID}">Edit &amp; resubmit</a>`);
     // APPROVED normally lasts a moment; if a push was interrupted it stays, and this sends it again safely.
     if ((mine || has('ADMIN')) && ['PUSH_FAILED', 'VERIFY_FAILED', 'APPROVED'].includes(r.status)) btn.push(`<button class="btn" data-a="retry">${r.status === 'VERIFY_FAILED' ? 'Re-verify' : r.status === 'APPROVED' ? 'Write to Zoho now' : 'Retry push'}</button>`);
-    // QR box labels: the transfer's own declared quantity is the Sent count
-    // (nothing to scan at the source), so "QR boxes" to generate/print is
-    // available from the start, but "Scan boxes" (always Received -- arrival
-    // at the destination) only makes sense once it is actually in transit.
+    // QR box labels: generate while the transfer is still being put together or
+    // in transit, scan while packing (Sent) and again on arrival (Received).
+    // Stay on packing (Sent) until at least one box has been scanned Sent --
+    // never switch to receiving while Qty Sent is still 0.
     if (mod === 'to' && ['PENDING_APPROVAL', 'APPROVED', 'PUSHED', 'RECEIPT_REVIEW'].includes(r.status)) {
-      btn.push(`<a class="btn btn-plain" href="#/to/${r.ROWID}/qr">QR boxes</a>`);
-    }
-    if (mod === 'to' && ['PUSHED', 'RECEIPT_REVIEW'].includes(r.status)) {
-      btn.push(`<a class="btn btn-plain" href="#/to/${r.ROWID}/scan">Scan boxes</a>`);
+      const totalSent = (qrTally.tally || []).reduce((n, t) => n + (Number(t.sent) || 0), 0);
+      const stage = ['PUSHED', 'RECEIPT_REVIEW'].includes(r.status) && totalSent > 0 ? 'received' : 'sent';
+      const label = stage === 'received' ? 'Scan boxes (receiving)' : 'Scan boxes (packing)';
+      btn.push(`<a class="btn btn-plain" href="#/to/${r.ROWID}/qr">QR boxes</a>`, `<a class="btn btn-plain" href="#/to/${r.ROWID}/scan/${stage}">${label}</a>`);
     }
     if (mod === 'to' && r.status === 'PUSHED') btn.push('<button class="btn btn-ok" data-a="confirm-receipt">Confirm receipt at destination</button>');
     // A receipt claim needs a different Approver to confirm or reject it — not the person who claimed it.

@@ -783,13 +783,11 @@ async function expectOk(res, label) {
   assert.strictEqual(r.request.status, 'TRANSFERRED', 'claiming again after a rejection can still complete the transfer');
   as(REQ);
 
-  // QR box labels: one per unit on the line (qty 3 -> 3 boxes). The transfer's
-  // own declared quantity is the Sent count -- there is nothing to scan at the
-  // source, so a box counts as Sent the moment generate() makes its label;
-  // scanning only ever happens on arrival (Received). A fresh TO is used here
-  // (instead of the one above) so a full Received match can be left to
-  // trigger its own completion, without disturbing the manual claim/
-  // approve-receipt coverage already exercised above.
+  // QR box labels: one per unit on the line (qty 3 -> 3 boxes), scanned once
+  // while packing (Sent) and again on arrival (Received). Received scanning is
+  // blocked while Sent is still 0. A fresh TO is used here (instead of the one
+  // above) so a full Received match can be left to trigger its own completion,
+  // without disturbing the manual claim/approve-receipt coverage above.
   r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', lines: [{ item_id: 'I1', sku: 'SOFA-GRY', qty: 3 }], confirmed: true, balances_shown: [], submit: true }), 'qr to create');
   const qrToId = r.request.ROWID;
   as(APP);
@@ -801,23 +799,32 @@ async function expectOk(res, label) {
   assert.deepStrictEqual(r.labels, [], 'no boxes until generated');
   r = await expectOk(await call('POST', `/api/to/requests/${qrToId}/qr-labels/generate`), 'generate qr labels');
   assert.strictEqual(r.labels.length, 3, 'qty 3 makes 3 boxes');
-  assert.deepStrictEqual(r.tally, [{ sku: 'SOFA-GRY', item_name: '', expected: 3, sent: 3, received: 0 }], 'Sent is filled in automatically from the declared quantity');
+  assert.deepStrictEqual(r.tally, [{ sku: 'SOFA-GRY', item_name: '', expected: 3, sent: 0, received: 0 }], 'boxes start unscanned on both sides');
   const again = await expectOk(await call('POST', `/api/to/requests/${qrToId}/qr-labels/generate`), 'generate is idempotent');
   assert.deepStrictEqual(again.labels.map((l) => l.code).sort(), r.labels.map((l) => l.code).sort(), 'a second generate does not make new boxes');
   const codes = r.labels.map((l) => l.code);
+  res = await call('POST', `/api/to/requests/${qrToId}/qr-labels/scan`, { code: codes[0], type: 'received' });
+  assert.strictEqual(res.status, 409, 'scanning Received is rejected while Sent qty is still 0');
+  r = await expectOk(await call('POST', `/api/to/requests/${qrToId}/qr-labels/scan`, { code: codes[0], type: 'sent' }), 'scan box 1 sent');
+  assert.strictEqual(r.tally[0].sent, 1);
+  await expectOk(await call('POST', `/api/to/requests/${qrToId}/qr-labels/scan`, { code: codes[1], type: 'sent' }), 'scan box 2 sent');
+  r = await expectOk(await call('POST', `/api/to/requests/${qrToId}/qr-labels/scan`, { code: codes[2], type: 'sent' }), 'scan box 3 sent');
+  assert.strictEqual(r.tally[0].sent, 3, 'all 3 boxes scanned sent');
   res = await call('POST', `/api/to/requests/${qrToId}/qr-labels/scan`, { code: codes[0], type: 'sent' });
-  assert.strictEqual(res.status, 409, 'a box is already Sent from generation, so scanning Sent again is rejected');
+  assert.strictEqual(res.status, 409, 'the same box cannot be scanned Sent twice');
   res = await call('POST', `/api/to/requests/${qrToId}/qr-labels/scan`, { code: 'not-a-real-code', type: 'received' });
   assert.strictEqual(res.status, 409, 'an unrecognized code is rejected');
-  await expectOk(await call('POST', `/api/to/requests/${qrToId}/qr-labels/scan`, { code: codes[0], type: 'received' }), 'box 1 scanned received');
+  await expectOk(await call('POST', `/api/to/requests/${qrToId}/qr-labels/scan`, { code: codes[0], type: 'received' }), 'box 1 scanned received after sent > 0');
   r = await expectOk(await call('GET', `/api/to/requests/${qrToId}/qr-labels`), 'qr tally after partial receive');
   assert.strictEqual(r.tally[0].sent, 3);
-  assert.strictEqual(r.tally[0].received, 1, 'received fills in independently of the automatic sent count');
+  assert.strictEqual(r.tally[0].received, 1, 'sent and received are tracked separately per box');
 
-  // "Finish scanning" is an explicit action (not checked after every scan,
-  // since a partial batch is not yet a mismatch) that flags a short count
+  // "Finish scanning" is an explicit per-side action (not checked after every
+  // scan, since a partial batch is not yet a mismatch) that flags a short count
   // into the TO Findings Inbox, and auto-resolves it once a later finish call
   // finds the count now matches.
+  r = await expectOk(await call('POST', `/api/to/requests/${qrToId}/qr-labels/finish`, { stage: 'sent' }), 'finish sent, fully scanned');
+  assert.strictEqual(r.mismatches, 0, 'sent (3) matches declared qty (3), nothing to flag');
   r = await expectOk(await call('POST', `/api/to/requests/${qrToId}/qr-labels/finish`, { stage: 'received' }), 'finish received, only 1 of 3 scanned');
   assert.strictEqual(r.mismatches, 1, 'received (1) is short of sent (3)');
   assert.strictEqual(r.auto_completed, null, 'a short receive never auto-completes the transfer');
@@ -864,6 +871,27 @@ async function expectOk(res, label) {
   r = await expectOk(await call('GET', `/api/to/requests/${raceId}`), 'detail after double approve');
   assert.strictEqual(r.request.status, 'PUSHED');
   assert.ok(!r.pushes.some((x) => x.operation === 'CLAIM'), 'claim rows are not shown');
+  as(REQ);
+
+  // to_auto_approve: a TO that passes every guardrail check completely clean
+  // (no block, nothing flagged for approval, and no non-blocking FLAG either)
+  // skips the wait for a human Approver and is pushed to Zoho immediately --
+  // but a TO with a non-blocking FLAG (TO-4 duplicate in-transit) or a
+  // NEEDS_APPROVAL rule (TO-5 round trip) still waits as usual.
+  zoho.items.I6 = { item_id: 'I6', name: 'Lamp Brass', sku: 'LAMP-BRS', locations: [{ location_id: 'W1', location_stock_on_hand: 10 }, { location_id: 'W2', location_stock_on_hand: 5 }] };
+  as(ADMIN);
+  await expectOk(await call('PUT', '/api/admin/settings', { values: { to_auto_approve: 'true' } }), 'enable to_auto_approve');
+  as(REQ);
+  r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', lines: [{ item_id: 'I6', qty: 1 }], confirmed: true, balances_shown: [], submit: true }), 'clean to, auto-approve on');
+  assert.strictEqual(r.request.status, 'PUSHED', 'a completely clean TO skips straight past PENDING_APPROVAL/APPROVED to PUSHED');
+  assert.strictEqual(r.request.approver_name, 'Balance Audit', 'attributed to the system, not a human');
+  assert.ok(r.audit.some((a) => a.outcome === 'AUTO_APPROVED'), 'the automatic approval is in the audit log');
+  r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', lines: [{ item_id: 'I6', qty: 1 }], confirmed: true, balances_shown: [], submit: true }), 'TO-4 flagged to, auto-approve on');
+  assert.strictEqual(r.request.status, 'PENDING_APPROVAL', 'TO-4 non-blocking FLAG stops auto-approve even when flag_mode is WARN');
+  r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W2', dest_wh: 'W1', reason_code: 'REBALANCE', lines: [{ item_id: 'I6', qty: 1 }], confirmed: true, balances_shown: [], submit: true }), 'TO-5 round-trip to, auto-approve on');
+  assert.strictEqual(r.request.status, 'PENDING_APPROVAL', 'TO-5 round trip is flagged for approval, so auto-approve does not apply even though the setting is on');
+  as(ADMIN);
+  await expectOk(await call('PUT', '/api/admin/settings', { values: { to_auto_approve: 'false' } }), 'disable to_auto_approve');
   as(REQ);
 
   // Balance Audit ingestion: a locking finding blocks the SKU

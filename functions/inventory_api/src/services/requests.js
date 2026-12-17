@@ -4,7 +4,7 @@
 // Module-specific parts (fields, rules, Zoho push/verify) come from `def`.
 const { q, id, inList, newestFirst } = require('../lib/db');
 const time = require('../lib/time');
-const { numSetting } = require('../lib/settings');
+const { numSetting, boolSetting } = require('../lib/settings');
 const { runGuardrails } = require('../guardrails/engine');
 const { OPEN_FINDING } = require('../guardrails/common');
 const { notify } = require('../lib/notify');
@@ -192,16 +192,45 @@ function makeService(def) {
     } else {
       // Every unblocked request still waits for an Approver, flagged by a
       // guardrail or not -- the subsystem is the only path into Zoho, so
-      // nothing reaches Zoho without a second person signing off on it.
+      // nothing reaches Zoho without a second person signing off on it --
+      // UNLESS to_auto_approve is on and this one passed completely clean
+      // (nothing even flagged for approval), in which case Balance Audit
+      // stands in for that second person itself.
       await ctx.db.update(T, request.ROWID, { status: 'PENDING_APPROVAL', last_check: lastCheck });
-      const reasons = check.summary.approvals.length ? check.summary.approvals.join(' | ') : 'routine approval before writing to Zoho.';
-      await notify(ctx, {
-        roles: ['APPROVER'], exclude: [String(request.submitter_id)], type: `${def.type}_NEEDS_APPROVAL`,
-        reference: request.request_no, email: true, subject: `[Approval needed] ${request.request_no}`,
-        message: `${request.submitter_name} submitted ${request.request_no}, which needs approval: ${reasons}`,
-      });
+      const s = await ctx.settings();
+      if (def.type === 'TO' && !check.needsApproval && !check.summary.flags.length && boolSetting(s, 'to_auto_approve')) {
+        await autoApprove(ctx, request.ROWID);
+      } else {
+        const reasons = check.summary.approvals.length
+          ? check.summary.approvals.join(' | ')
+          : (check.summary.flags.length ? check.summary.flags.join(' | ') : 'routine approval before writing to Zoho.');
+        await notify(ctx, {
+          roles: ['APPROVER'], exclude: [String(request.submitter_id)], type: `${def.type}_NEEDS_APPROVAL`,
+          reference: request.request_no, email: true, subject: `[Approval needed] ${request.request_no}`,
+          message: `${request.submitter_name} submitted ${request.request_no}, which needs approval: ${reasons}`,
+        });
+      }
     }
     return { ...(await detail(ctx, request.ROWID)), check };
+  }
+
+  // Stands in for a human Approver (to_auto_approve): same effect as approve()
+  // -- APPROVED, logged, notified, pushed to Zoho -- but attributed to the
+  // system, since nobody actually clicked anything.
+  async function autoApprove(ctx, requestId) {
+    const { request } = await load(ctx, requestId);
+    if (request.status !== 'PENDING_APPROVAL') return;
+    await ctx.db.insert('guardrail_audit_log', {
+      request_type: def.type, request_id: String(request.ROWID), rule_id: 'APPROVAL', outcome: 'AUTO_APPROVED', phase: 'APPROVAL',
+      evidence: JSON.stringify({ reason: 'to_auto_approve: every guardrail check passed clean' }),
+      user_id: 'system', logged_at: time.now(),
+    });
+    await ctx.db.update(T, request.ROWID, { status: 'APPROVED', approver_id: '', approver_name: 'Balance Audit', approved_at: time.now() });
+    await notify(ctx, {
+      userIds: [request.submitter_id], type: `${def.type}_APPROVED`, reference: request.request_no, email: true,
+      message: `${request.request_no} passed every guardrail check and was approved automatically. It is now being written to Zoho.`,
+    });
+    await push(ctx, request.ROWID);
   }
 
   async function approve(ctx, requestId) {

@@ -41,10 +41,6 @@ async function generate(ctx, requestId) {
       inserts.push({
         request_id: String(request.ROWID), line_id: String(l.ROWID), sku: l.sku, item_name: l.item_name,
         box_seq: i, code: crypto.randomUUID(), created_at: now,
-        // The transfer's own declared quantity *is* the Sent count -- there is
-        // nothing to scan at the source, only at the destination -- so a box
-        // counts as sent the moment its label is generated.
-        scanned_sent_at: now, scanned_sent_by: ctx.user ? ctx.user.name : 'system',
       });
     }
   }
@@ -169,8 +165,12 @@ async function scan(ctx, requestId, code, type) {
   if (!canHandle(ctx)) throw forbidden();
   if (!['sent', 'received'].includes(type)) throw badRequest('type must be "sent" or "received".');
   const { request } = await to.load(ctx, requestId);
-  const label = (await ctx.db.queryAll('to_qr_labels', `request_id = ${q(request.ROWID)} AND code = ${q(String(code || '').trim())}`))[0];
+  const allLabels = await ctx.db.queryAll('to_qr_labels', `request_id = ${q(request.ROWID)}`);
+  const label = allLabels.find((l) => l.code === String(code || '').trim());
   if (!label) throw conflict('That QR code is not one of the boxes generated for this transfer.');
+  if (type === 'received' && !allLabels.some((l) => l.scanned_sent_at)) {
+    throw conflict('No boxes have been scanned as Sent yet. Scan Sent first before scanning Received.');
+  }
   const atField = type === 'sent' ? 'scanned_sent_at' : 'scanned_received_at';
   const byField = type === 'sent' ? 'scanned_sent_by' : 'scanned_received_by';
   if (label[atField]) throw conflict(`This box was already scanned (${type}) ${label[atField]}.`);

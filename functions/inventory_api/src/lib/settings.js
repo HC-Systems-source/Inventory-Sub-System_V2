@@ -36,6 +36,7 @@ const DEFAULTS = {
   to_send_custom_fields: { value: 'true', help: 'Send Sub-Reason, For SO # and Created by to Zoho as custom fields — confirmed live as cf_reason, cf_for_order and cf_create_by (different api_names than Inventory Adjustment\'s, and NOT cf_sub_reason/cf_for_so). Sub-Reason is fed from the request\'s own Reason label (a fixed Zoho dropdown); Created by only sends when the submitter has a zoho_staff_name mapped in Users & Roles' },
   to5_roundtrip_days: { value: '30', help: 'TO-5: a transfer back the other way within this many days needs approval' },
   to6_floating_days: { value: '3', help: 'TO-6: transfers still in transit after this many days are listed and notified' },
+  to_auto_approve: { value: 'false', help: 'Automatically approve a Transfer Order the moment it passes every guardrail check clean (no block, nothing flagged for approval either) and push it straight to Zoho, skipping the wait for a human Approver. A TO that is blocked, or that has anything flagged (even non-blocking), still waits for one as usual' },
   draft_bill_qty_basis: { value: 'received', help: 'OPEN-6: draft Bill quantity basis: received or ordered' },
   po5_bill_days: { value: '7', help: 'PO-5 (Balance Audit): received with no Bill, older than N days' },
   po5_receive_days: { value: '14', help: 'PO-5 (Balance Audit): not received, PO older than N days' },
