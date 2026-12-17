@@ -142,6 +142,7 @@ async function clear(ctx) {
   const findingIds = await drop('findings', isSample.findings);
   await drop('ia_lines', (r) => iaIds.has(String(r.request_id)));
   await drop('to_lines', (r) => toIds.has(String(r.request_id)));
+  await drop('to_qr_labels', (r) => toIds.has(String(r.request_id)));
   const ofRequest = (r) => (r.request_type === 'IA' ? iaIds : r.request_type === 'TO' ? toIds : new Set()).has(String(r.request_id));
   await drop('guardrail_audit_log', ofRequest);
   await drop('zoho_push_log', ofRequest);

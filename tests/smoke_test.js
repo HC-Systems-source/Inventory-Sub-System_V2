@@ -707,6 +707,32 @@ async function expectOk(res, label) {
   assert.deepStrictEqual(sentLine.from_storages, [{ storage_id: '9001', out_quantity: 3 }]);
   assert.deepStrictEqual(sentLine.to_storages, [{ storage_id: '9002', in_quantity: 3 }]);
   assert.strictEqual(zoho.adjustments[0].line_items[0].storages, undefined, 'no bin chosen, none sent');
+
+  // QR box labels: one per unit on the line (qty 3 -> 3 boxes), scanned once
+  // while packing (Sent) and again on arrival (Received). Counting boxes this
+  // way never depends on a photo showing every item clearly.
+  r = await expectOk(await call('GET', `/api/to/requests/${toId}/qr-labels`), 'qr labels before generate');
+  assert.deepStrictEqual(r.labels, [], 'no boxes until generated');
+  r = await expectOk(await call('POST', `/api/to/requests/${toId}/qr-labels/generate`), 'generate qr labels');
+  assert.strictEqual(r.labels.length, 3, 'qty 3 makes 3 boxes');
+  assert.deepStrictEqual(r.tally, [{ sku: 'SOFA-GRY', item_name: '', expected: 3, sent: 0, received: 0 }]);
+  const again = await expectOk(await call('POST', `/api/to/requests/${toId}/qr-labels/generate`), 'generate is idempotent');
+  assert.deepStrictEqual(again.labels.map((l) => l.code).sort(), r.labels.map((l) => l.code).sort(), 'a second generate does not make new boxes');
+  const codes = r.labels.map((l) => l.code);
+  r = await expectOk(await call('POST', `/api/to/requests/${toId}/qr-labels/scan`, { code: codes[0], type: 'sent' }), 'scan box 1 sent');
+  assert.strictEqual(r.tally[0].sent, 1);
+  await expectOk(await call('POST', `/api/to/requests/${toId}/qr-labels/scan`, { code: codes[1], type: 'sent' }), 'scan box 2 sent');
+  r = await expectOk(await call('POST', `/api/to/requests/${toId}/qr-labels/scan`, { code: codes[2], type: 'sent' }), 'scan box 3 sent');
+  assert.strictEqual(r.tally[0].sent, 3, 'all 3 boxes scanned sent');
+  res = await call('POST', `/api/to/requests/${toId}/qr-labels/scan`, { code: codes[0], type: 'sent' });
+  assert.strictEqual(res.status, 409, 'the same box cannot be scanned Sent twice');
+  res = await call('POST', `/api/to/requests/${toId}/qr-labels/scan`, { code: 'not-a-real-code', type: 'received' });
+  assert.strictEqual(res.status, 409, 'an unrecognized code is rejected');
+  await expectOk(await call('POST', `/api/to/requests/${toId}/qr-labels/scan`, { code: codes[0], type: 'received' }), 'box 1 also scanned received, independent of sent');
+  r = await expectOk(await call('GET', `/api/to/requests/${toId}/qr-labels`), 'qr tally after partial receive');
+  assert.strictEqual(r.tally[0].sent, 3);
+  assert.strictEqual(r.tally[0].received, 1, 'sent and received are tracked separately per box');
+
   // Receipt is now a claim -> Approver-confirms flow, not instant: claiming
   // receipt only moves it to RECEIPT_REVIEW, with an optional photo that is
   // pushed to Zoho as an attachment once an Approver (not the claimant) confirms.

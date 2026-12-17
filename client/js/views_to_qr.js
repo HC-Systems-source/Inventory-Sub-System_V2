@@ -1,0 +1,109 @@
+/* QR box labels for a Transfer Order: generate one label per box, then scan
+   them while packing (Sent) and again on arrival (Received). Counting boxes
+   this way is reliable even for a single bulky item per box, which a photo a
+   person (or an AI) has to count by eye is not. */
+(function () {
+  const { esc, $, $$, pageHead, setView, toast, act, table } = UI;
+
+  function tallyTable(tally) {
+    return table(['SKU', 'Item name', ['Expected', 'num'], ['Sent', 'num'], ['Received', 'num']],
+      tally.map((t) => `<tr><td><b>${esc(t.sku)}</b></td><td>${esc(t.item_name)}</td><td class="num">${t.expected}</td><td class="num">${t.sent}</td><td class="num">${t.received}</td></tr>`),
+      'No boxes generated yet.');
+  }
+
+  async function labels(id) {
+    setView('<p class="muted">Loading…</p>');
+    const r = await API.get(`/to/requests/${id}`);
+    const req = r.request;
+    const back = [`#/to/${id}`, req.request_no];
+
+    async function render() {
+      const data = await API.get(`/to/requests/${id}/qr-labels`);
+      if (!data.labels.length) {
+        setView(`${pageHead(`QR boxes — ${esc(req.request_no)}`, { back })}
+          <div class="card"><p class="muted">No boxes generated yet. One QR label is made per unit on each line — a line with qty 5 gets 5 boxes, one per physical box.</p>
+          <button class="btn btn-ok" id="genBtn">Generate QR Codes</button></div>`);
+        $('#genBtn').addEventListener('click', () => act($('#genBtn'), async () => { await API.post(`/to/requests/${id}/qr-labels/generate`); await render(); }));
+        return;
+      }
+      const cards = data.labels.map((l) => `<div class="qr-box"><canvas data-code="${esc(l.code)}"></canvas>
+          <div class="qr-cap"><b>${esc(l.sku)}</b><br>${esc(l.item_name)}<br>Box ${l.box_seq}${l.scanned_sent_at ? ' · Sent' : ''}${l.scanned_received_at ? ' · Received' : ''}</div></div>`).join('');
+      setView(`${pageHead(`QR boxes — ${esc(req.request_no)}`, { back, actions: `<a class="btn" href="#/to/${id}/scan">Scan boxes</a> <button class="btn btn-plain" id="printBtn">Print</button>` })}
+        <div class="card"><h2>Tally</h2>${tallyTable(data.tally)}</div>
+        <h2>Box labels</h2><div class="qr-grid">${cards}</div>`);
+      $$('canvas[data-code]').forEach((c) => window.QRCode.toCanvas(c, c.dataset.code, { width: 128, margin: 1 }, () => {}));
+      $('#printBtn').addEventListener('click', () => window.print());
+    }
+    await render();
+  }
+
+  async function scan(id) {
+    const r = await API.get(`/to/requests/${id}`);
+    const req = r.request;
+    setView(`${pageHead(`Scan boxes — ${esc(req.request_no)}`, { back: [`#/to/${id}/qr`, req.request_no] })}
+      <div class="card">
+        <label for="scanType">Scanning</label>
+        <select id="scanType"><option value="sent">Packing at source (Sent)</option><option value="received">Arrived at destination (Received)</option></select>
+        <div class="scan-wrap"><video id="scanVideo" playsinline muted></video><canvas id="scanCanvas" class="hidden"></canvas></div>
+        <p id="scanMsg" class="muted">Point the camera at a box's QR label.</p>
+      </div>
+      <div class="card"><h2>Tally</h2><div id="scanTally"></div></div>`);
+
+    const video = $('#scanVideo');
+    const canvas = $('#scanCanvas');
+    const ctx2d = canvas.getContext('2d');
+    let stream = null;
+    let scanning = false;
+    let busy = false;
+
+    async function refreshTally() {
+      const data = await API.get(`/to/requests/${id}/qr-labels`);
+      $('#scanTally').innerHTML = tallyTable(data.tally);
+    }
+    await refreshTally();
+
+    function stop() {
+      scanning = false;
+      if (stream) stream.getTracks().forEach((t) => t.stop());
+    }
+
+    async function tick() {
+      if (!scanning) return;
+      if (video.readyState === video.HAVE_ENOUGH_DATA && !busy) {
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        ctx2d.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const img = ctx2d.getImageData(0, 0, canvas.width, canvas.height);
+        const found = window.jsQR(img.data, img.width, img.height);
+        if (found && found.data) {
+          busy = true;
+          try {
+            await API.post(`/to/requests/${id}/qr-labels/scan`, { code: found.data, type: $('#scanType').value });
+            toast('Box scanned.');
+            await refreshTally();
+          } catch (e) {
+            toast(e.message, true);
+          } finally {
+            // A brief pause so the same box held in frame isn't read again immediately.
+            setTimeout(() => { busy = false; }, 1200);
+          }
+        }
+      }
+      if (scanning) requestAnimationFrame(tick);
+    }
+
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+      video.srcObject = stream;
+      await video.play();
+      scanning = true;
+      requestAnimationFrame(tick);
+    } catch (e) {
+      $('#scanMsg').textContent = `Could not access the camera: ${e.message}`;
+    }
+
+    window.addEventListener('hashchange', stop, { once: true });
+  }
+
+  window.ToQrViews = { labels, scan };
+})();

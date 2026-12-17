@@ -7,6 +7,7 @@ const { investigate } = require('../services/investigation');
 const { OPEN_FINDING } = require('../guardrails/common');
 const ia = require('../services/ia_service');
 const to = require('../services/to_service');
+const toQr = require('../services/to_qr_service');
 const findings = require('../services/findings_service');
 const explain = require('../services/explain');
 const { floatingTransfers } = require('../services/jobs_service');
@@ -184,6 +185,13 @@ r.post('/to/requests/:id/confirm-receipt', wrap(async (req, res) => {
 r.post('/to/requests/:id/approve-receipt', wrap(async (req, res) => res.json(await to.approveReceipt(req.ctx, req.params.id))));
 r.post('/to/requests/:id/reject-receipt', wrap(async (req, res) => res.json(await to.rejectReceipt(req.ctx, req.params.id, (req.body || {}).notes))));
 r.get('/to/open', wrap(async (req, res) => res.json({ rows: await floatingTransfers(req.ctx), all: await to.list(req.ctx, 'open') })));
+
+r.get('/to/requests/:id/qr-labels', wrap(async (req, res) => res.json(await toQr.list(req.ctx, req.params.id))));
+r.post('/to/requests/:id/qr-labels/generate', wrap(async (req, res) => res.json(await toQr.generate(req.ctx, req.params.id))));
+r.post('/to/requests/:id/qr-labels/scan', wrap(async (req, res) => {
+  const b = req.body || {};
+  res.json(await toQr.scan(req.ctx, req.params.id, b.code, b.type));
+}));
 
 // ---- Findings (IA / TO / PO / SR inboxes) ----
 r.get('/findings', wrap(async (req, res) => res.json({ rows: await findings.list(req.ctx, { module: req.query.module, status: req.query.status }) })));

@@ -605,3 +605,15 @@ input, select, textarea { border-radius: var(--radius-sm); }
 .chart-cols .d { font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .chart-key { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 12px; font-size: 12px; color: var(--muted); }
 .chart-key span { display: inline-flex; align-items: center; gap: 6px; }
+
+/* ---------- TO QR box labels ---------- */
+.qr-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 14px; }
+.qr-box { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 10px; text-align: center; }
+.qr-box canvas { width: 100%; height: auto; }
+.qr-cap { margin-top: 6px; font-size: 12px; line-height: 1.4; color: var(--ink-2); }
+@media print {
+  .side, .topbar, .page-head .page-actions, .tabs, h2 + .table-tools { display: none !important; }
+  .qr-box { break-inside: avoid; }
+}
+.scan-wrap { position: relative; max-width: 480px; margin: 10px 0; border-radius: 10px; overflow: hidden; background: #000; }
+.scan-wrap video { width: 100%; display: block; }
