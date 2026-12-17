@@ -617,3 +617,6 @@ input, select, textarea { border-radius: var(--radius-sm); }
 }
 .scan-wrap { position: relative; max-width: 480px; margin: 10px 0; border-radius: 10px; overflow: hidden; background: #000; }
 .scan-wrap video { width: 100%; display: block; }
+.scan-mode-banner { margin: 8px 0; padding: 8px 12px; border-radius: var(--radius-sm); font-weight: 700; text-align: center; }
+.scan-mode-banner.sent { background: var(--info-bg); color: var(--info); }
+.scan-mode-banner.received { background: var(--ok-bg); color: var(--ok); }

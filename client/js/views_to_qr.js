@@ -44,13 +44,19 @@
     await render();
   }
 
-  async function scan(id) {
+  async function scan(id, presetStage) {
     const r = await API.get(`/to/requests/${id}`);
     const req = r.request;
+    // Default to whichever side actually makes sense for where the transfer is
+    // right now, so a link from the TO page never lands on the wrong mode --
+    // scanning a receipt as "Sent" (or vice versa) silently counts it on the
+    // wrong side instead of erroring, which is easy to miss.
+    const stage = presetStage || (['PUSHED', 'RECEIPT_REVIEW'].includes(req.status) ? 'received' : 'sent');
     setView(`${pageHead(`Scan boxes — ${esc(req.request_no)}`, { back: [`#/to/${id}/qr`, req.request_no] })}
       <div class="card">
         <label for="scanType">Scanning</label>
         <select id="scanType"><option value="sent">Packing at source (Sent)</option><option value="received">Arrived at destination (Received)</option></select>
+        <p id="scanModeBanner" class="scan-mode-banner"></p>
         <div class="scan-wrap"><video id="scanVideo" playsinline muted></video><canvas id="scanCanvas" class="hidden"></canvas></div>
         <p id="scanMsg" class="muted">Point the camera at a box's QR label.</p>
         <button class="btn btn-plain" id="finishBtn">Finish scanning</button>
@@ -63,6 +69,17 @@
     let stream = null;
     let scanning = false;
     let busy = false;
+
+    function updateModeBanner() {
+      const v = $('#scanType').value;
+      $('#scanModeBanner').textContent = v === 'received'
+        ? 'Scanning as RECEIVED (arrival at destination)'
+        : 'Scanning as SENT (packing at source)';
+      $('#scanModeBanner').className = `scan-mode-banner ${v}`;
+    }
+    $('#scanType').value = stage;
+    updateModeBanner();
+    $('#scanType').addEventListener('change', updateModeBanner);
 
     async function refreshTally() {
       const data = await API.get(`/to/requests/${id}/qr-labels`);
