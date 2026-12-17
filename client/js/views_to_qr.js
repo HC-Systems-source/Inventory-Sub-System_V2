@@ -29,8 +29,8 @@
       const cards = data.labels.map((l) => `<div class="qr-box"><img data-code="${esc(l.code)}" alt="QR code for box ${l.box_seq}">
           <div class="qr-cap"><b>${esc(l.sku)}</b><br>${esc(l.item_name)}<br>Box ${l.box_seq}${l.scanned_sent_at ? ' · Sent' : ''}${l.scanned_received_at ? ' · Received' : ''}</div></div>`).join('');
       setView(`${pageHead(`QR boxes — ${esc(req.request_no)}`, { back, actions: `<a class="btn" href="#/to/${id}/scan">Scan boxes</a> <button class="btn btn-plain" id="printBtn">Print</button>` })}
-        <div class="card"><h2>Tally</h2>${tallyTable(data.tally)}</div>
-        <h2>Box labels</h2><div class="qr-grid">${cards}</div>`);
+        <div class="card print-hide"><h2>Tally</h2>${tallyTable(data.tally)}</div>
+        <h2 class="print-hide">Box labels</h2><div class="qr-grid">${cards}</div>`);
       $$('img[data-code]').forEach((img) => {
         const qr = window.qrcode(0, 'M');
         qr.addData(img.dataset.code);

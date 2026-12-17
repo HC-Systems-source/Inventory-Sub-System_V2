@@ -612,7 +612,9 @@ input, select, textarea { border-radius: var(--radius-sm); }
 .qr-box img { width: 100%; height: auto; image-rendering: pixelated; }
 .qr-cap { margin-top: 6px; font-size: 12px; line-height: 1.4; color: var(--ink-2); }
 @media print {
-  .side, .topbar, .page-head .page-actions, .tabs, h2 + .table-tools { display: none !important; }
+  /* Only the QR labels themselves print -- no nav chrome, page title, Tally
+     card or headings, matching a label print (not a page screenshot). */
+  .side, .topbar, .back, .page-head, .print-hide, .tabs, h2 + .table-tools { display: none !important; }
   .qr-box { break-inside: avoid; }
 }
 .scan-wrap { position: relative; max-width: 480px; margin: 10px 0; border-radius: 10px; overflow: hidden; background: #000; }
