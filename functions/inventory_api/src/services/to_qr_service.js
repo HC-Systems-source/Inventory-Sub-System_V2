@@ -10,6 +10,7 @@ const { q, inList } = require('../lib/db');
 const time = require('../lib/time');
 const { forbidden, conflict, badRequest } = require('../lib/errors');
 const { OPEN_FINDING } = require('../guardrails/common');
+const { notify } = require('../lib/notify');
 const to = require('./to_service');
 const findings = require('./findings_service');
 
@@ -86,9 +87,11 @@ async function finish(ctx, requestId, stage) {
   const existing = await ctx.db.queryAll('findings', `dedup_key IN ${inList(keys)}`);
   const byKey = new Map(existing.map((e) => [e.dedup_key, e]));
   const toFlag = [];
+  let totalTarget = 0;
   for (const t of tally) {
     const actual = stage === 'sent' ? t.sent : t.received;
     const target = stage === 'sent' ? t.expected : t.sent;
+    totalTarget += target;
     const open = byKey.get(dedupKeyFor(findingType, request.ROWID, t.sku));
     if (actual < target) {
       toFlag.push({
@@ -106,7 +109,53 @@ async function finish(ctx, requestId, stage) {
     }
   }
   if (toFlag.length) await findings.ingest(ctx, { run_id: `TO-QR-${request.ROWID}-${stage}-${Date.now()}`, findings: toFlag });
-  return { ...(await list(ctx, requestId)), mismatches: toFlag.length };
+  // totalTarget > 0 guards against a vacuous "match" when nothing has been
+  // sent yet (0 received meeting a 0 target is not a completed transfer).
+  let autoCompleted = null;
+  if (stage === 'received' && !toFlag.length && totalTarget > 0) autoCompleted = await autoCompleteIfMatched(ctx, request);
+  return { ...(await list(ctx, requestId)), mismatches: toFlag.length, auto_completed: autoCompleted };
+}
+
+// Every box's QR code matching on arrival is itself the proof a human photo
+// claim + a second Approver's confirm exists to establish -- so once Received
+// fully matches Sent, the transfer is completed the same way approveReceipt
+// does (Zoho markTransferred, then verify), just triggered by the scan match
+// instead of waiting on that two-person round trip. Only runs for a transfer
+// that already has boxes generated and is at a stage where completing it
+// makes sense (PUSHED, or RECEIPT_REVIEW if a photo claim was also made).
+async function autoCompleteIfMatched(ctx, request) {
+  if (!['PUSHED', 'RECEIPT_REVIEW'].includes(request.status)) return null;
+  let outcome = null;
+  await to.withClaim(ctx, request, async () => {
+    const { request: live } = await to.load(ctx, request.ROWID);
+    if (!['PUSHED', 'RECEIPT_REVIEW'].includes(live.status)) return;
+    const actorName = ctx.user ? ctx.user.name : 'Balance Audit';
+    const today = time.today();
+    const payload = { zoho_to_id: live.zoho_to_id, date: today };
+    let res;
+    try {
+      res = await ctx.zoho.markTransferred(live.zoho_to_id, today);
+    } catch (e) {
+      await to.logPush(ctx, live, 'MARK_TRANSFERRED', payload, { message: e.message, body: e.body }, 0, 'FAILED');
+      outcome = 'failed';
+      return;
+    }
+    await to.logPush(ctx, live, 'MARK_TRANSFERRED', payload, res, 0, 'OK');
+    const t = await ctx.zoho.getTransfer(live.zoho_to_id);
+    const ok = String(t.status || '').toLowerCase() === 'transferred';
+    await ctx.db.update('to_requests', live.ROWID, {
+      status: ok ? 'TRANSFERRED' : 'VERIFY_FAILED', zoho_status: t.status || '',
+      transferred_at: time.now(), received_by: live.receipt_claimed_by || actorName,
+      receipt_approved_by: `${actorName} (auto via QR match)`,
+      last_error: ok ? '' : `After receipt Zoho status is ${t.status}`,
+    });
+    outcome = ok ? 'transferred' : 'verify_failed';
+    await notify(ctx, {
+      userIds: [live.submitter_id], type: 'TO_RECEIVED', reference: live.request_no,
+      message: `${live.request_no} was automatically marked Transferred -- every scanned box matched on arrival.`,
+    });
+  });
+  return outcome;
 }
 
 // `type` is 'sent' (scanned while packing at the source) or 'received'

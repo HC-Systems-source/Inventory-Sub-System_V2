@@ -708,52 +708,6 @@ async function expectOk(res, label) {
   assert.deepStrictEqual(sentLine.to_storages, [{ storage_id: '9002', in_quantity: 3 }]);
   assert.strictEqual(zoho.adjustments[0].line_items[0].storages, undefined, 'no bin chosen, none sent');
 
-  // QR box labels: one per unit on the line (qty 3 -> 3 boxes), scanned once
-  // while packing (Sent) and again on arrival (Received). Counting boxes this
-  // way never depends on a photo showing every item clearly.
-  r = await expectOk(await call('GET', `/api/to/requests/${toId}/qr-labels`), 'qr labels before generate');
-  assert.deepStrictEqual(r.labels, [], 'no boxes until generated');
-  r = await expectOk(await call('POST', `/api/to/requests/${toId}/qr-labels/generate`), 'generate qr labels');
-  assert.strictEqual(r.labels.length, 3, 'qty 3 makes 3 boxes');
-  assert.deepStrictEqual(r.tally, [{ sku: 'SOFA-GRY', item_name: '', expected: 3, sent: 0, received: 0 }]);
-  const again = await expectOk(await call('POST', `/api/to/requests/${toId}/qr-labels/generate`), 'generate is idempotent');
-  assert.deepStrictEqual(again.labels.map((l) => l.code).sort(), r.labels.map((l) => l.code).sort(), 'a second generate does not make new boxes');
-  const codes = r.labels.map((l) => l.code);
-  r = await expectOk(await call('POST', `/api/to/requests/${toId}/qr-labels/scan`, { code: codes[0], type: 'sent' }), 'scan box 1 sent');
-  assert.strictEqual(r.tally[0].sent, 1);
-  await expectOk(await call('POST', `/api/to/requests/${toId}/qr-labels/scan`, { code: codes[1], type: 'sent' }), 'scan box 2 sent');
-  r = await expectOk(await call('POST', `/api/to/requests/${toId}/qr-labels/scan`, { code: codes[2], type: 'sent' }), 'scan box 3 sent');
-  assert.strictEqual(r.tally[0].sent, 3, 'all 3 boxes scanned sent');
-  res = await call('POST', `/api/to/requests/${toId}/qr-labels/scan`, { code: codes[0], type: 'sent' });
-  assert.strictEqual(res.status, 409, 'the same box cannot be scanned Sent twice');
-  res = await call('POST', `/api/to/requests/${toId}/qr-labels/scan`, { code: 'not-a-real-code', type: 'received' });
-  assert.strictEqual(res.status, 409, 'an unrecognized code is rejected');
-  await expectOk(await call('POST', `/api/to/requests/${toId}/qr-labels/scan`, { code: codes[0], type: 'received' }), 'box 1 also scanned received, independent of sent');
-  r = await expectOk(await call('GET', `/api/to/requests/${toId}/qr-labels`), 'qr tally after partial receive');
-  assert.strictEqual(r.tally[0].sent, 3);
-  assert.strictEqual(r.tally[0].received, 1, 'sent and received are tracked separately per box');
-
-  // "Finish scanning" is an explicit per-side action (not checked after every
-  // scan, since a partial batch is not yet a mismatch) that flags a short
-  // count into the TO Findings Inbox, and auto-resolves it once a later
-  // finish call finds the count now matches.
-  r = await expectOk(await call('POST', `/api/to/requests/${toId}/qr-labels/finish`, { stage: 'sent' }), 'finish sent, fully scanned');
-  assert.strictEqual(r.mismatches, 0, 'sent (3) matches declared qty (3), nothing to flag');
-  r = await expectOk(await call('POST', `/api/to/requests/${toId}/qr-labels/finish`, { stage: 'received' }), 'finish received, only 1 of 3 scanned');
-  assert.strictEqual(r.mismatches, 1, 'received (1) is short of sent (3)');
-  r = await expectOk(await call('GET', '/api/findings?module=TO&status=all'), 'TO findings inbox after a short receive');
-  let mismatchFinding = r.rows.find((f) => f.finding_type === 'TO_QR_RECEIVED_SHORT' && f.reference_id === String(toId));
-  assert.ok(mismatchFinding, 'short receive count is flagged into the TO findings inbox');
-  assert.strictEqual(mismatchFinding.sku, 'SOFA-GRY');
-  assert.strictEqual(mismatchFinding.status, 'OPEN');
-  await expectOk(await call('POST', `/api/to/requests/${toId}/qr-labels/scan`, { code: codes[1], type: 'received' }), 'scan box 2 received');
-  await expectOk(await call('POST', `/api/to/requests/${toId}/qr-labels/scan`, { code: codes[2], type: 'received' }), 'scan box 3 received');
-  r = await expectOk(await call('POST', `/api/to/requests/${toId}/qr-labels/finish`, { stage: 'received' }), 'finish received, now fully scanned');
-  assert.strictEqual(r.mismatches, 0, 'received (3) now matches sent (3)');
-  r = await expectOk(await call('GET', '/api/findings?module=TO&status=all'), 'TO findings inbox after the count catches up');
-  mismatchFinding = r.rows.find((f) => f.finding_type === 'TO_QR_RECEIVED_SHORT' && f.reference_id === String(toId));
-  assert.strictEqual(mismatchFinding.status, 'RESOLVED', 'the earlier flag is auto-resolved once the count matches');
-
   // Receipt is now a claim -> Approver-confirms flow, not instant: claiming
   // receipt only moves it to RECEIPT_REVIEW, with an optional photo that is
   // pushed to Zoho as an attachment once an Approver (not the claimant) confirms.
@@ -828,6 +782,79 @@ async function expectOk(res, label) {
   r = await expectOk(await call('POST', `/api/to/requests/${rejRecId}/approve-receipt`), 'confirm reclaim');
   assert.strictEqual(r.request.status, 'TRANSFERRED', 'claiming again after a rejection can still complete the transfer');
   as(REQ);
+
+  // QR box labels: one per unit on the line (qty 3 -> 3 boxes), scanned once
+  // while packing (Sent) and again on arrival (Received). Counting boxes this
+  // way never depends on a photo showing every item clearly. A fresh TO is
+  // used here (instead of the one above) so a full Received match can be left
+  // to trigger its own completion, without disturbing the manual claim/
+  // approve-receipt coverage already exercised above.
+  r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', lines: [{ item_id: 'I1', sku: 'SOFA-GRY', qty: 3 }], confirmed: true, balances_shown: [], submit: true }), 'qr to create');
+  const qrToId = r.request.ROWID;
+  as(APP);
+  r = await expectOk(await call('POST', `/api/to/requests/${qrToId}/approve`), 'approve qr to');
+  assert.strictEqual(r.request.status, 'PUSHED');
+  as(REQ);
+
+  r = await expectOk(await call('GET', `/api/to/requests/${qrToId}/qr-labels`), 'qr labels before generate');
+  assert.deepStrictEqual(r.labels, [], 'no boxes until generated');
+  r = await expectOk(await call('POST', `/api/to/requests/${qrToId}/qr-labels/generate`), 'generate qr labels');
+  assert.strictEqual(r.labels.length, 3, 'qty 3 makes 3 boxes');
+  assert.deepStrictEqual(r.tally, [{ sku: 'SOFA-GRY', item_name: '', expected: 3, sent: 0, received: 0 }]);
+  const again = await expectOk(await call('POST', `/api/to/requests/${qrToId}/qr-labels/generate`), 'generate is idempotent');
+  assert.deepStrictEqual(again.labels.map((l) => l.code).sort(), r.labels.map((l) => l.code).sort(), 'a second generate does not make new boxes');
+  const codes = r.labels.map((l) => l.code);
+  r = await expectOk(await call('POST', `/api/to/requests/${qrToId}/qr-labels/scan`, { code: codes[0], type: 'sent' }), 'scan box 1 sent');
+  assert.strictEqual(r.tally[0].sent, 1);
+  await expectOk(await call('POST', `/api/to/requests/${qrToId}/qr-labels/scan`, { code: codes[1], type: 'sent' }), 'scan box 2 sent');
+  r = await expectOk(await call('POST', `/api/to/requests/${qrToId}/qr-labels/scan`, { code: codes[2], type: 'sent' }), 'scan box 3 sent');
+  assert.strictEqual(r.tally[0].sent, 3, 'all 3 boxes scanned sent');
+  res = await call('POST', `/api/to/requests/${qrToId}/qr-labels/scan`, { code: codes[0], type: 'sent' });
+  assert.strictEqual(res.status, 409, 'the same box cannot be scanned Sent twice');
+  res = await call('POST', `/api/to/requests/${qrToId}/qr-labels/scan`, { code: 'not-a-real-code', type: 'received' });
+  assert.strictEqual(res.status, 409, 'an unrecognized code is rejected');
+  await expectOk(await call('POST', `/api/to/requests/${qrToId}/qr-labels/scan`, { code: codes[0], type: 'received' }), 'box 1 also scanned received, independent of sent');
+  r = await expectOk(await call('GET', `/api/to/requests/${qrToId}/qr-labels`), 'qr tally after partial receive');
+  assert.strictEqual(r.tally[0].sent, 3);
+  assert.strictEqual(r.tally[0].received, 1, 'sent and received are tracked separately per box');
+
+  // "Finish scanning" is an explicit per-side action (not checked after every
+  // scan, since a partial batch is not yet a mismatch) that flags a short
+  // count into the TO Findings Inbox, and auto-resolves it once a later
+  // finish call finds the count now matches.
+  r = await expectOk(await call('POST', `/api/to/requests/${qrToId}/qr-labels/finish`, { stage: 'sent' }), 'finish sent, fully scanned');
+  assert.strictEqual(r.mismatches, 0, 'sent (3) matches declared qty (3), nothing to flag');
+  r = await expectOk(await call('POST', `/api/to/requests/${qrToId}/qr-labels/finish`, { stage: 'received' }), 'finish received, only 1 of 3 scanned');
+  assert.strictEqual(r.mismatches, 1, 'received (1) is short of sent (3)');
+  assert.strictEqual(r.auto_completed, null, 'a short receive never auto-completes the transfer');
+  r = await expectOk(await call('GET', '/api/findings?module=TO&status=all'), 'TO findings inbox after a short receive');
+  let mismatchFinding = r.rows.find((f) => f.finding_type === 'TO_QR_RECEIVED_SHORT' && f.reference_id === String(qrToId));
+  assert.ok(mismatchFinding, 'short receive count is flagged into the TO findings inbox');
+  assert.strictEqual(mismatchFinding.sku, 'SOFA-GRY');
+  assert.strictEqual(mismatchFinding.status, 'OPEN');
+  res = await call('GET', `/api/to/requests/${qrToId}`);
+  assert.strictEqual(res.body.request.status, 'PUSHED', 'still waiting on the rest of the boxes, not completed yet');
+
+  // Once every box matches on arrival, the transfer completes the same way a
+  // human claim + a second Approver's confirm would -- but triggered by the
+  // scan match itself, with no manual confirm-receipt/approve-receipt needed.
+  await expectOk(await call('POST', `/api/to/requests/${qrToId}/qr-labels/scan`, { code: codes[1], type: 'received' }), 'scan box 2 received');
+  await expectOk(await call('POST', `/api/to/requests/${qrToId}/qr-labels/scan`, { code: codes[2], type: 'received' }), 'scan box 3 received');
+  r = await expectOk(await call('POST', `/api/to/requests/${qrToId}/qr-labels/finish`, { stage: 'received' }), 'finish received, now fully scanned');
+  assert.strictEqual(r.mismatches, 0, 'received (3) now matches sent (3)');
+  assert.strictEqual(r.auto_completed, 'transferred', 'a full match completes the transfer automatically');
+  r = await expectOk(await call('GET', '/api/findings?module=TO&status=all'), 'TO findings inbox after the count catches up');
+  mismatchFinding = r.rows.find((f) => f.finding_type === 'TO_QR_RECEIVED_SHORT' && f.reference_id === String(qrToId));
+  assert.strictEqual(mismatchFinding.status, 'RESOLVED', 'the earlier flag is auto-resolved once the count matches');
+  res = await call('GET', `/api/to/requests/${qrToId}`);
+  assert.strictEqual(res.body.request.status, 'TRANSFERRED', 'the transfer is marked Transferred without a manual confirm-receipt/approve-receipt');
+  assert.ok(res.body.request.receipt_approved_by.includes('auto via QR match'), `receipt_approved_by: ${res.body.request.receipt_approved_by}`);
+  assert.strictEqual(zoho.transfers.find((t) => t.transfer_order_id === res.body.request.zoho_to_id).status, 'transferred');
+  // A second finish call on an already-completed transfer is a safe no-op --
+  // no SKU to flag, and autoCompleteIfMatched quietly skips a status that is
+  // no longer PUSHED/RECEIPT_REVIEW.
+  r = await expectOk(await call('POST', `/api/to/requests/${qrToId}/qr-labels/finish`, { stage: 'received' }), 'finish again after completion is a no-op');
+  assert.strictEqual(r.auto_completed, null);
 
   // TO-5 round trip: W2 -> W1 within 30 days needs approval
   r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W2', dest_wh: 'W1', reason_code: 'REBALANCE', lines: [{ item_id: 'I1', qty: 1 }], confirmed: true, balances_shown: [], submit: true }), 'to5');

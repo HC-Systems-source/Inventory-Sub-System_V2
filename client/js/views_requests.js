@@ -762,6 +762,14 @@
     setView('<p class="muted">Loading…</p>');
     const d = await API.get(`/${mod}/requests/${id}`);
     const r = d.request;
+    // QR box tally, by SKU, so the Lines table can show Qty Sent / Qty
+    // Received next to the declared quantity -- only drawn in when boxes were
+    // actually generated for this transfer, so a TO that never used QR
+    // scanning looks exactly as it did before.
+    const qrTally = mod === 'to' ? await API.get(`/to/requests/${id}/qr-labels`).catch(() => ({ tally: [] })) : { tally: [] };
+    const qrBySku = new Map((qrTally.tally || []).map((t) => [t.sku, t]));
+    const hasQr = qrBySku.size > 0;
+    const qrCols = (sku) => { const t = qrBySku.get(sku) || { sent: 0, received: 0 }; return `<td class="num">${t.sent}</td><td class="num">${t.received}</td>`; };
     const mine = String(r.submitter_id) === String(S.me.id);
     let lastCheck = null;
     try { lastCheck = r.last_check ? JSON.parse(r.last_check) : null; } catch (e) { /* ignore */ }
@@ -777,7 +785,7 @@
     const lines = d.lines.flatMap((l, i) => (mod === 'ia'
       ? [`<tr><td>${i + 1}</td><td class="nowrap"><b>${esc(l.sku || '—')}</b></td><td>${esc(l.item_name || '—')}</td><td class="num">${esc(l.qty)}</td><td>${bin(l.bin_id)}</td><td class="num">${num(l.bin_qty)}</td></tr>`,
         ...(checkedLines && l.validation_status ? [snapshot(l)] : [])]
-      : [`<tr><td>${i + 1}</td><td class="nowrap"><b>${esc(l.sku || '—')}</b></td><td>${esc(l.item_name || '—')}</td><td class="num">${esc(l.qty)}</td><td>${bin(l.source_bin)}</td><td>${bin(l.dest_bin)}</td></tr>`]));
+      : [`<tr><td>${i + 1}</td><td class="nowrap"><b>${esc(l.sku || '—')}</b></td><td>${esc(l.item_name || '—')}</td><td class="num">${esc(l.qty)}</td><td>${bin(l.source_bin)}</td><td>${bin(l.dest_bin)}</td>${hasQr ? qrCols(l.sku) : ''}</tr>`]));
 
     // Least destructive on the left, the main action on the right.
     const canDelete = has('ADMIN') || !!(S.me && S.me.can_delete_requests);
@@ -837,7 +845,7 @@
         ${r.receipt_rejected_notes && r.status === 'PUSHED' ? `<dt>Last receipt claim rejected</dt><dd>${esc(r.receipt_rejected_notes)}</dd>` : ''}
         ${r.received_by ? `<dt>Received by</dt><dd>${esc(r.received_by)}${r.receipt_approved_by ? `, confirmed by ${esc(r.receipt_approved_by)}` : ''} · ${dt(r.transferred_at)}${receiptPhoto(r)}</dd>` : ''}
       </dl></div>
-      <h2>Lines</h2>${table(mod === 'ia' ? [['#', 'col-n'], 'SKU', 'Item name', ['Qty', 'num'], 'Bin', ['Bin qty', 'num']] : [['#', 'col-n'], 'SKU', 'Item name', ['Qty', 'num'], 'Source bin', 'Destination bin'], lines)}
+      <h2>Lines</h2>${table(mod === 'ia' ? [['#', 'col-n'], 'SKU', 'Item name', ['Qty', 'num'], 'Bin', ['Bin qty', 'num']] : [['#', 'col-n'], 'SKU', 'Item name', ['Qty', 'num'], 'Source bin', 'Destination bin', ...(hasQr ? [['Qty Sent', 'num'], ['Qty Received', 'num']] : [])], lines)}
       ${d.why_blocked ? `<div class="card inv"><div class="inv-head"><h2>Why this was stopped</h2></div><p class="inv-say bad">${esc(d.why_blocked)}</p></div>` : ''}
       <h2>Checks</h2>${checksSection(d.audit)}
       <h2>Timeline</h2>${timelineSection(r, mod, d.audit)}

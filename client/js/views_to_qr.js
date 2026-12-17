@@ -84,17 +84,28 @@
     async function refreshTally() {
       const data = await API.get(`/to/requests/${id}/qr-labels`);
       $('#scanTally').innerHTML = tallyTable(data.tally);
+      return data;
     }
     await refreshTally();
 
-    $('#finishBtn').addEventListener('click', () => act($('#finishBtn'), async () => {
-      const stage = $('#scanType').value;
+    // Once every generated box has been scanned for the active side, there is
+    // nothing left to point the camera at -- finish automatically (same check
+    // as the manual button) and head back to the transfer instead of leaving
+    // the camera running on an already-complete scan.
+    async function finishAndClose(stage) {
+      stop();
       const r = await API.post(`/to/requests/${id}/qr-labels/finish`, { stage });
-      await refreshTally();
-      toast(r.mismatches
-        ? `${r.mismatches} SKU${r.mismatches === 1 ? '' : 's'} short — flagged to the TO Findings Inbox for review.`
-        : 'All boxes accounted for. Nothing to flag.', !!r.mismatches);
-    }));
+      let msg;
+      if (r.mismatches) msg = `${r.mismatches} SKU${r.mismatches === 1 ? '' : 's'} short — flagged to the TO Findings Inbox for review.`;
+      else if (r.auto_completed === 'transferred') msg = 'All boxes matched on arrival — transfer marked as Transferred.';
+      else if (r.auto_completed === 'verify_failed') msg = 'All boxes matched, but Zoho did not confirm Transferred — check the transfer page.';
+      else if (r.auto_completed === 'failed') msg = 'All boxes matched, but marking it Transferred in Zoho failed — check the transfer page.';
+      else msg = 'All boxes accounted for.';
+      toast(msg, !!r.mismatches || (r.auto_completed && r.auto_completed !== 'transferred'));
+      setTimeout(() => { window.location.hash = `#/to/${id}`; }, 1500);
+    }
+
+    $('#finishBtn').addEventListener('click', () => act($('#finishBtn'), () => finishAndClose($('#scanType').value)));
 
     function stop() {
       scanning = false;
@@ -111,10 +122,13 @@
         const found = window.jsQR(img.data, img.width, img.height);
         if (found && found.data) {
           busy = true;
+          const stageNow = $('#scanType').value;
           try {
-            await API.post(`/to/requests/${id}/qr-labels/scan`, { code: found.data, type: $('#scanType').value });
+            await API.post(`/to/requests/${id}/qr-labels/scan`, { code: found.data, type: stageNow });
             toast('Box scanned.');
-            await refreshTally();
+            const data = await refreshTally();
+            const complete = data.tally.length > 0 && data.tally.every((t) => (stageNow === 'sent' ? t.sent >= t.expected : t.received >= t.sent));
+            if (complete) { await finishAndClose(stageNow); return; }
           } catch (e) {
             toast(e.message, true);
           } finally {
