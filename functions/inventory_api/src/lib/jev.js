@@ -51,25 +51,26 @@ function buildPayload({ request, lines, stage, photos, model }) {
     photoKeys.push(key);
   });
 
-  const photoList = photoKeys.join(', ');
   const stageLabel = stage === 'dispatch' ? 'dispatch (packing at source warehouse)' : 'receiving (arrival at destination warehouse)';
   const questions = {};
   grouped.forEach((g, idx) => {
-    const label = g.item_name ? `${g.sku} (${g.item_name})` : g.sku;
+    // Keep image asset placeholders ONLY in state.photos (not repeated inside
+    // instructions), because TypeSafe performs string replacement on every
+    // occurrence of an asset key -- repeating keys duplicates the image tokens.
     questions[`sku_${idx}`] = {
       type: 'noul',
-      instructions: `Look at all uploaded ${stageLabel} photos (${photoList}). Do the visible box or product labels show SKU "${g.sku}"${g.item_name ? ` (${g.item_name})` : ''}?`,
+      instructions: `Inspect the uploaded ${stageLabel} photo(s) in state.photos. Does any visible carton, sticker, barcode label, or product marking show the SKU "${g.sku}"?`,
       criteria: {
-        true: `At least one photo clearly shows a label, sticker, or product matching SKU "${g.sku}"${g.item_name ? ` (${g.item_name})` : ''}.`,
-        false: `SKU "${g.sku}" is not visible, unreadable, or the label shows a different SKU.`,
+        true: `A visible label, sticker, or box marking matches SKU "${g.sku}" (ignore minor case, spacing, or hyphen differences; product name/description does not need to match word-for-word).`,
+        false: `No visible label matches SKU "${g.sku}", the label clearly shows a different SKU code, or the SKU text is unreadable.`,
       },
     };
     questions[`qty_${idx}`] = {
       type: 'noul',
-      instructions: `Look across all uploaded ${stageLabel} photos (${photoList}). Does the total visible quantity of ${label} match the expected quantity of ${g.expected_qty}?`,
+      instructions: `Inspect the uploaded ${stageLabel} photo(s) in state.photos. Is the quantity of SKU "${g.sku}" shown consistent with the expected quantity of ${g.expected_qty}?`,
       criteria: {
-        true: `The combined visible boxes or units for ${label} across the photos account for ${g.expected_qty} unit(s).`,
-        false: `Fewer or more than ${g.expected_qty} unit(s) of ${label} are shown, or the quantity cannot be confirmed.`,
+        true: `The visible boxes/units for SKU "${g.sku}" — or the printed quantity on the label/carton (e.g. QTY ${g.expected_qty}) — are consistent with ${g.expected_qty} unit(s). Note: multiple photos may show different angles or close-ups of the same box(es), not extra units.`,
+        false: `The photo(s) clearly show a different quantity than ${g.expected_qty} (too few or too many units/boxes, or a label stating a different quantity).`,
       },
     };
   });
@@ -81,7 +82,7 @@ function buildPayload({ request, lines, stage, photos, model }) {
       state: {
         stage,
         transfer_order: request.request_no || String(request.ROWID || ''),
-        expected_items: grouped,
+        expected_items: grouped.map((g) => ({ sku: g.sku, expected_qty: g.expected_qty })),
         photos: photoKeys,
       },
       assets,
@@ -146,6 +147,9 @@ async function verifyPhotos(ctx, { request, lines, stage, photos }) {
     const qtyProb = Math.round(readProb(answers[`qty_${idx}`]) * 1000) / 1000;
     const skuMatch = skuProb >= threshold;
     const qtyMatch = qtyProb >= threshold;
+    const mismatchReason = skuMatch && qtyMatch
+      ? ''
+      : (!skuMatch && !qtyMatch ? 'SKU & Qty mismatch' : (!skuMatch ? 'SKU mismatch' : 'Qty mismatch'));
     return {
       sku: g.sku,
       item_name: g.item_name,
@@ -155,6 +159,7 @@ async function verifyPhotos(ctx, { request, lines, stage, photos }) {
       sku_match: skuMatch,
       qty_match: qtyMatch,
       matched: skuMatch && qtyMatch,
+      mismatch_reason: mismatchReason,
     };
   });
   const allMatched = results.length > 0 && results.every((r) => r.matched);

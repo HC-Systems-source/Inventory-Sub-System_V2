@@ -804,10 +804,26 @@
     function stageCard(stage, title, sub, editable, lockHint) {
       const st = (photoData && photoData[stage]) || { photos: [], latest_check: null, is_current: false, matched: false };
       const latest = st.latest_check;
+      const mismatchLabel = (x) => {
+        if (x.matched) return pill('MATCH', 'Match');
+        if (!x.sku_match && !x.qty_match) return pill('MISMATCH', 'SKU & Qty mismatch');
+        if (!x.sku_match) return pill('MISMATCH', 'SKU mismatch');
+        return pill('MISMATCH', 'Qty mismatch');
+      };
+      const stageBadgeLabel = () => {
+        if (!latest || latest.status !== 'MISMATCH') return 'Jev mismatch';
+        const bad = (latest.results || []).filter((x) => !x.matched);
+        const skuBad = bad.some((x) => !x.sku_match);
+        const qtyBad = bad.some((x) => !x.qty_match);
+        if (skuBad && qtyBad) return 'SKU & Qty mismatch';
+        if (skuBad) return 'SKU mismatch';
+        if (qtyBad) return 'Qty mismatch';
+        return 'Jev mismatch';
+      };
       let jevPill = pill('PENDING_APPROVAL', editable ? 'Waiting for photo' : 'Not started');
       if (st.photos.length && !st.is_current) jevPill = pill('FLAG', 'Needs Jev check');
       else if (latest && latest.status === 'MATCH') jevPill = pill('MATCH', 'Jev matched');
-      else if (latest && latest.status === 'MISMATCH') jevPill = pill('MISMATCH', 'Jev mismatch');
+      else if (latest && latest.status === 'MISMATCH') jevPill = pill('MISMATCH', stageBadgeLabel());
       else if (latest && latest.status === 'ERROR') jevPill = pill('ERROR', 'Jev error');
 
       const thumbs = st.photos.length
@@ -820,8 +836,8 @@
       const resultsHtml = latest && latest.status === 'ERROR'
         ? `<div class="alert bad" style="margin-top:10px"><b>Jev check error:</b> ${esc(latest.error_message || 'Could not reach Jev.')}</div>`
         : (latest && latest.results && latest.results.length
-          ? `<div style="margin-top:10px">${table(['SKU', ['Expected', 'num'], ['SKU match', 'num'], ['Qty match', 'num'], 'Result'],
-              latest.results.map((x) => `<tr><td class="nowrap"><b>${esc(x.sku)}</b></td><td class="num">${esc(x.expected_qty)}</td><td class="num">${pct(x.sku_prob)}</td><td class="num">${pct(x.qty_prob)}</td><td>${x.matched ? pill('MATCH', 'Match') : pill('MISMATCH', 'Mismatch')}</td></tr>`))}
+          ? `<div style="margin-top:10px">${table(['SKU', ['Expected', 'num'], 'SKU check', 'Qty check', 'Result'],
+              latest.results.map((x) => `<tr><td class="nowrap"><b>${esc(x.sku)}</b></td><td class="num">${esc(x.expected_qty)}</td><td>${x.sku_match ? pill('MATCH', `Match (${pct(x.sku_prob)})`) : pill('MISMATCH', `Mismatch (${pct(x.sku_prob)})`)}</td><td>${x.qty_match ? pill('MATCH', `Match (${pct(x.qty_prob)})`) : pill('MISMATCH', `Mismatch (${pct(x.qty_prob)})`)}</td><td>${mismatchLabel(x)}</td></tr>`))}
               <p class="small muted" style="margin:6px 0 0">Checked ${dt(latest.checked_at)} by ${esc(latest.checked_by)}${latest.model ? ` · ${esc(latest.model)}` : ''}${!st.is_current ? ' · <b>Photos changed — run Jev check again</b>' : ''}</p></div>`
           : '');
 
@@ -1035,8 +1051,13 @@
         const chk = res && res.check;
         if (!chk) { toast('Photos updated.'); return; }
         if (chk.status === 'ERROR') toast(`Jev check failed: ${chk.error_message || 'error'}`, true);
-        else if (chk.status === 'MISMATCH') toast(`Jev ${stage} photo mismatch (${res.mismatches} SKU${res.mismatches === 1 ? '' : 's'}) — flagged to TO Findings Inbox.`, true);
-        else if (res.auto_completed === 'transferred') toast('Jev receiving check matched — transfer marked as Transferred!');
+        else if (chk.status === 'MISMATCH') {
+          const detailText = (chk.results || []).filter((x) => !x.matched).map((x) => {
+            const why = !x.sku_match && !x.qty_match ? 'SKU & Qty mismatch' : (!x.sku_match ? 'SKU mismatch' : 'Qty mismatch');
+            return `${x.sku}: ${why}`;
+          }).join('; ');
+          toast(`Jev ${stage} mismatch (${detailText || `${res.mismatches} SKU`}) — flagged to TO Findings Inbox.`, true);
+        } else if (res.auto_completed === 'transferred') toast('Jev receiving check matched — transfer marked as Transferred!');
         else toast(`Jev ${stage} photo check matched!`);
       };
       $$('[data-photo-input]').forEach((inp) => inp.addEventListener('change', () => {

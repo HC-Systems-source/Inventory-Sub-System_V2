@@ -38,6 +38,15 @@ function compareTransfer(t, request, lines, f, expectStatuses) {
   return { ok: mismatches.length === 0, evidence: { zoho_to_id: t.transfer_order_id, zoho_status: t.status, mismatches } };
 }
 
+function photoMismatchSummary(latest) {
+  const bad = ((latest && latest.results) || []).filter((x) => !x.matched);
+  if (!bad.length) return 'SKU/quantity mismatch';
+  return bad.map((x) => {
+    const why = !x.sku_match && !x.qty_match ? 'SKU & Qty mismatch' : (!x.sku_match ? 'SKU mismatch' : 'Qty mismatch');
+    return `${x.sku}: ${why}`;
+  }).join(', ');
+}
+
 const service = makeService({
   type: 'TO',
   prefix: 'TO',
@@ -80,7 +89,7 @@ const service = makeService({
       let reason = 'Jev dispatch photo check not completed';
       if (!photoData.dispatch.photos.length) reason = 'dispatch photo not uploaded';
       else if (!photoData.dispatch.is_current) reason = 'dispatch photo needs a fresh Jev verification';
-      else if (latest && latest.status === 'MISMATCH') reason = 'Jev dispatch photo check found a SKU/quantity mismatch (flagged in TO Findings)';
+      else if (latest && latest.status === 'MISMATCH') reason = `Jev dispatch photo check failed (${photoMismatchSummary(latest)} — flagged in TO Findings)`;
       else if (latest && latest.status === 'ERROR') reason = `Jev dispatch photo check failed (${latest.error_message || 'error'})`;
       throw conflict(`Cannot approve yet — ${reason}.`);
     }
@@ -196,7 +205,7 @@ async function approveReceipt(ctx, requestId) {
       let reason = 'Jev receiving photo check not completed';
       if (!photoData.receiving.photos.length) reason = 'receiving photo not uploaded';
       else if (!photoData.receiving.is_current) reason = 'receiving photo needs a fresh Jev verification';
-      else if (latest && latest.status === 'MISMATCH') reason = 'Jev receiving photo check found a SKU/quantity mismatch (flagged in TO Findings)';
+      else if (latest && latest.status === 'MISMATCH') reason = `Jev receiving photo check failed (${photoMismatchSummary(latest)} — flagged in TO Findings)`;
       else if (latest && latest.status === 'ERROR') reason = `Jev receiving photo check failed (${latest.error_message || 'error'})`;
       throw conflict(`Cannot mark as Transferred yet — ${reason}.`);
     }
