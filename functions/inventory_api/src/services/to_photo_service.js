@@ -61,7 +61,7 @@ function formatCheck(row) {
   };
 }
 
-function stageSummary(photos, checks) {
+function stageSummary(photos, checks, stageFindings = []) {
   const orderedPhotos = sortAsc(photos, 'uploaded_at');
   const orderedChecks = sortAsc(checks, 'checked_at').map(formatCheck);
   const latest = orderedChecks.length ? orderedChecks[orderedChecks.length - 1] : null;
@@ -71,24 +71,58 @@ function stageSummary(photos, checks) {
   const isCurrent = !!latest
     && latest.photo_ids.length === currentIds.length
     && latest.photo_ids.every((id, i) => String(id) === currentIds[i]);
+  const matched = isCurrent && latest.status === 'MATCH';
+
+  // Option B: if Jev flagged a MISMATCH on the current photos, a Resolver who
+  // physically verified the items and resolved every open mismatch finding
+  // unlocks the TO for a human Approver (without auto-approving it).
+  let resolvedOverride = false;
+  let resolvedFindings = [];
+  if (isCurrent && latest.status === 'MISMATCH') {
+    const mismatched = (latest.results || []).filter((x) => !x.matched);
+    if (mismatched.length) {
+      const bySku = new Map();
+      for (const f of stageFindings) {
+        const cur = bySku.get(f.sku);
+        if (!cur || String(f.resolved_at || f.last_seen || '') > String(cur.resolved_at || cur.last_seen || '')) {
+          bySku.set(f.sku, f);
+        }
+      }
+      const hits = mismatched.map((x) => bySku.get(x.sku)).filter((f) => f
+        && ['RESOLVED', 'RESOLVED_VERIFIED'].includes(f.status)
+        && String(f.resolved_at || '') >= String(latest.checked_at || ''));
+      if (hits.length === mismatched.length) {
+        resolvedOverride = true;
+        resolvedFindings = hits.map((f) => ({
+          ROWID: f.ROWID, sku: f.sku, assigned_to: f.assigned_to || '', resolved_at: f.resolved_at || '',
+        }));
+      }
+    }
+  }
+
   return {
     photos: orderedPhotos,
     latest_check: latest,
     checks: orderedChecks,
     is_current: isCurrent,
-    matched: isCurrent && latest.status === 'MATCH',
+    matched,
+    resolved_override: resolvedOverride,
+    resolved_findings: resolvedFindings,
+    cleared: matched || resolvedOverride,
   };
 }
 
 async function list(ctx, requestId) {
   const { request } = await loadRequest(ctx, requestId);
-  const [photos, checks] = await Promise.all([
+  const [photos, checks, allFindings] = await Promise.all([
     ctx.db.queryAll('to_photos', `request_id = ${q(request.ROWID)}`),
     ctx.db.queryAll('to_photo_checks', `request_id = ${q(request.ROWID)}`),
+    ctx.db.queryAll('findings', `reference_type = 'TO_REQUEST' AND reference_id = ${q(request.ROWID)}`),
   ]);
   const byStage = (stage) => stageSummary(
     photos.filter((p) => p.stage === stage),
     checks.filter((c) => c.stage === stage),
+    allFindings.filter((f) => f.finding_type === FINDING_TYPE[stage]),
   );
   return {
     request_no: request.request_no,

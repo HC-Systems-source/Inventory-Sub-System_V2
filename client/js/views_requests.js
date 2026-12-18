@@ -823,8 +823,13 @@
       let jevPill = pill('PENDING_APPROVAL', editable ? 'Waiting for photo' : 'Not started');
       if (st.photos.length && !st.is_current) jevPill = pill('FLAG', 'Needs Jev check');
       else if (latest && latest.status === 'MATCH') jevPill = pill('MATCH', 'Jev matched');
+      else if (st.resolved_override) jevPill = pill('OK', 'Resolved in Findings');
       else if (latest && latest.status === 'MISMATCH') jevPill = pill('MISMATCH', stageBadgeLabel());
       else if (latest && latest.status === 'ERROR') jevPill = pill('ERROR', 'Jev error');
+
+      const overrideNote = st.resolved_override
+        ? `<div class="alert ok" style="margin-top:10px">Mismatch manually verified &amp; resolved in Findings (${(st.resolved_findings || []).map((f) => `<a href="#/finding/${esc(f.ROWID)}">#${esc(String(f.ROWID).slice(-6))}</a>`).join(', ')}) — unlocked for Approver ${stage === 'dispatch' ? 'approval' : 'receipt confirmation'}.</div>`
+        : '';
 
       const thumbs = st.photos.length
         ? `<div class="photo-thumbs">${st.photos.map((p) => `<div class="photo-thumb">
@@ -856,6 +861,7 @@
           ${jevPill}
         </div>
         ${thumbs}
+        ${overrideNote}
         ${controls}
         ${resultsHtml}
       </div>`;

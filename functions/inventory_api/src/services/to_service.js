@@ -39,13 +39,18 @@ function compareTransfer(t, request, lines, f, expectStatuses) {
 }
 
 function formatJevStage(label, st) {
-  if (!st || !st.matched || !st.latest_check) return '';
-  const items = (st.latest_check.results || []).map((x) => {
-    const sp = Math.round((Number(x.sku_prob) || 0) * 100);
-    const qp = Math.round((Number(x.qty_prob) || 0) * 100);
-    return `${x.sku} x${x.expected_qty} (SKU ${sp}%, Qty ${qp}%)`;
-  }).join(', ');
-  return `Jev ${label} Verified (MATCH)${items ? `: ${items}` : ''}`;
+  if (!st || !st.cleared || !st.latest_check) return '';
+  if (st.matched) {
+    const items = (st.latest_check.results || []).map((x) => {
+      const sp = Math.round((Number(x.sku_prob) || 0) * 100);
+      const qp = Math.round((Number(x.qty_prob) || 0) * 100);
+      return `${x.sku} x${x.expected_qty} (SKU ${sp}%, Qty ${qp}%)`;
+    }).join(', ');
+    return `Jev ${label} Verified (MATCH)${items ? `: ${items}` : ''}`;
+  }
+  const fids = (st.resolved_findings || []).map((f) => `#${String(f.ROWID).slice(-6)}`).join(', ');
+  const items = (st.latest_check.results || []).map((x) => `${x.sku} x${x.expected_qty}`).join(', ');
+  return `Jev ${label} Verified via Finding ${fids || ''}${items ? `: ${items}` : ''}`.trim();
 }
 
 function formatJevReason(photoData) {
@@ -97,12 +102,15 @@ const service = makeService({
   }),
 
   // Dispatch Jev photo check (SKU & quantity match) must pass before a
-  // Transfer Order can be approved.
-  async beforeApprove(ctx, request) {
+  // Transfer Order can be approved. Manual Approvers may also approve when a
+  // Resolver has manually resolved the Jev mismatch finding (Option B); auto-
+  // approval still requires a clean Jev MATCH.
+  async beforeApprove(ctx, request, lines, { isAuto = false } = {}) {
     const s = await ctx.settings();
     if (!boolSetting(s, 'to_require_dispatch_check')) return;
     const photoData = await toPhoto.list(ctx, request.ROWID);
-    if (!photoData.dispatch.matched) {
+    const ok = isAuto ? photoData.dispatch.matched : photoData.dispatch.cleared;
+    if (!ok) {
       const latest = photoData.dispatch.latest_check;
       let reason = 'Jev dispatch photo check not completed';
       if (!photoData.dispatch.photos.length) reason = 'dispatch photo not uploaded';
@@ -222,7 +230,7 @@ async function approveReceipt(ctx, requestId) {
   const s = await ctx.settings();
   if (boolSetting(s, 'to_require_receiving_check')) {
     const photoData = await toPhoto.list(ctx, first.ROWID);
-    if (!photoData.receiving.matched) {
+    if (!photoData.receiving.cleared) {
       const latest = photoData.receiving.latest_check;
       let reason = 'Jev receiving photo check not completed';
       if (!photoData.receiving.photos.length) reason = 'receiving photo not uploaded';

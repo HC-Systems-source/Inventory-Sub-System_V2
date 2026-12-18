@@ -227,7 +227,7 @@ function makeService(def) {
     // QR + Jev photo check): if those checks haven't passed yet, stay in
     // PENDING_APPROVAL so the requester can complete them first.
     if (def.beforeApprove) {
-      try { await def.beforeApprove(ctx, request, lines); } catch (e) { return false; }
+      try { await def.beforeApprove(ctx, request, lines, { isAuto: true }); } catch (e) { return false; }
     }
     await ctx.db.insert('guardrail_audit_log', {
       request_type: def.type, request_id: String(request.ROWID), rule_id: 'APPROVAL', outcome: 'AUTO_APPROVED', phase: 'APPROVAL',

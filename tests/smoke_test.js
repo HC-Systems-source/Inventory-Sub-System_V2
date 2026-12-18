@@ -983,6 +983,61 @@ async function expectOk(res, label) {
   assert.ok(r.request.receipt_approved_by.includes('auto via Jev photo match'), `receipt_approved_by: ${r.request.receipt_approved_by}`);
   assert.ok(dualZohoTo.description.includes('Jev Receiving Verified (MATCH)'), `Zoho Reason updated with Receiving Jev match: ${dualZohoTo.description}`);
 
+  // Option B: Resolving a Jev photo mismatch finding in TO Findings Inbox
+  // unlocks the TO for a human Approver (Approve / Confirm receipt), without
+  // auto-approving or auto-transferring it.
+  zoho.items.I9 = { item_id: 'I9', name: 'Sconce Brass', sku: 'SCONCE-BRS', locations: [{ location_id: 'W1', location_stock_on_hand: 10 }, { location_id: 'W2', location_stock_on_hand: 2 }] };
+  r = await expectOk(await call('POST', '/api/to/requests', {
+    source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE',
+    lines: [{ item_id: 'I9', sku: 'SCONCE-BRS', item_name: 'Sconce Brass', qty: 2 }],
+    confirmed: true, balances_shown: [], submit: true,
+  }), 'option-b TO create');
+  const optBId = r.request.ROWID;
+  jevMock.mode = 'mismatch';
+  jevMock.mismatchKeys = ['qty_0'];
+  r = await expectOk(await call('POST', `/api/to/requests/${optBId}/photos`, {
+    stage: 'dispatch',
+    photos: [{ data: sampleJpg, mime: 'image/png', name: 'optb-disp.png' }],
+  }), 'option-b dispatch mismatch');
+  assert.strictEqual(r.check.status, 'MISMATCH');
+  assert.strictEqual(r.dispatch.cleared, false);
+  jevFindings = await expectOk(await call('GET', '/api/findings?module=TO&status=all'), 'TO findings for option-b');
+  const optBDispFinding = jevFindings.rows.find((f) => f.finding_type === 'TO_PHOTO_DISPATCH_MISMATCH' && f.reference_id === String(optBId));
+  assert.ok(optBDispFinding && optBDispFinding.status === 'OPEN');
+  // Resolver resolves the finding -> unlocks Approve (still PENDING_APPROVAL, not auto-approved!).
+  as(APP);
+  await expectOk(await call('POST', `/api/findings/${optBDispFinding.ROWID}/resolve`, { notes: 'Verified physically — fragile tape covered label' }), 'resolve dispatch mismatch finding');
+  r = await expectOk(await call('GET', `/api/to/requests/${optBId}`), 'option-b stays PENDING_APPROVAL until human Approver approves');
+  assert.strictEqual(r.request.status, 'PENDING_APPROVAL', 'resolving a finding does not auto-approve the TO');
+  r = await expectOk(await call('GET', `/api/to/requests/${optBId}/photos`), 'option-b photos show resolved_override');
+  assert.strictEqual(r.dispatch.resolved_override, true);
+  assert.strictEqual(r.dispatch.cleared, true);
+  r = await expectOk(await call('POST', `/api/to/requests/${optBId}/approve`), 'human Approver can now approve after finding resolved');
+  assert.strictEqual(r.request.status, 'PUSHED');
+  const optBZoho = zoho.transfers.find((t) => t.transfer_order_id === r.request.zoho_to_id);
+  assert.ok(optBZoho && optBZoho.description.includes('Jev Dispatch Verified via Finding'), `Zoho Reason notes finding override: ${optBZoho && optBZoho.description}`);
+  // Same Option B on Receiving: mismatch -> resolve finding -> human Approver confirms receipt!
+  as(REQ);
+  await expectOk(await call('POST', `/api/to/requests/${optBId}/confirm-receipt`, { notes: 'Arrived' }), 'option-b claim receipt');
+  r = await expectOk(await call('POST', `/api/to/requests/${optBId}/photos`, {
+    stage: 'receiving',
+    photos: [{ data: sampleJpg, mime: 'image/png', name: 'optb-recv.png' }],
+  }), 'option-b receiving mismatch');
+  assert.strictEqual(r.check.status, 'MISMATCH');
+  jevFindings = await expectOk(await call('GET', '/api/findings?module=TO&status=all'), 'TO findings for option-b receiving');
+  const optBRecvFinding = jevFindings.rows.find((f) => f.finding_type === 'TO_PHOTO_RECEIVING_MISMATCH' && f.reference_id === String(optBId));
+  assert.ok(optBRecvFinding && optBRecvFinding.status === 'OPEN');
+  as(APP);
+  res = await call('POST', `/api/to/requests/${optBId}/approve-receipt`);
+  assert.strictEqual(res.status, 409, 'cannot confirm receipt while receiving mismatch finding is OPEN');
+  await expectOk(await call('POST', `/api/findings/${optBRecvFinding.ROWID}/resolve`, { notes: 'Verified physically on arrival' }), 'resolve receiving mismatch finding');
+  r = await expectOk(await call('POST', `/api/to/requests/${optBId}/approve-receipt`), 'human Approver can confirm receipt after receiving finding resolved');
+  assert.strictEqual(r.request.status, 'TRANSFERRED');
+  assert.ok(optBZoho.description.includes('Jev Receiving Verified via Finding'), `Zoho Reason notes receiving finding override: ${optBZoho.description}`);
+  jevMock.mode = 'match';
+  jevMock.mismatchKeys = [];
+  as(REQ);
+
   as(ADMIN);
   await expectOk(await call('PUT', '/api/admin/settings', { values: {
     to_auto_approve: 'false', to_require_dispatch_check: 'false', to_require_receiving_check: 'false',
