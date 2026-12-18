@@ -1032,6 +1032,8 @@ async function expectOk(res, label) {
   r = await expectOk(await call('GET', `/api/to/requests/${optBId}`), 'TO is TRANSFERRED immediately after receiving finding resolve');
   assert.strictEqual(r.request.status, 'TRANSFERRED');
   assert.ok(r.request.receipt_approved_by.includes('via Finding #'), `receipt_approved_by notes finding: ${r.request.receipt_approved_by}`);
+  assert.ok(Array.isArray(r.finding_history) && r.finding_history.some((h) => h.finding_type === 'TO_PHOTO_DISPATCH_MISMATCH' && h.notes.includes('fragile tape')), 'finding_history includes dispatch resolution notes');
+  assert.ok(r.finding_history.some((h) => h.finding_type === 'TO_PHOTO_RECEIVING_MISMATCH' && h.notes.includes('Verified physically on arrival')), 'finding_history includes receiving resolution notes');
   assert.ok(optBZoho.description.includes('Jev Receiving Verified via Finding'), `Zoho Reason notes receiving finding override: ${optBZoho.description}`);
   // Guardrail safety: if another guardrail flags the TO (e.g. TO-5 round-trip W2 -> W1 on I9),
   // resolving the photo mismatch finding unlocks dispatch but does NOT bypass TO-5.
@@ -1048,16 +1050,163 @@ async function expectOk(res, label) {
   }), 'flagged TO-5 dispatch mismatch');
   jevFindings = await expectOk(await call('GET', '/api/findings?module=TO&status=all'), 'TO findings for flagged TO-5');
   const flaggedFinding = jevFindings.rows.find((f) => f.finding_type === 'TO_PHOTO_DISPATCH_MISMATCH' && f.reference_id === String(rtFlaggedToId));
+  const flaggedGuardrailFinding = jevFindings.rows.find((f) => f.finding_type === 'TO_GUARDRAIL_REVIEW' && f.reference_id === String(rtFlaggedToId));
   assert.ok(flaggedFinding && flaggedFinding.status === 'OPEN');
+  assert.ok(flaggedGuardrailFinding && flaggedGuardrailFinding.status === 'OPEN', 'TO-5 guardrail flag also lands in TO Findings Inbox');
+  // Investigation on a TO_REQUEST finding returns TO details + link
+  r = await expectOk(await call('GET', `/api/findings/${flaggedGuardrailFinding.ROWID}/investigation`), 'investigate TO_GUARDRAIL_REVIEW finding');
+  assert.ok(r.facts.some((x) => x.label === 'Transfer Order'), 'investigation includes Transfer Order fact');
+  assert.strictEqual(r.action && r.action.link, `#/to/${rtFlaggedToId}`);
   as(APP);
   r = await expectOk(await call('POST', `/api/findings/${flaggedFinding.ROWID}/resolve`, { notes: 'Verified box physically' }), 'resolve flagged TO-5 finding');
   assert.strictEqual(r.to_auto_approved, 'needs_approval', 'resolving photo finding does not bypass TO-5 guardrail');
-  r = await expectOk(await call('GET', `/api/to/requests/${rtFlaggedToId}`), 'flagged TO-5 stays PENDING_APPROVAL');
+  r = await expectOk(await call('GET', `/api/to/requests/${rtFlaggedToId}`), 'flagged TO-5 stays PENDING_APPROVAL with open_findings');
   assert.strictEqual(r.request.status, 'PENDING_APPROVAL');
-  r = await expectOk(await call('POST', `/api/to/requests/${rtFlaggedToId}/approve`), 'human Approver can now approve flagged TO-5');
+  assert.ok(Array.isArray(r.open_findings) && r.open_findings.some((f) => f.finding_type === 'TO_GUARDRAIL_REVIEW'), 'TO detail reports open_findings');
+  // Direct Approve on the TO page is refused while TO_GUARDRAIL_REVIEW is still open in Findings:
+  res = await call('POST', `/api/to/requests/${rtFlaggedToId}/approve`);
+  assert.strictEqual(res.status, 409, 'cannot approve directly on TO page while open finding exists');
+  // Approver resolves the TO_GUARDRAIL_REVIEW finding in Findings -> immediately approves & pushes TO to Zoho!
+  r = await expectOk(await call('POST', `/api/findings/${flaggedGuardrailFinding.ROWID}/resolve`, { notes: 'Round trip verified in Findings' }), 'resolve TO_GUARDRAIL_REVIEW finding');
+  assert.strictEqual(r.to_auto_approved, 'pushed', 'resolving TO_GUARDRAIL_REVIEW approves & pushes TO');
+  r = await expectOk(await call('GET', `/api/to/requests/${rtFlaggedToId}`), 'flagged TO-5 is now PUSHED');
   assert.strictEqual(r.request.status, 'PUSHED');
+  assert.strictEqual(r.open_findings.length, 0, 'no open findings remain after resolve');
+
+  // Approver-only & two-person enforcement on TO findings + dual Guardrail & Jev verification:
+  as(ADMIN);
+  const resOnlyUser = { email: 'resonly@test.local', name: 'Rina', roles: ['RESOLVER'] };
+  const appOnlyUser = { email: 'apponly@test.local', name: 'Alan', roles: ['APPROVER'] };
+  await expectOk(await call('POST', '/api/admin/users', { ...resOnlyUser, password: 'res-pass-0123' }), 'add resolver-only user');
+  await expectOk(await call('POST', '/api/admin/users', { ...appOnlyUser, password: 'app-pass-0123' }), 'add approver-only user');
+
+  // Order A: TO fails BOTH guardrail (TO-5) AND Jev dispatch photo ->
+  // RESOLVER-only gets 403, Submitter-Approver gets 403, APPROVER-only resolves Jev (waits on guardrail)
+  // then resolves guardrail -> TO immediately approves & pushes to Zoho!
+  as(APP);
+  r = await expectOk(await call('POST', '/api/to/requests', {
+    source_wh: 'W2', dest_wh: 'W1', reason_code: 'REBALANCE',
+    lines: [{ item_id: 'I9', sku: 'SCONCE-BRS', item_name: 'Sconce Brass', qty: 1 }],
+    confirmed: true, balances_shown: [], submit: true,
+  }), 'dual-fail Order A create by APP');
+  const dualOrderAId = r.request.ROWID;
+  r = await expectOk(await call('POST', `/api/to/requests/${dualOrderAId}/photos`, {
+    stage: 'dispatch', photos: [{ data: sampleJpg, mime: 'image/png', name: 'ordA-disp.png' }],
+  }), 'Order A dispatch mismatch');
+  jevFindings = await expectOk(await call('GET', '/api/findings?module=TO&status=all'), 'Order A findings');
+  const ordAJevF = jevFindings.rows.find((f) => f.finding_type === 'TO_PHOTO_DISPATCH_MISMATCH' && f.reference_id === String(dualOrderAId));
+  const ordAGrF = jevFindings.rows.find((f) => f.finding_type === 'TO_GUARDRAIL_REVIEW' && f.reference_id === String(dualOrderAId));
+  assert.ok(ordAJevF && ordAJevF.status === 'OPEN');
+  assert.ok(ordAGrF && ordAGrF.status === 'OPEN');
+  // RESOLVER-only (not Approver) is refused on TO approval findings
+  as(resOnlyUser);
+  assert.strictEqual((await call('POST', `/api/findings/${ordAJevF.ROWID}/resolve`, { notes: 'Not an approver' })).status, 403, 'RESOLVER-only cannot resolve TO_PHOTO_DISPATCH_MISMATCH');
+  assert.strictEqual((await call('POST', `/api/findings/${ordAGrF.ROWID}/resolve`, { notes: 'Not an approver' })).status, 403, 'RESOLVER-only cannot resolve TO_GUARDRAIL_REVIEW');
+  // Submitter (even with APPROVER role) cannot resolve & approve their own TO finding
+  as(APP);
+  assert.strictEqual((await call('POST', `/api/findings/${ordAJevF.ROWID}/resolve`, { notes: 'Self approve' })).status, 403, 'submitter cannot resolve own TO_PHOTO_DISPATCH_MISMATCH');
+  assert.strictEqual((await call('POST', `/api/findings/${ordAGrF.ROWID}/resolve`, { notes: 'Self approve' })).status, 403, 'submitter cannot resolve own TO_GUARDRAIL_REVIEW');
+  // APPROVER-only (without RESOLVER role!) CAN resolve both:
+  as(appOnlyUser);
+  r = await expectOk(await call('POST', `/api/findings/${ordAJevF.ROWID}/resolve`, { notes: 'Jev verified physically' }), 'APPROVER-only resolves Jev first');
+  assert.strictEqual(r.to_auto_approved, 'needs_approval', 'still waits because TO_GUARDRAIL_REVIEW is open');
+  r = await expectOk(await call('POST', `/api/findings/${ordAGrF.ROWID}/resolve`, { notes: 'Round trip verified' }), 'APPROVER-only resolves guardrail second');
+  assert.strictEqual(r.to_auto_approved, 'pushed', 'once both Jev and guardrail findings are resolved by Approver, TO pushes to Zoho');
+  r = await expectOk(await call('GET', `/api/to/requests/${dualOrderAId}`), 'Order A is PUSHED');
+  assert.strictEqual(r.request.status, 'PUSHED');
+  assert.ok(r.request.approver_name.includes('Alan (via Finding #'), `approver_name: ${r.request.approver_name}`);
+
+  // RECEIPT_REVIEW with proof photo + receiving finding resolve -> uploads receipt photo attachment + marks TRANSFERRED
+  as(REQ);
+  await expectOk(await call('POST', `/api/to/requests/${dualOrderAId}/confirm-receipt`, {
+    notes: 'Arrived with proof', photo: { data: sampleJpg, mime: 'image/png', name: 'ordA-proof.png' },
+  }), 'Order A claim receipt with proof');
+  await expectOk(await call('POST', `/api/to/requests/${dualOrderAId}/photos`, {
+    stage: 'receiving', photos: [{ data: sampleJpg, mime: 'image/png', name: 'ordA-recv.png' }],
+  }), 'Order A receiving mismatch');
+  jevFindings = await expectOk(await call('GET', '/api/findings?module=TO&status=all'), 'Order A receiving findings');
+  const ordARecvF = jevFindings.rows.find((f) => f.finding_type === 'TO_PHOTO_RECEIVING_MISMATCH' && f.reference_id === String(dualOrderAId));
+  assert.ok(ordARecvF && ordARecvF.status === 'OPEN');
+  as(resOnlyUser);
+  assert.strictEqual((await call('POST', `/api/findings/${ordARecvF.ROWID}/resolve`, { notes: 'Not an approver' })).status, 403, 'RESOLVER-only cannot resolve TO_PHOTO_RECEIVING_MISMATCH');
+  const ordAZoho = zoho.transfers.find((t) => t.transfer_order_id === r.request.zoho_to_id);
+  as(appOnlyUser);
+  r = await expectOk(await call('POST', `/api/findings/${ordARecvF.ROWID}/resolve`, { notes: 'Receiving verified' }), 'APPROVER-only resolves receiving finding');
+  assert.strictEqual(r.to_auto_transferred, 'transferred');
+  assert.strictEqual(ordAZoho.attachment_count, 1, 'receipt_photo_b64 uploaded to Zoho on auto-complete');
+
+  // Order B: Guardrail review (TO-5) resolved FIRST (waits for Jev -> waiting_jev),
+  // then dispatch photo uploaded with Jev MATCH -> immediately approves & pushes to Zoho!
+  as(REQ);
+  r = await expectOk(await call('POST', '/api/to/requests', {
+    source_wh: 'W2', dest_wh: 'W1', reason_code: 'REBALANCE',
+    lines: [{ item_id: 'I9', sku: 'SCONCE-BRS', item_name: 'Sconce Brass', qty: 1 }],
+    confirmed: true, balances_shown: [], submit: true,
+  }), 'Order B create');
+  const dualOrderBId = r.request.ROWID;
+  jevFindings = await expectOk(await call('GET', '/api/findings?module=TO&status=all'), 'Order B guardrail finding');
+  const ordBGrF = jevFindings.rows.find((f) => f.finding_type === 'TO_GUARDRAIL_REVIEW' && f.reference_id === String(dualOrderBId));
+  assert.ok(ordBGrF && ordBGrF.status === 'OPEN');
+  as(appOnlyUser);
+  r = await expectOk(await call('POST', `/api/findings/${ordBGrF.ROWID}/resolve`, { notes: 'Round trip ok, awaiting photo' }), 'Order B resolve guardrail before photo');
+  assert.strictEqual(r.to_auto_approved, 'waiting_jev', 'resolving guardrail does not bypass Jev dispatch check');
+  r = await expectOk(await call('GET', `/api/to/requests/${dualOrderBId}`), 'Order B still PENDING_APPROVAL');
+  assert.strictEqual(r.request.status, 'PENDING_APPROVAL');
   jevMock.mode = 'match';
   jevMock.mismatchKeys = [];
+  as(REQ);
+  r = await expectOk(await call('POST', `/api/to/requests/${dualOrderBId}/photos`, {
+    stage: 'dispatch', photos: [{ data: sampleJpg, mime: 'image/png', name: 'ordB-disp.png' }],
+  }), 'Order B dispatch photo MATCH');
+  assert.strictEqual(r.check.status, 'MATCH');
+  assert.strictEqual(r.auto_approved, 'pushed', 'once Jev matches after Approver resolved guardrail finding, TO immediately pushes');
+  r = await expectOk(await call('GET', `/api/to/requests/${dualOrderBId}`), 'Order B is PUSHED');
+  assert.strictEqual(r.request.status, 'PUSHED');
+  assert.ok(r.request.approver_name.includes('Alan (via Finding #'), `attributed to Approver who resolved guardrail: ${r.request.approver_name}`);
+
+  // Hard-blocked TO (TO-1 stock shortage) creates TO_GUARDRAIL_BLOCKED and auto-resolves on clean resubmit
+  r = await expectOk(await call('POST', '/api/to/requests', {
+    source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE',
+    lines: [{ item_id: 'I9', sku: 'SCONCE-BRS', item_name: 'Sconce Brass', qty: 999 }],
+    confirmed: true, balances_shown: [], submit: true,
+  }), 'blocked TO-1 create');
+  const blockedToId = r.request.ROWID;
+  assert.strictEqual(r.request.status, 'BLOCKED');
+  jevFindings = await expectOk(await call('GET', '/api/findings?module=TO&status=all'), 'blocked TO finding');
+  const blockedToF = jevFindings.rows.find((f) => f.finding_type === 'TO_GUARDRAIL_BLOCKED' && f.reference_id === String(blockedToId));
+  assert.ok(blockedToF && blockedToF.status === 'OPEN', 'TO-1 block creates TO_GUARDRAIL_BLOCKED finding');
+  await expectOk(await call('POST', `/api/to/requests/${blockedToId}/cancel`), 'cancel blocked TO');
+  jevFindings = await expectOk(await call('GET', '/api/findings?module=TO&status=all'), 'blocked TO finding after cancel');
+  assert.strictEqual(jevFindings.rows.find((f) => f.ROWID === blockedToF.ROWID).status, 'RESOLVED', 'cancelling TO auto-resolves open TO_GUARDRAIL_BLOCKED finding');
+
+  // allow_self_approval testing override: when ON, an Approver can resolve & approve their own TO finding
+  as(ADMIN);
+  await expectOk(await call('PUT', '/api/admin/settings', { values: { allow_self_approval: 'true' } }), 'enable allow_self_approval');
+  as(APP);
+  jevMock.mode = 'mismatch';
+  jevMock.mismatchKeys = ['qty_0'];
+  r = await expectOk(await call('POST', '/api/to/requests', {
+    source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE',
+    lines: [{ item_id: 'I9', sku: 'SCONCE-BRS', item_name: 'Sconce Brass', qty: 1 }],
+    confirmed: true, balances_shown: [], submit: true,
+  }), 'self-approve TO create by APP');
+  const selfToId = r.request.ROWID;
+  await expectOk(await call('POST', `/api/to/requests/${selfToId}/photos`, {
+    stage: 'dispatch', photos: [{ data: sampleJpg, mime: 'image/png', name: 'self-disp.png' }],
+  }), 'self-approve dispatch mismatch');
+  jevFindings = await expectOk(await call('GET', '/api/findings?module=TO&status=all'), 'self-approve findings');
+  const selfJevF = jevFindings.rows.find((f) => f.finding_type === 'TO_PHOTO_DISPATCH_MISMATCH' && f.reference_id === String(selfToId));
+  const selfGrF = jevFindings.rows.find((f) => f.finding_type === 'TO_GUARDRAIL_REVIEW' && f.reference_id === String(selfToId));
+  assert.ok(selfJevF && selfJevF.status === 'OPEN');
+  r = await expectOk(await call('POST', `/api/findings/${selfJevF.ROWID}/resolve`, { notes: 'Self-verified for test' }), 'APP resolves own TO finding when allow_self_approval=true');
+  if (selfGrF && selfGrF.status === 'OPEN') {
+    r = await expectOk(await call('POST', `/api/findings/${selfGrF.ROWID}/resolve`, { notes: 'Self-verified guardrail for test' }), 'APP resolves own guardrail finding when allow_self_approval=true');
+  }
+  assert.strictEqual(r.to_auto_approved, 'pushed', 'self-approval override pushes TO to Zoho');
+  jevMock.mode = 'match';
+  jevMock.mismatchKeys = [];
+  as(ADMIN);
+  await expectOk(await call('PUT', '/api/admin/settings', { values: { allow_self_approval: 'false' } }), 'restore allow_self_approval=false');
   as(REQ);
 
   as(ADMIN);

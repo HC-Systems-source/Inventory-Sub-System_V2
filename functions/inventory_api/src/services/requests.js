@@ -80,7 +80,8 @@ function makeService(def) {
         try { for (const b of await ctx.zoho.listBins(wh)) bins[b.id] = b.name; } catch (e) { /* names are a nicety */ }
       }
     }
-    return { request, lines, audit, pushes, bins };
+    const extra = def.extraDetail ? await def.extraDetail(ctx, request) : {};
+    return { request, lines, audit, pushes, bins, ...extra };
   }
 
   async function list(ctx, scope) {
@@ -88,10 +89,11 @@ function makeService(def) {
     let where;
     if (scope === 'approval') {
       if (!ctx.has('APPROVER')) throw forbidden('Only Approvers can see the approval queue.');
-      where = `status = 'PENDING_APPROVAL' AND submitter_id != ${me}`; // never shows own submissions
+      const allowSelf = boolSetting(await ctx.settings(), 'allow_self_approval');
+      where = `status = 'PENDING_APPROVAL'${allowSelf ? '' : ` AND submitter_id != ${me}`}`;
       // A Transfer Order with a receipt claim waiting on an Approver belongs
-      // here too — just excluded for whoever made the claim, not the submitter.
-      if (def.type === 'TO') where += ` OR (status = 'RECEIPT_REVIEW' AND receipt_claimed_by != ${q(ctx.user.name)})`;
+      // here too — just excluded for whoever made the claim (unless allow_self_approval is on).
+      if (def.type === 'TO') where += ` OR (status = 'RECEIPT_REVIEW'${allowSelf ? '' : ` AND receipt_claimed_by != ${q(ctx.user.name)}`})`;
     } else if (scope === 'open' && def.openStatuses) {
       where = `status IN ${inList(def.openStatuses)}`;
     } else if (scope === 'all') {
@@ -186,6 +188,9 @@ function makeService(def) {
 
     const check = await runGuardrails(ctx, { requestType: def.type, request, lines, rules: def.rules, phase: 'SUBMIT', extra: { table: T, linesTable: L } });
     const lastCheck = JSON.stringify(check.summary).slice(0, 30000);
+    if (def.onGuardrailsEvaluated) {
+      await def.onGuardrailsEvaluated(ctx, request, lines, check, { isResubmit: true });
+    }
 
     if (check.blocked) {
       await ctx.db.update(T, request.ROWID, { status: 'BLOCKED', last_check: lastCheck });
@@ -202,7 +207,7 @@ function makeService(def) {
         && !check.needsApproval
         && !check.summary.flags.length
         && boolSetting(s, 'to_auto_approve')
-        && await autoApprove(ctx, request.ROWID);
+        && (await autoApprove(ctx, request.ROWID)) === true;
       if (!autoApproved) {
         const reasons = check.summary.approvals.length
           ? check.summary.approvals.join(' | ')
@@ -217,22 +222,27 @@ function makeService(def) {
     return { ...(await detail(ctx, request.ROWID)), check };
   }
 
-  // Stands in for a human Approver (to_auto_approve or resolved Jev finding):
+  // Stands in for a human Approver (to_auto_approve or resolved TO finding):
   // same effect as approve() -- APPROVED, logged, notified, pushed to Zoho.
   async function autoApprove(ctx, requestId, opts = {}) {
     const { request, lines } = await load(ctx, requestId);
     if (request.status !== 'PENDING_APPROVAL') return false;
     const viaFinding = !!opts.findingId;
+    const shortFid = viaFinding ? String(opts.findingId).slice(-6) : '';
+    const approverId = viaFinding ? String(opts.approverId || (ctx.user && ctx.user.id) || '') : '';
+    // Two-person rule: an Approver can never approve their own request via a finding either (unless allow_self_approval is enabled for testing).
+    if (viaFinding && approverId && String(approverId) === String(request.submitter_id)) {
+      const allowSelf = boolSetting(await ctx.settings(), 'allow_self_approval');
+      if (!allowSelf) return false;
+    }
     // Never bypass a module's pre-approval verification gate (e.g. TO dispatch
     // Jev photo check): when called via a resolved Finding, cleared overrides
     // are accepted; pure system auto-approve requires a clean Jev MATCH.
     if (def.beforeApprove) {
-      try { await def.beforeApprove(ctx, request, lines, { isAuto: !viaFinding }); } catch (e) { return false; }
+      try { await def.beforeApprove(ctx, request, lines, { isAuto: !viaFinding, viaFinding }); } catch (e) { return 'waiting_jev'; }
     }
-    const shortFid = viaFinding ? String(opts.findingId).slice(-6) : '';
-    const approverId = viaFinding ? String(opts.approverId || (ctx.user && ctx.user.id) || '') : '';
     const approverName = viaFinding
-      ? `${opts.approverName || (ctx.user && ctx.user.name) || 'Resolver'} (via Finding #${shortFid})`
+      ? `${opts.approverName || (ctx.user && ctx.user.name) || 'Approver'} (via Finding #${shortFid})`
       : 'Balance Audit';
     await ctx.db.insert('guardrail_audit_log', {
       request_type: def.type, request_id: String(request.ROWID), rule_id: 'APPROVAL',
@@ -243,6 +253,7 @@ function makeService(def) {
       user_id: viaFinding ? (approverId || 'system') : 'system', logged_at: time.now(),
     });
     await ctx.db.update(T, request.ROWID, { status: 'APPROVED', approver_id: approverId, approver_name: approverName, approved_at: time.now() });
+    if (def.onApproved) await def.onApproved(ctx, request, approverName);
     await notify(ctx, {
       userIds: [request.submitter_id], type: `${def.type}_APPROVED`, reference: request.request_no, email: true,
       message: viaFinding
@@ -254,27 +265,42 @@ function makeService(def) {
   }
 
   // Re-evaluates all SUBMIT guardrails for a PENDING_APPROVAL Transfer Order
-  // once its dispatch Jev photo check matches (or its mismatch finding is
-  // resolved): if every guardrail passes clean (no block, nothing needing
-  // approval, no flags), approves and pushes to Zoho automatically.
+  // once its dispatch Jev photo check matches or an Approver resolves a TO
+  // finding: requires BOTH guardrails (clean or verified by an Approver in
+  // Findings) AND Jev dispatch check (MATCH or verified by an Approver in
+  // Findings) before approving and pushing to Zoho.
   async function tryAutoApprove(ctx, requestId, opts = {}) {
     if (def.type !== 'TO') return null;
     const { request, lines } = await load(ctx, requestId);
     if (request.status !== 'PENDING_APPROVAL') return null;
-    if (!opts.findingId) {
-      const s = await ctx.settings();
-      if (!boolSetting(s, 'to_auto_approve')) return null;
-    }
 
     const check = await runGuardrails(ctx, { requestType: def.type, request, lines, rules: def.rules, phase: 'SUBMIT', extra: { table: T, linesTable: L } });
     const lastCheck = JSON.stringify(check.summary).slice(0, 30000);
+    if (def.onGuardrailsEvaluated) {
+      await def.onGuardrailsEvaluated(ctx, request, lines, check, { isResubmit: false });
+    }
     if (check.blocked) {
       await ctx.db.update(T, request.ROWID, { status: 'BLOCKED', last_check: lastCheck });
       return 'blocked';
     }
     await ctx.db.update(T, request.ROWID, { last_check: lastCheck });
-    if (check.needsApproval || check.summary.flags.length) return 'needs_approval';
-    const ok = await autoApprove(ctx, request.ROWID, opts);
+
+    let approveOpts = opts;
+    if (check.needsApproval || check.summary.flags.length) {
+      if (!opts.guardrailResolved) {
+        const clearedGuardrail = def.getClearedGuardrailFinding
+          ? await def.getClearedGuardrailFinding(ctx, request)
+          : null;
+        if (!clearedGuardrail) return 'needs_approval';
+        if (!approveOpts.findingId) approveOpts = clearedGuardrail;
+      }
+    } else if (!approveOpts.findingId) {
+      const s = await ctx.settings();
+      if (!boolSetting(s, 'to_auto_approve')) return null;
+    }
+
+    const ok = await autoApprove(ctx, request.ROWID, approveOpts);
+    if (ok === 'waiting_jev') return 'waiting_jev';
     if (!ok) return null;
     const after = (await load(ctx, request.ROWID)).request;
     return String(after.status || '').toLowerCase();
@@ -284,8 +310,10 @@ function makeService(def) {
     if (!ctx.has('APPROVER')) throw forbidden('Only Approvers can approve.');
     const { request, lines } = await load(ctx, requestId);
     if (request.status !== 'PENDING_APPROVAL') throw conflict(`Only PENDING_APPROVAL requests can be approved (this one is ${request.status}).`);
-    // Approver must not be the submitter — checked by user ID on every request (IA-3).
-    if (String(request.submitter_id) === String(ctx.user.id)) throw forbidden('You cannot approve a request you submitted yourself.');
+    // Approver must not be the submitter — checked by user ID on every request (IA-3), unless allow_self_approval is enabled for testing.
+    if (String(request.submitter_id) === String(ctx.user.id) && !boolSetting(await ctx.settings(), 'allow_self_approval')) {
+      throw forbidden('You cannot approve a request you submitted yourself.');
+    }
     if (def.beforeApprove) await def.beforeApprove(ctx, request, lines);
     await ctx.db.insert('guardrail_audit_log', {
       request_type: def.type, request_id: String(request.ROWID), rule_id: 'APPROVAL', outcome: 'PASS', phase: 'APPROVAL',
@@ -293,6 +321,7 @@ function makeService(def) {
       user_id: ctx.user.id, logged_at: time.now(),
     });
     await ctx.db.update(T, request.ROWID, { status: 'APPROVED', approver_id: ctx.user.id, approver_name: ctx.user.name, approved_at: time.now() });
+    if (def.onApproved) await def.onApproved(ctx, request, ctx.user.name);
     await notify(ctx, {
       userIds: [request.submitter_id], type: `${def.type}_APPROVED`, reference: request.request_no, email: true,
       message: `${request.request_no} was approved by ${ctx.user.name}. It is now being written to Zoho.`,
@@ -306,10 +335,13 @@ function makeService(def) {
     if (!String(reason || '').trim()) throw badRequest('A rejection reason is required.');
     const { request } = await load(ctx, requestId);
     if (request.status !== 'PENDING_APPROVAL') throw conflict(`Only PENDING_APPROVAL requests can be rejected (this one is ${request.status}).`);
-    if (String(request.submitter_id) === String(ctx.user.id)) throw forbidden('You cannot decide on your own request.');
+    if (String(request.submitter_id) === String(ctx.user.id) && !boolSetting(await ctx.settings(), 'allow_self_approval')) {
+      throw forbidden('You cannot decide on your own request.');
+    }
     await ctx.db.update(T, request.ROWID, {
       status: 'REJECTED', approver_id: ctx.user.id, approver_name: ctx.user.name, approved_at: time.now(), decision_notes: String(reason).slice(0, 5000),
     });
+    if (def.onClosed) await def.onClosed(ctx, request, `${request.request_no} was rejected by ${ctx.user.name}.`);
     await ctx.db.insert('guardrail_audit_log', {
       request_type: def.type, request_id: String(request.ROWID), rule_id: 'APPROVAL', outcome: 'REJECTED', phase: 'APPROVAL',
       evidence: JSON.stringify({ approver_id: ctx.user.id, reason }), user_id: ctx.user.id, logged_at: time.now(),
@@ -326,6 +358,7 @@ function makeService(def) {
     if (String(request.submitter_id) !== String(ctx.user.id) && !ctx.has('ADMIN')) throw forbidden('Only the submitter can cancel.');
     if (!CANCELLABLE.includes(request.status)) throw conflict(`A ${request.status} request cannot be cancelled.`);
     await ctx.db.update(T, request.ROWID, { status: 'CANCELLED' });
+    if (def.onClosed) await def.onClosed(ctx, request, `${request.request_no} was cancelled.`);
     return detail(ctx, request.ROWID);
   }
 
@@ -339,6 +372,7 @@ function makeService(def) {
     if (request.status !== 'PENDING_APPROVAL') throw conflict(`A ${request.status} request cannot be deleted — only a request still PENDING_APPROVAL can be.`);
     await ctx.db.deleteMany(L, lines.map((l) => l.ROWID));
     await ctx.db.deleteMany(T, [request.ROWID]);
+    if (def.onClosed) await def.onClosed(ctx, request, `${request.request_no} was deleted.`);
     return { ok: true, deleted: request.request_no };
   }
 

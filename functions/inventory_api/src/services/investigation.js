@@ -366,6 +366,75 @@ async function investigateSr(ctx, f, facts) {
   return { conclusion: 'The return was received and has an invoice but no credit note. Create the draft credit note for the returned quantity; accounting finalizes it in Zoho.', action: { kind: 'DRAFT_CREDIT_NOTE', label: 'Create Draft Credit Note' } };
 }
 
+// ---- Transfer Order request findings (guardrails & Jev photo checks) ----
+async function investigateToRequest(ctx, f, facts) {
+  const toReq = await ctx.db.get('to_requests', f.reference_id);
+  if (!toReq) {
+    return {
+      conclusion: 'The linked Transfer Order no longer exists. You can resolve this finding.',
+      action: { kind: 'RESOLVE', label: 'Resolve the finding', note: 'Linked Transfer Order was removed.' },
+    };
+  }
+  const whs = await activeWarehouses(ctx);
+  const whName = (id) => (whs.find((w) => String(w.zoho_warehouse_id) === String(id)) || {}).name || id;
+  const toPhoto = require('./to_photo_service');
+  const photoData = await toPhoto.list(ctx, toReq.ROWID).catch(() => null);
+  const stageLabel = (st) => {
+    if (!st) return 'Unknown';
+    if (st.matched) return 'Verified (Jev MATCH)';
+    if (st.resolved_override) return 'Verified via resolved finding';
+    if (!st.photos.length) return 'No photo uploaded yet';
+    if (!st.is_current) return 'Needs fresh Jev check';
+    if (st.latest_check && st.latest_check.status === 'MISMATCH') return 'Jev MISMATCH (open in findings)';
+    if (st.latest_check && st.latest_check.status === 'ERROR') return `Jev error: ${st.latest_check.error_message || 'error'}`;
+    return 'Not checked yet';
+  };
+  facts.push({ label: 'Transfer Order', value: `${toReq.request_no || `TO #${toReq.ROWID}`} · ${toReq.status}` });
+  facts.push({ label: 'Route', value: `${whName(toReq.source_wh)} → ${whName(toReq.dest_wh)}` });
+  facts.push({ label: 'Submitted by', value: toReq.submitter_name || '—' });
+  if (photoData) {
+    facts.push({ label: 'Dispatch Jev check', value: stageLabel(photoData.dispatch), tone: photoData.dispatch.cleared ? '' : 'warn' });
+    facts.push({ label: 'Receiving Jev check', value: stageLabel(photoData.receiving), tone: photoData.receiving.cleared ? '' : '' });
+  }
+  if (['TRANSFERRED', 'CANCELLED', 'REJECTED'].includes(toReq.status)) {
+    return {
+      conclusion: `${toReq.request_no} is already ${toReq.status}. Open the Transfer Order to confirm or resolve this finding.`,
+      action: { kind: 'OPEN', label: 'Open Transfer Order', link: `#/to/${toReq.ROWID}` },
+    };
+  }
+  if (f.finding_type === 'TO_GUARDRAIL_BLOCKED') {
+    return {
+      conclusion: `${toReq.request_no} was blocked by one or more Transfer Order guardrails. Fix the issue on the Transfer Order and resubmit it — this finding closes automatically once all guardrails pass.`,
+      action: { kind: 'OPEN', label: 'Open Transfer Order', link: `#/to/${toReq.ROWID}` },
+    };
+  }
+  if (f.finding_type === 'TO_GUARDRAIL_REVIEW') {
+    const waitingJev = photoData && !photoData.dispatch.cleared;
+    return {
+      conclusion: waitingJev
+        ? `${toReq.request_no} was flagged by a guardrail and also still needs Jev dispatch photo verification. An Approver (not the submitter) can verify & resolve this finding; once Jev dispatch check is also cleared, the Transfer Order will be approved and sent to Zoho.`
+        : `${toReq.request_no} was flagged by a guardrail while its Jev dispatch check is cleared. An Approver (not the submitter) resolving this finding will immediately approve and push the Transfer Order to Zoho.`,
+      action: { kind: 'OPEN', label: 'Open Transfer Order', link: `#/to/${toReq.ROWID}` },
+    };
+  }
+  if (f.finding_type === 'TO_PHOTO_DISPATCH_MISMATCH') {
+    return {
+      conclusion: `Jev reported a dispatch photo mismatch on ${toReq.request_no}. Re-upload clear dispatch photos to re-check with Jev, or an Approver (not the submitter) can verify physically and resolve this finding to approve and push the Transfer Order (once all guardrails are also cleared).`,
+      action: { kind: 'OPEN', label: 'Open Transfer Order', link: `#/to/${toReq.ROWID}` },
+    };
+  }
+  if (f.finding_type === 'TO_PHOTO_RECEIVING_MISMATCH') {
+    return {
+      conclusion: `Jev reported a receiving photo mismatch on ${toReq.request_no}. Re-upload clear receiving photos to re-check with Jev, or an Approver can verify physically and resolve this finding to mark the Transfer Order as Transferred in Zoho.`,
+      action: { kind: 'OPEN', label: 'Open Transfer Order', link: `#/to/${toReq.ROWID}` },
+    };
+  }
+  return {
+    conclusion: `Review ${toReq.request_no} and resolve this finding once verified.`,
+    action: { kind: 'OPEN', label: 'Open Transfer Order', link: `#/to/${toReq.ROWID}` },
+  };
+}
+
 async function investigate(ctx, findingId) {
   const f = await ctx.db.get('findings', findingId);
   if (!f) throw notFound('Finding not found.');
@@ -374,7 +443,8 @@ async function investigate(ctx, findingId) {
   if (!OPEN_FINDING.includes(f.status)) return { ...out, conclusion: `This finding is ${f.status.replace(/_/g, ' ').toLowerCase()}. Nothing is left to do.` };
   try {
     let r;
-    if (f.reference_type === 'PO' && f.reference_id) r = await investigatePo(ctx, f, facts);
+    if (f.reference_type === 'TO_REQUEST' && f.reference_id) r = await investigateToRequest(ctx, f, facts);
+    else if (f.reference_type === 'PO' && f.reference_id) r = await investigatePo(ctx, f, facts);
     else if (f.reference_type === 'SR' && f.reference_id) r = await investigateSr(ctx, f, facts);
     else if (f.item_id) r = await investigateItem(ctx, f, facts);
     else r = { conclusion: 'This finding names no item and no purchase order or sales return the system can look up. Review the details below.', action: null };

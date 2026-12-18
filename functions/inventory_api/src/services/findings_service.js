@@ -15,8 +15,25 @@ const { badRequest, forbidden, notFound, conflict } = require('../lib/errors');
 const MODULES = ['IA', 'TO', 'PO', 'SR', 'SO'];
 const str = (v, max = 255) => String(v === undefined || v === null ? '' : v).trim().slice(0, max);
 
+const TO_APPROVAL_FINDING_TYPES = [
+  'TO_PHOTO_DISPATCH_MISMATCH',
+  'TO_PHOTO_RECEIVING_MISMATCH',
+  'TO_GUARDRAIL_REVIEW',
+];
+const TO_REQUEST_FINDING_TYPES = [...TO_APPROVAL_FINDING_TYPES, 'TO_GUARDRAIL_BLOCKED'];
+
 function requireResolver(ctx) {
   if (!ctx.has('RESOLVER') && !ctx.has('ADMIN')) throw forbidden('Only Resolvers can work findings.');
+}
+
+function requireCanWorkFinding(ctx, f) {
+  if (f && f.reference_type === 'TO_REQUEST' && TO_REQUEST_FINDING_TYPES.includes(f.finding_type)) {
+    if (!ctx.has('APPROVER') && !ctx.has('RESOLVER') && !ctx.has('ADMIN')) {
+      throw forbidden('Only Approvers or Resolvers can work Transfer Order findings.');
+    }
+    return;
+  }
+  requireResolver(ctx);
 }
 
 async function list(ctx, { module, status }) {
@@ -55,8 +72,8 @@ async function loadOpen(ctx, findingId) {
 }
 
 async function pickUp(ctx, findingId) {
-  requireResolver(ctx);
   const f = await loadOpen(ctx, findingId);
+  requireCanWorkFinding(ctx, f);
   await ctx.db.update('findings', f.ROWID, { status: f.status === 'DRAFT_CREATED' ? f.status : 'IN_PROGRESS', assigned_to: ctx.user.name });
   await addAction(ctx, f, 'PICKED_UP', '');
   return detail(ctx, f.ROWID);
@@ -70,30 +87,59 @@ async function autoPickUp(ctx, f) {
 }
 
 async function note(ctx, findingId, text, action = 'NOTE') {
-  requireResolver(ctx);
   if (!str(text)) throw badRequest('Notes are required.');
   const f = await ctx.db.get('findings', findingId);
   if (!f) throw notFound('Finding not found.');
+  requireCanWorkFinding(ctx, f);
   await addAction(ctx, f, action, text);
   await autoPickUp(ctx, f);
   return detail(ctx, f.ROWID);
 }
 
-// The same person reviews and resolves — no separate approval (Section 3).
+// The same person reviews and resolves — no separate approval (Section 3),
+// EXCEPT Transfer Order approval findings (Jev photo mismatches & guardrail
+// review flags), where ONLY an Approver (and never the TO submitter or receipt
+// claimant) may resolve & approve the Transfer Order.
 async function resolve(ctx, findingId, notes) {
-  requireResolver(ctx);
   if (!str(notes)) throw badRequest('Resolution notes are required.');
   const f = await loadOpen(ctx, findingId);
+  const isToApprovalFinding = f.reference_type === 'TO_REQUEST'
+    && f.reference_id
+    && TO_APPROVAL_FINDING_TYPES.includes(f.finding_type);
+
+  if (isToApprovalFinding) {
+    if (!ctx.has('APPROVER')) {
+      throw forbidden('Only an Approver can resolve and approve a Transfer Order finding.');
+    }
+    const toReq = await ctx.db.get('to_requests', f.reference_id);
+    const allowSelf = boolSetting(await ctx.settings(), 'allow_self_approval');
+    if (toReq && !allowSelf) {
+      if (['TO_PHOTO_DISPATCH_MISMATCH', 'TO_GUARDRAIL_REVIEW'].includes(f.finding_type)
+        && String(toReq.submitter_id) === String(ctx.user.id)) {
+        throw forbidden('You cannot approve a Transfer Order you submitted yourself.');
+      }
+      if (f.finding_type === 'TO_PHOTO_RECEIVING_MISMATCH'
+        && toReq.receipt_claimed_by
+        && String(toReq.receipt_claimed_by) === String(ctx.user.name)) {
+        throw forbidden('You cannot confirm your own receipt claim.');
+      }
+    }
+  } else {
+    requireCanWorkFinding(ctx, f);
+  }
+
   await ctx.db.update('findings', f.ROWID, { status: 'RESOLVED', resolved_at: time.now(), assigned_to: f.assigned_to || ctx.user.name });
   await addAction(ctx, f, 'RESOLVED', notes);
 
-  // Resolving a Jev photo mismatch finding counts as approval for that stage
-  // once every mismatched SKU on the latest check has been resolved:
-  // - Dispatch mismatch -> approve & push TO to Zoho (provided all other guardrails pass)
-  // - Receiving mismatch -> mark the in-transit TO as Transferred in Zoho
+  // Resolving a TO finding by an Approver advances the Transfer Order once BOTH
+  // guardrails and Jev photo verification have passed (or been verified/resolved):
+  // - Dispatch photo mismatch -> approve & push TO to Zoho (if guardrails also pass/verified)
+  // - Guardrail review flag -> approve & push TO to Zoho (if Jev dispatch check also cleared)
+  // - Receiving photo mismatch -> mark the in-transit TO as Transferred in Zoho
   let toAutoApproved = null;
   let toAutoTransferred = null;
-  if (f.reference_type === 'TO_REQUEST' && f.reference_id) {
+  if (isToApprovalFinding) {
+    const label = f.reference_no || `TO #${f.reference_id}`;
     if (f.finding_type === 'TO_PHOTO_DISPATCH_MISMATCH') {
       try {
         const toPhoto = require('./to_photo_service');
@@ -106,17 +152,38 @@ async function resolve(ctx, findingId, notes) {
             approverName: ctx.user.name,
           });
           if (toAutoApproved === 'pushed' || toAutoApproved === 'transferred') {
-            await addAction(ctx, f, 'TO_APPROVED_ON_RESOLVE', `${f.reference_no || `TO #${f.reference_id}`} was approved and sent to Zoho (${toAutoApproved}).`);
+            await addAction(ctx, f, 'TO_APPROVED_ON_RESOLVE', `${label} was approved and sent to Zoho (${toAutoApproved}).`);
           } else if (toAutoApproved === 'needs_approval') {
-            await addAction(ctx, f, 'TO_UNLOCKED_ON_RESOLVE', `${f.reference_no || `TO #${f.reference_id}`} dispatch photo check cleared — still waiting for an Approver due to another guardrail.`);
+            await addAction(ctx, f, 'TO_UNLOCKED_ON_RESOLVE', `${label} dispatch photo check cleared — still waiting for guardrail finding / Approver verification.`);
           } else if (toAutoApproved === 'blocked') {
-            await addAction(ctx, f, 'TO_BLOCKED_ON_RESOLVE', `${f.reference_no || `TO #${f.reference_id}`} was blocked by a guardrail during re-check.`);
+            await addAction(ctx, f, 'TO_BLOCKED_ON_RESOLVE', `${label} was blocked by a guardrail during re-check.`);
           } else if (toAutoApproved) {
-            await addAction(ctx, f, 'TO_APPROVE_ATTEMPTED', `${f.reference_no || `TO #${f.reference_id}`} approval ended with status "${toAutoApproved}".`);
+            await addAction(ctx, f, 'TO_APPROVE_ATTEMPTED', `${label} approval ended with status "${toAutoApproved}".`);
           }
         }
       } catch (e) {
-        await addAction(ctx, f, 'TO_APPROVE_FAILED', `Could not approve ${f.reference_no || `TO #${f.reference_id}`}: ${e.message}`);
+        await addAction(ctx, f, 'TO_APPROVE_FAILED', `Could not approve ${label}: ${e.message}`);
+      }
+    } else if (f.finding_type === 'TO_GUARDRAIL_REVIEW') {
+      try {
+        const to = require('./to_service');
+        toAutoApproved = await to.tryAutoApprove(ctx, f.reference_id, {
+          findingId: f.ROWID,
+          approverId: ctx.user.id,
+          approverName: ctx.user.name,
+          guardrailResolved: true,
+        });
+        if (toAutoApproved === 'pushed' || toAutoApproved === 'transferred') {
+          await addAction(ctx, f, 'TO_APPROVED_ON_RESOLVE', `${label} guardrail verified — Transfer Order was approved and sent to Zoho (${toAutoApproved}).`);
+        } else if (toAutoApproved === 'waiting_jev') {
+          await addAction(ctx, f, 'TO_GUARDRAIL_VERIFIED_WAITING_JEV', `${label} guardrail verified — still waiting for Jev dispatch photo verification.`);
+        } else if (toAutoApproved === 'blocked') {
+          await addAction(ctx, f, 'TO_BLOCKED_ON_RESOLVE', `${label} was blocked by a guardrail during re-check.`);
+        } else if (toAutoApproved) {
+          await addAction(ctx, f, 'TO_APPROVE_ATTEMPTED', `${label} approval ended with status "${toAutoApproved}".`);
+        }
+      } catch (e) {
+        await addAction(ctx, f, 'TO_APPROVE_FAILED', `Could not approve ${label}: ${e.message}`);
       }
     } else if (f.finding_type === 'TO_PHOTO_RECEIVING_MISMATCH') {
       try {
@@ -126,13 +193,13 @@ async function resolve(ctx, findingId, notes) {
         if (photoData && photoData.receiving && photoData.receiving.cleared) {
           toAutoTransferred = await to.autoCompleteFromPhoto(ctx, f.reference_id, { viaFindingId: f.ROWID });
           if (toAutoTransferred === 'transferred') {
-            await addAction(ctx, f, 'TO_TRANSFERRED_ON_RESOLVE', `${f.reference_no || `TO #${f.reference_id}`} was marked Transferred in Zoho.`);
+            await addAction(ctx, f, 'TO_TRANSFERRED_ON_RESOLVE', `${label} was marked Transferred in Zoho.`);
           } else if (toAutoTransferred) {
-            await addAction(ctx, f, 'TO_TRANSFER_FAILED', `${f.reference_no || `TO #${f.reference_id}`} transfer completion ended with "${toAutoTransferred}".`);
+            await addAction(ctx, f, 'TO_TRANSFER_FAILED', `${label} transfer completion ended with "${toAutoTransferred}".`);
           }
         }
       } catch (e) {
-        await addAction(ctx, f, 'TO_TRANSFER_FAILED', `Could not mark ${f.reference_no || `TO #${f.reference_id}`} Transferred: ${e.message}`);
+        await addAction(ctx, f, 'TO_TRANSFER_FAILED', `Could not mark ${label} Transferred: ${e.message}`);
       }
     }
   }

@@ -720,45 +720,127 @@
     return `<div style="margin-top:6px"><img src="data:${esc(r.receipt_photo_mime || 'image/jpeg')};base64,${r.receipt_photo_b64}" style="max-width:220px;max-height:220px;border-radius:8px" alt="Receipt photo"></div>`;
   }
 
-  // Plain-English milestones built from the timestamps already on the
-  // request row — distinct from Checks (guardrail results) and What happened
-  // in Zoho (the push/verify log), this is just "what happened, when".
-  function timelineSection(r, mod, audit) {
+  // Plain-English milestones built from timestamps, Jev photo checks, and
+  // linked Finding resolutions — distinct from Checks (guardrail results) and
+  // What happened in Zoho (the push/verify log), this is "what happened, when".
+  function timelineSection(r, mod, audit, photoData, findingHistory) {
     const items = [];
-    if (r.created_at) items.push({ at: r.created_at, outcome: 'OK', text: `Created by ${r.submitter_name}` });
+    const history = Array.isArray(findingHistory) ? findingHistory : [];
+    const pct = (v) => `${Math.round((Number(v) || 0) * 100)}%`;
+    const findResolutionNote = (labelStr) => {
+      const m = String(labelStr || '').match(/via Finding #(\d+)/i);
+      if (!m) return '';
+      const shortFid = m[1];
+      const hits = history.filter((h) => h.action === 'RESOLVED' && String(h.finding_id).endsWith(shortFid) && h.notes);
+      return hits.length ? hits[hits.length - 1].notes : '';
+    };
+
+    if (r.created_at) items.push({ at: r.created_at, order: 10, outcome: 'OK', text: `Created by ${r.submitter_name}` });
     // Every edit is logged (rule_id EDIT in the same audit log Checks reads), so
     // a request edited more than once shows every edit, not just the last.
     (audit || []).filter((a) => a.rule_id === 'EDIT').forEach((a) => {
       const ev = parsed(a.evidence);
       const factsObj = { ...(ev.changed || {}), ...(ev.lines && ev.lines.length ? { lines: ev.lines } : {}) };
       items.push({
-        at: a.logged_at, outcome: 'OK', text: `Edited by ${ev.editor || 'someone'}`,
+        at: a.logged_at, order: 20, outcome: 'OK', text: `Edited by ${ev.editor || 'someone'}`,
         sub: ev.was ? `Was ${nice(ev.was)} before this edit` : '',
         factsObj: Object.keys(factsObj).length ? factsObj : null,
       });
     });
-    if (r.submitted_at) items.push({ at: r.submitted_at, outcome: 'OK', text: `Submitted for approval by ${r.submitter_name}` });
+    if (r.submitted_at) items.push({ at: r.submitted_at, order: 30, outcome: 'OK', text: `Submitted for approval by ${r.submitter_name}` });
+
+    if (mod === 'to' && photoData) {
+      const addJevChecks = (stage, label, order) => {
+        const checks = (photoData[stage] && photoData[stage].checks) || [];
+        checks.forEach((c) => {
+          const isMatch = c.status === 'MATCH';
+          const isErr = c.status === 'ERROR';
+          const outcome = isMatch ? 'OK' : (isErr ? 'BLOCK' : 'FLAG');
+          const text = isMatch
+            ? `Jev ${label} photo check passed (MATCH)`
+            : (isErr ? `Jev ${label} photo check error` : `Jev ${label} photo check flagged mismatch`);
+          let sub = `Checked by ${c.checked_by || 'staff'} (${c.photo_count || 0} photo${c.photo_count === 1 ? '' : 's'})`;
+          if (isErr && c.error_message) {
+            sub += ` · ${c.error_message}`;
+          } else if (Array.isArray(c.results) && c.results.length) {
+            const skuSummary = c.results.map((x) => {
+              const skuPart = `SKU ${x.sku_match ? 'Match' : 'Mismatch'} ${pct(x.sku_prob)}`;
+              const qtyPart = `Qty ${x.qty_match ? 'Match' : 'Mismatch'} ${pct(x.qty_prob)}`;
+              return `${x.sku} ×${x.expected_qty}: ${skuPart}, ${qtyPart}`;
+            }).join(' | ');
+            sub += ` · ${skuSummary}`;
+          }
+          items.push({ at: c.checked_at, order, outcome, text, sub });
+        });
+      };
+      addJevChecks('dispatch', 'dispatch', 40);
+      addJevChecks('receiving', 'receiving', 90);
+    }
+
+    if (mod === 'to' && history.length) {
+      history.forEach((h) => {
+        if (!h.action_at) return;
+        const isRecv = h.finding_type === 'TO_PHOTO_RECEIVING_MISMATCH';
+        const order = isRecv ? 100 : 50;
+        const shortFid = String(h.finding_id).slice(-6);
+        const typeLabel = nice(h.finding_type || 'Finding');
+        const skuBit = h.sku ? ` · ${h.sku}` : '';
+        if (h.action === 'RESOLVED') {
+          items.push({
+            at: h.action_at,
+            order,
+            outcome: 'OK',
+            textHtml: `Resolved <a href="#/finding/${esc(h.finding_id)}">Finding #${esc(shortFid)}</a> (${esc(typeLabel)}${esc(skuBit)}) by ${esc(h.user_name || 'Approver')}`,
+            sub: h.notes ? `Resolution notes: ${h.notes}` : '',
+          });
+        } else if (h.action === 'AUTO_RESOLVED') {
+          items.push({
+            at: h.action_at,
+            order,
+            outcome: 'OK',
+            textHtml: `Auto-resolved <a href="#/finding/${esc(h.finding_id)}">Finding #${esc(shortFid)}</a> (${esc(typeLabel)}${esc(skuBit)})`,
+            sub: h.notes || '',
+          });
+        }
+      });
+    }
+
     if (r.approved_at) {
       const rejected = !!r.decision_notes;
-      items.push({ at: r.approved_at, outcome: rejected ? 'REJECTED' : 'OK', text: `${rejected ? 'Rejected' : 'Approved'} by ${r.approver_name}`, sub: rejected ? r.decision_notes : '' });
+      const resolveNote = rejected ? '' : findResolutionNote(r.approver_name);
+      const approveSub = rejected
+        ? r.decision_notes
+        : (resolveNote
+          ? `Approved via Finding — Resolution notes: ${resolveNote}`
+          : (r.approver_name === 'Balance Audit' ? 'All guardrails and Jev dispatch photo check passed' : ''));
+      items.push({
+        at: r.approved_at, order: 60, outcome: rejected ? 'REJECTED' : 'OK',
+        text: `${rejected ? 'Rejected' : 'Approved'} by ${r.approver_name}`,
+        sub: approveSub,
+      });
     }
     if (r.pushed_at) {
       const zid = r.zoho_adjustment_id || r.zoho_to_id;
-      items.push({ at: r.pushed_at, outcome: 'OK', text: 'Posted in Zoho Inventory', sub: zid ? `Zoho ID: ${zid}` : '' });
+      items.push({ at: r.pushed_at, order: 70, outcome: 'OK', text: 'Posted in Zoho Inventory', sub: zid ? `Zoho ID: ${zid}` : '' });
     }
-    if (r.verified_at) items.push({ at: r.verified_at, outcome: 'OK', text: 'Verified against Zoho' });
+    if (r.verified_at) items.push({ at: r.verified_at, order: 80, outcome: 'OK', text: 'Verified against Zoho' });
     if (mod === 'to' && r.status === 'RECEIPT_REVIEW' && r.receipt_claimed_at) {
-      items.push({ at: r.receipt_claimed_at, outcome: 'OK', text: `Receipt claimed by ${r.receipt_claimed_by} — waiting for an Approver`, sub: r.receipt_notes || '' });
+      items.push({ at: r.receipt_claimed_at, order: 85, outcome: 'OK', text: `Receipt claimed by ${r.receipt_claimed_by} — waiting for an Approver`, sub: r.receipt_notes || '' });
     }
     if (mod === 'to' && r.transferred_at) {
+      const recvResolveNote = findResolutionNote(r.receipt_approved_by);
+      const subBits = [];
+      if (r.receipt_approved_by) subBits.push(`Confirmed by ${r.receipt_approved_by}`);
+      if (recvResolveNote) subBits.push(`Resolution notes: ${recvResolveNote}`);
       items.push({
-        at: r.transferred_at, outcome: 'OK', text: `Received at destination${r.received_by ? ` by ${r.received_by}` : ''}`,
-        sub: r.receipt_approved_by ? `Confirmed by ${r.receipt_approved_by}` : '',
+        at: r.transferred_at, order: 110, outcome: 'OK',
+        text: `Marked Transferred / Received at destination${r.received_by ? ` by ${r.received_by}` : ''}`,
+        sub: subBits.join(' · '),
       });
     }
     if (!items.length) return table([], [], 'Nothing recorded yet.');
-    items.sort((a, b) => String(a.at).localeCompare(String(b.at)));
-    const rows = items.map((x) => `<li class="${tone(x.outcome)}"><span class="step-text"><b>${esc(x.text)}</b>${x.sub ? `<span class="step-sub">${esc(x.sub)}</span>` : ''}${x.factsObj ? `<div class="step-facts">${facts(x.factsObj)}</div>` : ''}</span><span class="step-tag">${dt(x.at)}</span></li>`);
+    items.sort((a, b) => String(a.at).localeCompare(String(b.at)) || ((a.order || 0) - (b.order || 0)));
+    const rows = items.map((x) => `<li class="${tone(x.outcome)}"><span class="step-text"><b>${x.textHtml || esc(x.text)}</b>${x.sub ? `<span class="step-sub">${esc(x.sub)}</span>` : ''}${x.factsObj ? `<div class="step-facts">${facts(x.factsObj)}</div>` : ''}</span><span class="step-tag">${dt(x.at)}</span></li>`);
     return `<div class="card steps-card"><ul class="steps">${rows.join('')}</ul></div>`;
   }
 
@@ -827,8 +909,19 @@
       else if (latest && latest.status === 'MISMATCH') jevPill = pill('MISMATCH', stageBadgeLabel());
       else if (latest && latest.status === 'ERROR') jevPill = pill('ERROR', 'Jev error');
 
+      let pendingSuffix = ' — verified.';
+      if (stage === 'dispatch' && r.status === 'PENDING_APPROVAL') {
+        let reasons = [];
+        try {
+          const lc = typeof r.last_check === 'string' ? JSON.parse(r.last_check) : (r.last_check || {});
+          reasons = [...new Set([...(lc.approvals || []), ...(lc.flags || [])])];
+        } catch (e) { reasons = []; }
+        pendingSuffix = reasons.length
+          ? ` — dispatch cleared (waiting for Approver: ${esc(reasons.join('; '))}).`
+          : ' — dispatch cleared (waiting for Approver).';
+      }
       const overrideNote = st.resolved_override
-        ? `<div class="alert ok" style="margin-top:10px">Mismatch manually verified &amp; resolved in Findings (${(st.resolved_findings || []).map((f) => `<a href="#/finding/${esc(f.ROWID)}">#${esc(String(f.ROWID).slice(-6))}</a>`).join(', ')})${stage === 'dispatch' && r.status === 'PENDING_APPROVAL' ? ' — dispatch cleared (waiting for Approver due to another guardrail).' : ' — verified.'}</div>`
+        ? `<div class="alert ok" style="margin-top:10px">Mismatch manually verified &amp; resolved in Findings (${(st.resolved_findings || []).map((f) => `<a href="#/finding/${esc(f.ROWID)}">#${esc(String(f.ROWID).slice(-6))}</a>`).join(', ')})${pendingSuffix}</div>`
         : '';
 
       const thumbs = st.photos.length
@@ -848,9 +941,8 @@
 
       const controls = editable && canUpload
         ? `<div class="photo-upload-row">
-            <label class="btn btn-plain btn-sm photo-pick">Choose photos<input type="file" accept="image/*" multiple data-photo-input="${stage}"></label>
-            <span class="small muted photo-selected" data-photo-selected="${stage}">No files chosen</span>
-            <button type="button" class="btn btn-sm" data-photo-upload="${stage}">Upload &amp; check with Jev</button>
+            <label class="btn btn-sm photo-pick" data-photo-pick="${stage}">Choose photos<input type="file" accept="image/*" multiple data-photo-input="${stage}"></label>
+            <span class="small muted photo-selected" data-photo-selected="${stage}">Select photo(s) — uploads &amp; checks with Jev automatically</span>
             ${st.photos.length ? `<button type="button" class="btn btn-plain btn-sm" data-photo-recheck="${stage}">Re-check with Jev</button>` : ''}
           </div>`
         : (lockHint ? `<p class="small muted verify-lock">${esc(lockHint)}</p>` : '');
@@ -911,37 +1003,45 @@
       : [`<tr><td>${i + 1}</td><td class="nowrap"><b>${esc(l.sku || '—')}</b></td><td>${esc(l.item_name || '—')}</td><td class="num">${esc(l.qty)}</td><td>${bin(l.source_bin)}</td><td>${bin(l.dest_bin)}</td></tr>`]));
 
     // Least destructive on the left, the main action on the right.
+    const metaSet = (S.meta && S.meta.settings) || {};
+    const allowSelf = !!metaSet.allow_self_approval;
+    const openFindings = (mod === 'to' && Array.isArray(d.open_findings)) ? d.open_findings : [];
+    const openDispatchF = openFindings.filter((f) => ['TO_PHOTO_DISPATCH_MISMATCH', 'TO_GUARDRAIL_REVIEW', 'TO_GUARDRAIL_BLOCKED'].includes(f.finding_type));
+    const openRecvF = openFindings.filter((f) => f.finding_type === 'TO_PHOTO_RECEIVING_MISMATCH');
+    const hideToApprove = mod === 'to' && (openDispatchF.length > 0 || (metaSet.to_auto_approve && metaSet.to_require_dispatch_check));
+    const hideToConfirmReceipt = mod === 'to' && (openRecvF.length > 0 || !!metaSet.to_require_receiving_check);
     const canDelete = has('ADMIN') || !!(S.me && S.me.can_delete_requests);
     const canEdit = mine || has('ADMIN') || !!(S.me && S.me.can_edit_requests);
     const btn = [];
     if ((mine || has('ADMIN')) && ['DRAFT', 'BLOCKED', 'PENDING_APPROVAL', 'APPROVED', 'PUSH_FAILED'].includes(r.status)) btn.push('<button class="btn btn-plain" data-a="cancel">Cancel request</button>');
     // Hard delete, not a status change -- only while nothing has been decided yet.
     if (canDelete && r.status === 'PENDING_APPROVAL') btn.push('<button class="btn btn-danger" data-a="delete">Delete</button>');
-    if (has('APPROVER') && !mine && r.status === 'PENDING_APPROVAL') btn.push('<button class="btn btn-danger" data-a="reject">Reject…</button>', '<button class="btn btn-ok" data-a="approve">Approve</button>');
+    if (has('APPROVER') && (!mine || allowSelf) && r.status === 'PENDING_APPROVAL') {
+      btn.push('<button class="btn btn-danger" data-a="reject">Reject…</button>');
+      if (!hideToApprove) btn.push('<button class="btn btn-ok" data-a="approve">Approve</button>');
+    }
     // Editing while PENDING_APPROVAL pulls it out of the approval queue (back to DRAFT) until resubmitted.
     if (canEdit && ['DRAFT', 'BLOCKED', 'PENDING_APPROVAL'].includes(r.status)) btn.push(`<a class="btn" href="#/${mod}/edit/${r.ROWID}">Edit &amp; resubmit</a>`);
     // APPROVED normally lasts a moment; if a push was interrupted it stays, and this sends it again safely.
     if ((mine || has('ADMIN')) && ['PUSH_FAILED', 'VERIFY_FAILED', 'APPROVED'].includes(r.status)) btn.push(`<button class="btn" data-a="retry">${r.status === 'VERIFY_FAILED' ? 'Re-verify' : r.status === 'APPROVED' ? 'Write to Zoho now' : 'Retry push'}</button>`);
-    if (mod === 'to' && (has('REQUESTER') || has('RESOLVER') || has('ADMIN'))) {
-      if (['DRAFT', 'BLOCKED', 'PENDING_APPROVAL'].includes(r.status)) {
-        btn.push('<button class="btn btn-plain" type="button" data-photo-jump="dispatch">Upload dispatch photo</button>');
-      } else if (['PUSHED', 'RECEIPT_REVIEW'].includes(r.status)) {
-        btn.push('<button class="btn btn-plain" type="button" data-photo-jump="receiving">Upload receiving photo</button>');
-      }
-    }
-    if (mod === 'to' && r.status === 'PUSHED') btn.push('<button class="btn btn-ok" data-a="confirm-receipt">Confirm receipt at destination</button>');
-    // A receipt claim needs a different Approver to confirm or reject it — not the person who claimed it.
-    if (mod === 'to' && r.status === 'RECEIPT_REVIEW' && has('APPROVER') && r.receipt_claimed_by !== S.me.name) {
-      btn.push('<button class="btn btn-danger" data-a="reject-receipt">Reject claim…</button>', '<button class="btn btn-ok" data-a="approve-receipt">Confirm receipt</button>');
+    if (mod === 'to' && r.status === 'PUSHED' && !hideToConfirmReceipt) btn.push('<button class="btn btn-ok" data-a="confirm-receipt">Confirm receipt at destination</button>');
+    // A receipt claim needs a different Approver to confirm or reject it — not the person who claimed it (unless allow_self_approval is on).
+    if (mod === 'to' && r.status === 'RECEIPT_REVIEW' && has('APPROVER') && (r.receipt_claimed_by !== S.me.name || allowSelf)) {
+      btn.push('<button class="btn btn-danger" data-a="reject-receipt">Reject claim…</button>');
+      if (!hideToConfirmReceipt) btn.push('<button class="btn btn-ok" data-a="approve-receipt">Confirm receipt</button>');
     }
     // Start a new request with the same warehouse, reason and lines (a rejected one can be fixed this way).
     if ((has('REQUESTER') || has('RESOLVER')) && ['REJECTED', 'CANCELLED', 'VERIFIED', 'TRANSFERRED'].includes(r.status)) {
       btn.push(`<button class="btn ${r.status === 'REJECTED' && mine ? '' : 'btn-plain'}" data-a="copy">${r.status === 'REJECTED' ? 'Fix &amp; submit as new' : 'Copy as new'}</button>`);
     }
     const back = mine ? [`#/${mod}/mine`, `My ${NAMES[mod]}s`] : (r.status === 'PENDING_APPROVAL' && has('APPROVER') ? [`#/${mod}/approval`, 'Approval Queue'] : [`#/${mod}/all`, `All ${NAMES[mod]}s`]);
+    const findingsBanner = openFindings.length
+      ? `<div class="alert warn"><b>Open in TO Findings:</b> ${openFindings.map((f) => `<a href="#/finding/${esc(f.ROWID)}"><b>#${esc(String(f.ROWID).slice(-6))} (${esc(nice(f.finding_type))})</b></a>`).join(', ')} — ${r.status === 'PENDING_APPROVAL' ? 'an Approver must resolve the open finding(s) in Findings to approve and send this Transfer Order to Zoho.' : (['PUSHED', 'RECEIPT_REVIEW'].includes(r.status) ? 'an Approver must resolve the open receiving finding in Findings to mark this Transfer Order as Transferred.' : 'review and resolve in Findings.')}</div>`
+      : '';
 
     setView(`${pageHead(`${esc(r.request_no)} ${pill(r.status, toLabel(mod, r.status))}`, { back, actions: btn.join('') })}
-      ${r.status === 'PENDING_APPROVAL' && mine ? '<div class="alert info">Waiting for an Approver. You cannot approve your own request.</div>' : ''}
+      ${findingsBanner}
+      ${r.status === 'PENDING_APPROVAL' && mine && !allowSelf && !openFindings.length ? '<div class="alert info">Waiting for an Approver. You cannot approve your own request.</div>' : ''}
       ${r.last_error ? `<div class="alert bad"><b>Last error:</b> ${esc(r.last_error)}</div>` : ''}
       ${r.decision_notes ? `<div class="alert bad"><b>Rejected:</b> ${esc(r.decision_notes)}</div>` : ''}
       ${checkBox(lastCheck, ['DRAFT', 'BLOCKED'].includes(r.status) ? '' : 'Blocked at the last check:', { showPending: ['DRAFT', 'BLOCKED', 'PENDING_APPROVAL'].includes(r.status) })}
@@ -969,7 +1069,7 @@
       ${mod === 'to' && !['CANCELLED', 'REJECTED'].includes(r.status) ? toVerificationSection(r, photoData) : ''}
       ${d.why_blocked ? `<div class="card inv"><div class="inv-head"><h2>Why this was stopped</h2></div><p class="inv-say bad">${esc(d.why_blocked)}</p></div>` : ''}
       <h2>Checks</h2>${checksSection(d.audit)}
-      <h2>Timeline</h2>${timelineSection(r, mod, d.audit)}
+      <h2>Timeline</h2>${timelineSection(r, mod, d.audit, photoData, d.finding_history)}
       <h2>What happened in Zoho</h2>${zohoSection(d.pushes)}`);
 
     $$('[data-a]').forEach((b) => b.addEventListener('click', () => act(b, async () => {
@@ -1069,22 +1169,28 @@
         else if (res.auto_completed === 'transferred') toast('Jev receiving check matched — transfer marked as Transferred!');
         else toast(`Jev ${stage} photo check matched!`);
       };
-      $$('[data-photo-input]').forEach((inp) => inp.addEventListener('change', () => {
+      $$('[data-photo-input]').forEach((inp) => inp.addEventListener('change', async () => {
         const stage = inp.dataset.photoInput;
         const files = Array.from(inp.files || []);
+        if (!files.length) return;
         const lbl = $(`[data-photo-selected="${stage}"]`);
-        if (lbl) lbl.textContent = files.length ? `${files.length} photo${files.length === 1 ? '' : 's'} selected` : 'No files chosen';
+        const pick = $(`[data-photo-pick="${stage}"]`);
+        inp.disabled = true;
+        if (pick) pick.classList.add('disabled');
+        if (lbl) lbl.textContent = `Uploading ${files.length} photo${files.length === 1 ? '' : 's'} & checking with Jev…`;
+        try {
+          const photos = await Promise.all(files.map(preparePhotoFile));
+          const res = await API.post(`/to/requests/${id}/photos`, { stage, photos });
+          notifyJevResult(res, stage);
+          detail(mod, id);
+        } catch (e) {
+          toast(e.message || 'Upload failed.', true);
+          inp.disabled = false;
+          inp.value = '';
+          if (pick) pick.classList.remove('disabled');
+          if (lbl) lbl.textContent = 'Select photo(s) — uploads & checks with Jev automatically';
+        }
       }));
-      $$('[data-photo-upload]').forEach((b) => b.addEventListener('click', () => act(b, async () => {
-        const stage = b.dataset.photoUpload;
-        const input = $(`[data-photo-input="${stage}"]`);
-        const files = input && input.files ? Array.from(input.files) : [];
-        if (!files.length) { toast('Choose at least one photo first.', true); return; }
-        const photos = await Promise.all(files.map(preparePhotoFile));
-        const res = await API.post(`/to/requests/${id}/photos`, { stage, photos });
-        notifyJevResult(res, stage);
-        detail(mod, id);
-      })));
       $$('[data-photo-recheck]').forEach((b) => b.addEventListener('click', () => act(b, async () => {
         const stage = b.dataset.photoRecheck;
         const res = await API.post(`/to/requests/${id}/photos/check`, { stage });
@@ -1096,13 +1202,6 @@
         toast('Photo removed.');
         detail(mod, id);
       })));
-      $$('[data-photo-jump]').forEach((b) => b.addEventListener('click', () => {
-        const stage = b.dataset.photoJump;
-        const card = $(`#verify-${stage}`);
-        if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        const input = $(`[data-photo-input="${stage}"]`);
-        if (input) input.click();
-      }));
     }
   }
 

@@ -3,6 +3,7 @@
 const express = require('express');
 const { wrap, forbidden, badRequest } = require('../lib/errors');
 const { q, bool, newestFirst } = require('../lib/db');
+const { boolSetting } = require('../lib/settings');
 const { investigate } = require('../services/investigation');
 const { OPEN_FINDING } = require('../guardrails/common');
 const ia = require('../services/ia_service');
@@ -30,7 +31,15 @@ r.get('/meta', wrap(async (req, res) => {
     reasons: reasons.filter((x) => bool(x.active)).map((x) => ({
       module: x.module, code: x.code, label: x.label, requires_reference: bool(x.requires_reference), requires_so_number: bool(x.requires_so_number), pair_mode: bool(x.pair_mode),
     })),
-    settings: { to_create_mode: s.to_create_mode, flag_mode: s.flag_mode, ia3_qty_threshold: s.ia3_qty_threshold },
+    settings: {
+      to_create_mode: s.to_create_mode,
+      flag_mode: s.flag_mode,
+      ia3_qty_threshold: s.ia3_qty_threshold,
+      allow_self_approval: boolSetting(s, 'allow_self_approval'),
+      to_auto_approve: boolSetting(s, 'to_auto_approve'),
+      to_require_dispatch_check: boolSetting(s, 'to_require_dispatch_check'),
+      to_require_receiving_check: boolSetting(s, 'to_require_receiving_check'),
+    },
     // The Creator form's own dropdowns, kept in Settings so they change without a rebuild.
     ia_fields: {
       accounts: list(s.ia_account_options),
@@ -57,13 +66,13 @@ r.get('/dashboard', wrap(async (req, res) => {
   ]);
   let approvals = { ia: 0, to: 0 };
   if (ctx.has('APPROVER')) {
+    const allowSelf = boolSetting(await ctx.settings(), 'allow_self_approval');
     // A Transfer Order waiting on a receipt claim also needs an Approver's
-    // attention (just not the person who made the claim) — it must count here
-    // too, or the Approval Queue badge goes quiet exactly when it's needed.
+    // attention (just not the person who made the claim, unless allow_self_approval is on).
     const [a, b, c] = await Promise.all([
-      ctx.db.query(`SELECT ROWID FROM ia_requests WHERE status = 'PENDING_APPROVAL' AND submitter_id != ${me}`),
-      ctx.db.query(`SELECT ROWID FROM to_requests WHERE status = 'PENDING_APPROVAL' AND submitter_id != ${me}`),
-      ctx.db.query(`SELECT ROWID FROM to_requests WHERE status = 'RECEIPT_REVIEW' AND receipt_claimed_by != ${q(ctx.user.name)}`),
+      ctx.db.query(`SELECT ROWID FROM ia_requests WHERE status = 'PENDING_APPROVAL'${allowSelf ? '' : ` AND submitter_id != ${me}`}`),
+      ctx.db.query(`SELECT ROWID FROM to_requests WHERE status = 'PENDING_APPROVAL'${allowSelf ? '' : ` AND submitter_id != ${me}`}`),
+      ctx.db.query(`SELECT ROWID FROM to_requests WHERE status = 'RECEIPT_REVIEW'${allowSelf ? '' : ` AND receipt_claimed_by != ${q(ctx.user.name)}`}`),
     ]);
     approvals = { ia: a.length, to: b.length + c.length };
   }

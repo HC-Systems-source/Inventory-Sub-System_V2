@@ -29,6 +29,7 @@ const DEFAULTS = {
   ia_send_custom_fields: { value: 'true', help: 'Send sub-reason and For SO # to Zoho as custom fields (cf_sub_reason, cf_for_so) — confirmed live as the only two that exist on Inventory Adjustment. Account and Branch are never sent (no such custom fields in Zoho; Account posts through the native adjustment_account_id instead). Turn off if this Zoho org does not have the two either' },
   ia_allow_value_adjustment: { value: 'false', help: 'Offer "Value Adjustment" next to "Quantity Adjustment" on the form. Quantity is what the live process uses' },
   flag_mode: { value: 'WARN', help: 'OPEN-3: what a FLAG does: WARN (warning only, logged) or APPROVAL (FLAG needs an Approver)' },
+  allow_self_approval: { value: 'false', help: 'Testing override: allow an Approver to approve or reject their own requests, resolve their own TO findings, and confirm their own receipt claims. Keep false in production' },
   push_auto_retries: { value: '0', help: 'OPEN-4: automatic retries after a failed push before it becomes a manual task' },
   to_create_mode: { value: 'in_transit', help: 'OPEN-5: create Zoho Transfer Orders as in_transit (receipt confirmed in the subsystem) or transferred' },
   to_sub_reason_options: { value: '', help: 'Sub-reason dropdown on the transfer form, comma separated. BLANK = the field is not shown' },

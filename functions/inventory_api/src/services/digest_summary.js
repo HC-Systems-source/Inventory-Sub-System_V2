@@ -123,6 +123,10 @@ const TYPE_WORDS = {
   WRONG_WAREHOUSE_SO: ['sales order leaving the wrong location', 'sales orders leaving the wrong location'],
   SO_NOT_PRIMARY_WAREHOUSE: ['sales order not on the Primary Warehouse', 'sales orders not on the Primary Warehouse'],
   UNEXPLAINED_DISCREPANCY: ['item whose stock does not add up', 'items whose stock does not add up'],
+  TO_PHOTO_DISPATCH_MISMATCH: ['transfer order with a Jev dispatch photo mismatch', 'transfer orders with Jev dispatch photo mismatches'],
+  TO_PHOTO_RECEIVING_MISMATCH: ['transfer order with a Jev receiving photo mismatch', 'transfer orders with Jev receiving photo mismatches'],
+  TO_GUARDRAIL_REVIEW: ['transfer order flagged by a guardrail for Approver review', 'transfer orders flagged by guardrails for Approver review'],
+  TO_GUARDRAIL_BLOCKED: ['transfer order blocked by a guardrail', 'transfer orders blocked by guardrails'],
 };
 const typeWords = (t, n) => {
   const w = TYPE_WORDS[t];

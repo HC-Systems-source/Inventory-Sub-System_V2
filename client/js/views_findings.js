@@ -70,18 +70,33 @@
     const d = await API.get(`/findings/${id}`);
     const f = d.finding;
     const open = ['OPEN', 'IN_PROGRESS', 'DRAFT_CREATED', 'REOPENED'].includes(f.status);
+    const toApprovalTypes = ['TO_PHOTO_DISPATCH_MISMATCH', 'TO_PHOTO_RECEIVING_MISMATCH', 'TO_GUARDRAIL_REVIEW'];
+    const isToApproval = f.reference_type === 'TO_REQUEST' && toApprovalTypes.includes(f.finding_type);
+    const isToReq = f.reference_type === 'TO_REQUEST' && [...toApprovalTypes, 'TO_GUARDRAIL_BLOCKED'].includes(f.finding_type);
     const resolver = has('RESOLVER') || has('ADMIN');
+    const canWork = isToReq ? (has('APPROVER') || resolver) : resolver;
+    const canResolve = isToApproval ? has('APPROVER') : canWork;
 
     // Least destructive on the left, the main action on the right.
     const btns = [];
-    if (open && resolver) {
+    if (f.reference_type === 'TO_REQUEST' && f.reference_id) {
+      btns.push(`<a class="btn btn-ghost" href="#/to/${esc(f.reference_id)}">Open Transfer Order</a>`);
+    }
+    if (open && canWork) {
       // Only a Resolver can start a corrective request (it still runs every guardrail).
-      if (has('RESOLVER') && f.module !== 'SO' && (['IA', 'TO'].includes(f.module) || f.item_id)) {
+      if (has('RESOLVER') && !isToReq && f.module !== 'SO' && (['IA', 'TO'].includes(f.module) || f.item_id)) {
         btns.push(`<a class="btn btn-ghost" href="#/ia/new/f/${f.ROWID}">Start corrective IA</a>`, `<a class="btn btn-ghost" href="#/to/new/f/${f.ROWID}">Start corrective TO</a>`);
       }
       if (f.finding_type === 'PO_RECEIVED_NO_BILL' && !f.zoho_draft_id) btns.push('<button class="btn" data-a="draft-bill">Create Draft Bill</button>');
       if (f.finding_type === 'SR_NO_CREDIT_NOTE' && !f.zoho_draft_id) btns.push('<button class="btn" data-a="draft-credit-note">Create Draft Credit Note</button>');
-      btns.push('<button class="btn btn-ok" data-a="resolve">Resolve…</button>');
+      if (canResolve) {
+        const resolveBtnLabel = f.finding_type === 'TO_PHOTO_DISPATCH_MISMATCH' || f.finding_type === 'TO_GUARDRAIL_REVIEW'
+          ? 'Resolve & approve TO…'
+          : (f.finding_type === 'TO_PHOTO_RECEIVING_MISMATCH' ? 'Resolve & mark Transferred…' : 'Resolve…');
+        btns.push(`<button class="btn btn-ok" data-a="resolve">${resolveBtnLabel}</button>`);
+      } else if (isToApproval) {
+        btns.push('<span class="muted" style="align-self:center;font-size:12px">Only an Approver can resolve &amp; approve this TO</span>');
+      }
     }
     const actions = d.actions.sort((a, b) => String(b.action_at || '').localeCompare(String(a.action_at || ''))) // newest first
       .map((a) => `<tr><td class="top nowrap">${dt(a.action_at)}</td><td class="top">${esc(a.user_name)}</td><td class="top nowrap"><b>${esc(nice(a.action))}</b></td><td>${esc(a.notes)}</td></tr>`);
@@ -94,14 +109,14 @@
         <dt>Type</dt><dd><b>${esc(nice(f.finding_type))}</b> · ${esc(f.module)} inbox</dd>
         ${f.module === 'PO' ? '' : `<dt>SKU</dt><dd>${esc(f.sku || '—')}</dd>`}
         <dt>Warehouse</dt><dd>${esc(whName(f.warehouse_id) || 'org-wide')}</dd>
-        <dt>Document</dt><dd>${f.reference_no ? esc(f.reference_no) : f.reference_id ? `${esc(f.reference_type)} ${esc(f.reference_id)}` : '—'}</dd>
+        <dt>Document</dt><dd>${f.reference_type === 'TO_REQUEST' && f.reference_id ? `<a href="#/to/${esc(f.reference_id)}"><b>${esc(f.reference_no || `TO #${f.reference_id}`)}</b></a>` : (f.reference_no ? esc(f.reference_no) : f.reference_id ? `${esc(f.reference_type)} ${esc(f.reference_id)}` : '—')}</dd>
         <dt>Assigned to</dt><dd>${esc(f.assigned_to || '—')}</dd>
         <dt>Zoho draft</dt><dd>${esc(f.zoho_draft_id || '—')}</dd>
         <dt>First seen</dt><dd>${dt(f.first_seen)}</dd>
         <dt>Last seen</dt><dd>${dt(f.last_seen)} <span class="muted">· audit run ${esc(f.run_id)}</span></dd>
       </dl>
       <h2>What was found</h2><div class="ev-box">${evidence(f.evidence, 'No details were recorded.')}</div></div>
-      ${open && resolver ? `<div class="card"><label for="noteText">Add a note / follow-up</label><textarea id="noteText" placeholder="What was checked or done"></textarea>
+      ${open && canWork ? `<div class="card"><label for="noteText">Add a note / follow-up</label><textarea id="noteText" placeholder="What was checked or done"></textarea>
         <div class="actions end"><button class="btn btn-plain" data-a="clear" type="button">Clear</button><button class="btn btn-ghost" data-a="followup">Record follow-up</button><button class="btn" data-a="note">Add note</button></div></div>` : ''}
       <h2>Corrective requests</h2>${table(['Request', 'Status', 'By'], corr, 'None.')}
       <h2>History</h2>${table(['Time', 'Who', 'Action', 'Notes'], actions, 'No actions yet.')}`);
@@ -117,7 +132,8 @@
         // anyone else), so an Admin is not offered a button that would 403 on
         // submit. Resolving, following up and opening a request stay available.
         const corrective = a && ['CORRECTIVE_IA', 'CORRECTIVE_TO'].includes(a.kind);
-        const can = resolver && a && !inv.failed && (!corrective || has('RESOLVER'));
+        const isOpenLink = a && a.link;
+        const can = a && !inv.failed && (isOpenLink || (canWork && (!corrective || has('RESOLVER')) && (a.kind !== 'RESOLVE' || canResolve)));
         box.innerHTML = `<div class="inv-head"><h2>What to do</h2><span class="muted">Checked by the system at ${dt(inv.checked_at)}</span></div>
           <p class="inv-say ${inv.failed ? 'bad' : ''}">${esc(inv.conclusion_plain || inv.conclusion)}</p>
           ${can ? `<div class="actions"><button class="btn" id="invDo" type="button">${esc(a.label)}</button></div>` : ''}
@@ -153,11 +169,13 @@
         await API.post(`/findings/${id}/${a}`, { notes });
       } else if (a === 'resolve') {
         const resolveText = f.finding_type === 'TO_PHOTO_DISPATCH_MISMATCH'
-          ? 'Resolving this finding also approves the Transfer Order and sends it to Zoho (provided all other guardrails pass).'
-          : (f.finding_type === 'TO_PHOTO_RECEIVING_MISMATCH'
-            ? 'Resolving this finding also confirms receipt and marks the Transfer Order as Transferred in Zoho.'
-            : (locked(f) ? 'Resolving lifts the SKU lock. The next Balance Audit run confirms it.' : 'The next Balance Audit run confirms it.'));
-        const okLabel = f.finding_type === 'TO_PHOTO_DISPATCH_MISMATCH'
+          ? 'Resolving this finding (Approver only) clears the Jev dispatch mismatch and approves/sends the Transfer Order to Zoho once all guardrails are also cleared.'
+          : (f.finding_type === 'TO_GUARDRAIL_REVIEW'
+            ? 'Resolving this finding (Approver only) verifies the guardrail flag and approves/sends the Transfer Order to Zoho once the Jev dispatch photo check is also cleared.'
+            : (f.finding_type === 'TO_PHOTO_RECEIVING_MISMATCH'
+              ? 'Resolving this finding (Approver only) confirms receipt and marks the Transfer Order as Transferred in Zoho.'
+              : (locked(f) ? 'Resolving lifts the SKU lock. The next Balance Audit run confirms it.' : 'The next Balance Audit run confirms it.')));
+        const okLabel = (f.finding_type === 'TO_PHOTO_DISPATCH_MISMATCH' || f.finding_type === 'TO_GUARDRAIL_REVIEW')
           ? 'Resolve & approve TO'
           : (f.finding_type === 'TO_PHOTO_RECEIVING_MISMATCH' ? 'Resolve & mark Transferred' : 'Resolve');
         const notes = await ask({ title: `Resolve finding #${String(f.ROWID).slice(-6)}`, text: resolveText, input: 'Resolution notes (what was done)', required: true, okText: okLabel, okClass: 'btn-ok' });
@@ -165,10 +183,14 @@
         const res = await API.post(`/findings/${id}/resolve`, { notes });
         if (res.to_auto_approved === 'pushed' || res.to_auto_approved === 'transferred') {
           toast('Finding resolved — Transfer Order approved and sent to Zoho!');
+        } else if (res.to_auto_approved === 'waiting_jev') {
+          toast('Guardrail verified & resolved — Transfer Order is still waiting for Jev dispatch photo verification.');
         } else if (res.to_auto_approved === 'needs_approval') {
-          toast('Finding resolved — TO dispatch cleared, still waiting for Approver due to another guardrail.');
+          toast('Finding resolved — TO dispatch cleared, still waiting for guardrail finding / Approver verification.');
         } else if (res.to_auto_approved === 'blocked') {
           toast('Finding resolved — Transfer Order was blocked by a guardrail.', true);
+        } else if (res.to_auto_approved) {
+          toast('Finding resolved — Transfer Order approved, but Zoho push/verification failed. Check the Transfer Order page.', true);
         } else if (res.to_auto_transferred === 'transferred') {
           toast('Finding resolved — Transfer Order marked as Transferred in Zoho!');
         } else if (res.to_auto_transferred) {

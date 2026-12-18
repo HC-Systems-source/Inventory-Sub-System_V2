@@ -6,8 +6,10 @@ const time = require('../lib/time');
 const { notify } = require('../lib/notify');
 const { forbidden, conflict, badRequest } = require('../lib/errors');
 const { boolSetting } = require('../lib/settings');
-const { q } = require('../lib/db');
+const { q, inList } = require('../lib/db');
+const { OPEN_FINDING } = require('../guardrails/common');
 const toPhoto = require('./to_photo_service');
+const findings = require('./findings_service');
 
 const str = (v, max = 255) => String(v === undefined || v === null ? '' : v).trim().slice(0, max);
 const day = (v) => (/^\d{4}-\d{2}-\d{2}/.test(String(v || '')) ? String(v).slice(0, 10) : '');
@@ -70,6 +72,138 @@ function photoMismatchSummary(latest) {
   }).join(', ');
 }
 
+const GUARDRAIL_BLOCKED = 'TO_GUARDRAIL_BLOCKED';
+const GUARDRAIL_REVIEW = 'TO_GUARDRAIL_REVIEW';
+const ALL_TO_FINDING_TYPES = [
+  GUARDRAIL_BLOCKED, GUARDRAIL_REVIEW,
+  'TO_PHOTO_DISPATCH_MISMATCH', 'TO_PHOTO_RECEIVING_MISMATCH',
+];
+const guardrailKey = (type, requestRowId) => `${type}|TO_REQUEST|${requestRowId}`;
+
+function newestFinding(rows) {
+  return rows.slice().sort((a, b) => String(b.resolved_at || b.last_seen || '').localeCompare(String(a.resolved_at || a.last_seen || ''))
+    || (String(b.ROWID).length - String(a.ROWID).length)
+    || String(b.ROWID).localeCompare(String(a.ROWID)))[0] || null;
+}
+
+async function autoResolveRow(ctx, row, note) {
+  if (!row || !OPEN_FINDING.includes(row.status)) return;
+  await ctx.db.update('findings', row.ROWID, { status: 'RESOLVED', resolved_at: time.now() });
+  await findings.addAction(ctx, row, 'AUTO_RESOLVED', note);
+}
+
+// Both guardrails and Jev photo verification gate a Transfer Order: whenever a
+// guardrail blocks or flags a TO, log/update a finding in TO Findings Inbox so
+// it must be resolved/verified (auto-resolved if a later check passes clean).
+async function syncGuardrailFindings(ctx, request, lines, check, { isResubmit = false } = {}) {
+  const results = (check && check.results) || [];
+  const blocked = results.filter((r) => r.outcome === 'BLOCK');
+  const reviews = results.filter((r) => r.outcome === 'NEEDS_APPROVAL' || r.outcome === 'FLAG');
+  const blockedKey = guardrailKey(GUARDRAIL_BLOCKED, request.ROWID);
+  const reviewKey = guardrailKey(GUARDRAIL_REVIEW, request.ROWID);
+  const existing = await ctx.db.queryAll('findings', `dedup_key IN ${inList([blockedKey, reviewKey])}`);
+  const blockedRow = newestFinding(existing.filter((e) => e.dedup_key === blockedKey));
+  const reviewRow = newestFinding(existing.filter((e) => e.dedup_key === reviewKey));
+  const firstSku = (lines && lines[0] && lines[0].sku) || '';
+  const toFlag = [];
+
+  if (blocked.length) {
+    toFlag.push({
+      dedup_key: blockedKey,
+      module: 'TO',
+      finding_type: GUARDRAIL_BLOCKED,
+      reference_type: 'TO_REQUEST',
+      reference_id: String(request.ROWID),
+      reference_no: request.request_no,
+      sku: firstSku,
+      item_id: '',
+      warehouse_id: String(request.source_wh || ''),
+      evidence: JSON.stringify({
+        stage: 'guardrail',
+        outcome: 'BLOCK',
+        rules: blocked.map((r) => ({ rule_id: r.rule_id, name: r.name, outcome: r.outcome, message: r.message })),
+        message: blocked.map((r) => `${r.rule_id}: ${r.message}`).join(' | '),
+      }),
+      suggested_action: 'Blocked by Transfer Order guardrail(s) — fix the request or underlying stock/lock issue and resubmit.',
+      blocks_sku: false,
+    });
+    await autoResolveRow(ctx, reviewRow, `${request.request_no} is currently blocked by another guardrail.`);
+  } else {
+    await autoResolveRow(ctx, blockedRow, `${request.request_no} guardrail block is now cleared.`);
+    if (reviews.length) {
+      const alreadyVerified = !isResubmit
+        && reviewRow
+        && ['RESOLVED', 'RESOLVED_VERIFIED'].includes(reviewRow.status)
+        && String(reviewRow.resolved_at || '') >= String(request.submitted_at || '');
+      if (!alreadyVerified) {
+        toFlag.push({
+          dedup_key: reviewKey,
+          module: 'TO',
+          finding_type: GUARDRAIL_REVIEW,
+          reference_type: 'TO_REQUEST',
+          reference_id: String(request.ROWID),
+          reference_no: request.request_no,
+          sku: firstSku,
+          item_id: '',
+          warehouse_id: String(request.source_wh || ''),
+          evidence: JSON.stringify({
+            stage: 'guardrail',
+            outcome: check.needsApproval ? 'NEEDS_APPROVAL' : 'FLAG',
+            rules: reviews.map((r) => ({ rule_id: r.rule_id, name: r.name, outcome: r.outcome, message: r.message })),
+            message: reviews.map((r) => `${r.rule_id}: ${r.message}`).join(' | '),
+          }),
+          suggested_action: 'Approver: verify the guardrail flag(s) and resolve this finding to approve the Transfer Order (once dispatch Jev photo check is also cleared).',
+          blocks_sku: false,
+        });
+      }
+    } else {
+      await autoResolveRow(ctx, reviewRow, `${request.request_no} now passes all Transfer Order guardrails.`);
+    }
+  }
+
+  if (toFlag.length) {
+    await findings.ingest(ctx, { run_id: `TO-GUARDRAIL-${request.ROWID}-${Date.now()}`, findings: toFlag });
+  }
+}
+
+// Checks whether an Approver (not the submitter) has already resolved the
+// TO_GUARDRAIL_REVIEW finding for this submission.
+async function getClearedGuardrailFinding(ctx, request) {
+  const key = guardrailKey(GUARDRAIL_REVIEW, request.ROWID);
+  const rows = await ctx.db.queryAll('findings', `dedup_key = ${q(key)}`);
+  const f = newestFinding(rows);
+  if (!f || !['RESOLVED', 'RESOLVED_VERIFIED'].includes(f.status)) return null;
+  if (String(f.resolved_at || '') < String(request.submitted_at || '')) return null;
+  const acts = (await ctx.db.queryAll('finding_actions', `finding_id = ${q(f.ROWID)}`))
+    .filter((a) => a.action === 'RESOLVED')
+    .sort((a, b) => String(b.action_at || '').localeCompare(String(a.action_at || ''))
+      || (String(b.ROWID).length - String(a.ROWID).length)
+      || String(b.ROWID).localeCompare(String(a.ROWID)));
+  const last = acts[0];
+  const allowSelf = boolSetting(await ctx.settings(), 'allow_self_approval');
+  if (!last || !last.user_id || (!allowSelf && String(last.user_id) === String(request.submitter_id))) return null;
+  const approverUser = await ctx.db.get('users_roles', last.user_id).catch(() => null);
+  if (approverUser) {
+    const roles = String(approverUser.roles || '').split(',').map((x) => x.trim().toUpperCase());
+    if (!roles.includes('APPROVER')) return null;
+  }
+  return {
+    findingId: String(f.ROWID),
+    approverId: String(last.user_id),
+    approverName: String(last.user_name || f.assigned_to || 'Approver'),
+    guardrailResolved: true,
+  };
+}
+
+async function closeOpenFindings(ctx, request, { types = ALL_TO_FINDING_TYPES, note = '' } = {}) {
+  const rows = await ctx.db.queryAll('findings', `reference_type = 'TO_REQUEST' AND reference_id = ${q(request.ROWID)}`);
+  for (const r of rows) {
+    if (types.includes(r.finding_type) && OPEN_FINDING.includes(r.status)) {
+      await autoResolveRow(ctx, r, note || `${request.request_no} closed.`);
+    }
+  }
+}
+
 const service = makeService({
   type: 'TO',
   prefix: 'TO',
@@ -77,6 +211,47 @@ const service = makeService({
   linesTable: 'to_lines',
   rules,
   openStatuses: ['PENDING_APPROVAL', 'APPROVED', 'PUSHED', 'RECEIPT_REVIEW', 'PUSH_FAILED', 'VERIFY_FAILED'],
+  onGuardrailsEvaluated: syncGuardrailFindings,
+  getClearedGuardrailFinding,
+  onApproved: (ctx, request, approverName) => closeOpenFindings(ctx, request, {
+    types: [GUARDRAIL_REVIEW, GUARDRAIL_BLOCKED],
+    note: `${request.request_no} approved by ${approverName}.`,
+  }),
+  onClosed: (ctx, request, reason) => closeOpenFindings(ctx, request, {
+    types: ALL_TO_FINDING_TYPES,
+    note: reason,
+  }),
+  async extraDetail(ctx, request) {
+    const rows = await ctx.db.queryAll('findings', `reference_type = 'TO_REQUEST' AND reference_id = ${q(request.ROWID)}`);
+    const byId = new Map(rows.map((f) => [String(f.ROWID), f]));
+    let findingHistory = [];
+    if (rows.length) {
+      const fids = rows.map((f) => String(f.ROWID));
+      const actions = await ctx.db.queryAll('finding_actions', `finding_id IN ${inList(fids)}`);
+      findingHistory = actions
+        .filter((a) => ['RESOLVED', 'AUTO_RESOLVED'].includes(a.action))
+        .map((a) => {
+          const f = byId.get(String(a.finding_id)) || {};
+          return {
+            finding_id: String(a.finding_id),
+            finding_type: f.finding_type || '',
+            sku: f.sku || '',
+            status: f.status || '',
+            action: a.action,
+            user_name: a.user_name || '',
+            notes: a.notes || '',
+            action_at: a.action_at || '',
+          };
+        })
+        .sort((a, b) => String(a.action_at || '').localeCompare(String(b.action_at || '')));
+    }
+    return {
+      open_findings: rows
+        .filter((f) => OPEN_FINDING.includes(f.status))
+        .map((f) => ({ ROWID: f.ROWID, finding_type: f.finding_type, sku: f.sku || '', status: f.status })),
+      finding_history: findingHistory,
+    };
+  },
   normalizeHeader: (b) => ({
     source_wh: str(b.source_wh),
     dest_wh: str(b.dest_wh),
@@ -102,12 +277,20 @@ const service = makeService({
   }),
 
   // Dispatch Jev photo check (SKU & quantity match) must pass before a
-  // Transfer Order can be approved. Manual Approvers may also approve when a
-  // Resolver has manually resolved the Jev mismatch finding (Option B); auto-
-  // approval still requires a clean Jev MATCH.
-  async beforeApprove(ctx, request, lines, { isAuto = false } = {}) {
+  // Transfer Order can be approved. When dispatch Jev checks are active and
+  // this TO has open findings (Jev mismatch or guardrail review/block), it must
+  // be approved by resolving those findings in TO Findings Inbox rather than
+  // pressing Approve directly on the TO page.
+  async beforeApprove(ctx, request, lines, { isAuto = false, viaFinding = false } = {}) {
     const s = await ctx.settings();
     if (!boolSetting(s, 'to_require_dispatch_check')) return;
+    if (!isAuto && !viaFinding) {
+      const openF = (await ctx.db.queryAll('findings', `reference_type = 'TO_REQUEST' AND reference_id = ${q(request.ROWID)}`))
+        .filter((f) => OPEN_FINDING.includes(f.status) && [GUARDRAIL_BLOCKED, GUARDRAIL_REVIEW, 'TO_PHOTO_DISPATCH_MISMATCH'].includes(f.finding_type));
+      if (openF.length) {
+        throw conflict('This Transfer Order is in TO Findings — an Approver must resolve the open finding(s) in TO Findings Inbox to approve it.');
+      }
+    }
     const photoData = await toPhoto.list(ctx, request.ROWID);
     const ok = isAuto ? photoData.dispatch.matched : photoData.dispatch.cleared;
     if (!ok) {
@@ -226,9 +409,16 @@ async function approveReceipt(ctx, requestId) {
   if (!ctx.has('APPROVER')) throw forbidden();
   const first = (await service.load(ctx, requestId)).request;
   if (first.status !== 'RECEIPT_REVIEW') throw conflict(`No receipt claim is waiting on this transfer (it is ${first.status}).`);
-  if (String(first.receipt_claimed_by) === String(ctx.user.name)) throw forbidden('You cannot confirm your own receipt claim.');
   const s = await ctx.settings();
+  if (String(first.receipt_claimed_by) === String(ctx.user.name) && !boolSetting(s, 'allow_self_approval')) {
+    throw forbidden('You cannot confirm your own receipt claim.');
+  }
   if (boolSetting(s, 'to_require_receiving_check')) {
+    const openRecvF = (await ctx.db.queryAll('findings', `reference_type = 'TO_REQUEST' AND reference_id = ${q(first.ROWID)}`))
+      .filter((f) => OPEN_FINDING.includes(f.status) && f.finding_type === 'TO_PHOTO_RECEIVING_MISMATCH');
+    if (openRecvF.length) {
+      throw conflict('This Transfer Order has an open receiving finding — an Approver must resolve it in TO Findings Inbox to mark as Transferred.');
+    }
     const photoData = await toPhoto.list(ctx, first.ROWID);
     if (!photoData.receiving.cleared) {
       const latest = photoData.receiving.latest_check;
@@ -296,7 +486,9 @@ async function rejectReceipt(ctx, requestId, notes) {
   if (!ctx.has('APPROVER')) throw forbidden();
   const first = (await service.load(ctx, requestId)).request;
   if (first.status !== 'RECEIPT_REVIEW') throw conflict(`No receipt claim is waiting on this transfer (it is ${first.status}).`);
-  if (String(first.receipt_claimed_by) === String(ctx.user.name)) throw forbidden('You cannot reject your own receipt claim.');
+  if (String(first.receipt_claimed_by) === String(ctx.user.name) && !boolSetting(await ctx.settings(), 'allow_self_approval')) {
+    throw forbidden('You cannot reject your own receipt claim.');
+  }
   await ctx.db.update('to_requests', first.ROWID, {
     status: 'PUSHED',
     receipt_rejected_notes: str(notes, 2000),
@@ -356,6 +548,16 @@ async function autoCompleteFromPhoto(ctx, requestId, { viaFindingId = '' } = {})
       return;
     }
     await service.logPush(ctx, live, 'MARK_TRANSFERRED', payload, res, 0, 'OK');
+    if (live.receipt_photo_b64) {
+      try {
+        const up = await ctx.zoho.uploadAttachment(`/transferorders/${live.zoho_to_id}/attachment`, {
+          data: live.receipt_photo_b64, mime: live.receipt_photo_mime, name: live.receipt_photo_name,
+        });
+        await service.logPush(ctx, live, 'UPLOAD_RECEIPT_PHOTO', { name: live.receipt_photo_name }, up, 0, 'OK');
+      } catch (e) {
+        await service.logPush(ctx, live, 'UPLOAD_RECEIPT_PHOTO', { name: live.receipt_photo_name }, { message: e.message, body: e.body }, 0, 'FAILED');
+      }
+    }
     const t = await ctx.zoho.getTransfer(live.zoho_to_id);
     const ok = String(t.status || '').toLowerCase() === 'transferred';
     await ctx.db.update('to_requests', live.ROWID, {
@@ -364,6 +566,13 @@ async function autoCompleteFromPhoto(ctx, requestId, { viaFindingId = '' } = {})
       receipt_approved_by: shortFid ? `${actorName} (via Finding #${shortFid})` : `${actorName} (auto via Jev photo match)`,
       last_error: ok ? '' : `After receipt Zoho status is ${t.status}`,
     });
+    if (live.finding_id) {
+      await ctx.db.insert('finding_actions', {
+        finding_id: String(live.finding_id), user_id: String((ctx.user && ctx.user.id) || 'system'), user_name: actorName,
+        action: ok ? 'CORRECTIVE_TO_RECEIVED' : 'CORRECTIVE_TO_RECEIPT_FAILED',
+        notes: `${live.request_no} received at the destination`, action_at: time.now(),
+      });
+    }
     outcome = ok ? 'transferred' : 'verify_failed';
     await notify(ctx, {
       userIds: [live.submitter_id], type: 'TO_RECEIVED', reference: live.request_no,
