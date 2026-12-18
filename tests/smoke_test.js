@@ -809,80 +809,6 @@ async function expectOk(res, label) {
   assert.strictEqual(r.request.status, 'TRANSFERRED', 'claiming again after a rejection can still complete the transfer');
   as(REQ);
 
-  // QR box labels: one per unit on the line (qty 3 -> 3 boxes), scanned once
-  // while packing (Sent) and again on arrival (Received). Received scanning is
-  // blocked while Sent is still 0. A fresh TO is used here (instead of the one
-  // above) so a full Received match can be left to trigger its own completion,
-  // without disturbing the manual claim/approve-receipt coverage above.
-  r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE', lines: [{ item_id: 'I1', sku: 'SOFA-GRY', qty: 3 }], confirmed: true, balances_shown: [], submit: true }), 'qr to create');
-  const qrToId = r.request.ROWID;
-  as(APP);
-  r = await expectOk(await call('POST', `/api/to/requests/${qrToId}/approve`), 'approve qr to');
-  assert.strictEqual(r.request.status, 'PUSHED');
-  as(REQ);
-
-  r = await expectOk(await call('GET', `/api/to/requests/${qrToId}/qr-labels`), 'qr labels before generate');
-  assert.deepStrictEqual(r.labels, [], 'no boxes until generated');
-  r = await expectOk(await call('POST', `/api/to/requests/${qrToId}/qr-labels/generate`), 'generate qr labels');
-  assert.strictEqual(r.labels.length, 3, 'qty 3 makes 3 boxes');
-  assert.deepStrictEqual(r.tally, [{ sku: 'SOFA-GRY', item_name: '', expected: 3, sent: 0, received: 0 }], 'boxes start unscanned on both sides');
-  const again = await expectOk(await call('POST', `/api/to/requests/${qrToId}/qr-labels/generate`), 'generate is idempotent');
-  assert.deepStrictEqual(again.labels.map((l) => l.code).sort(), r.labels.map((l) => l.code).sort(), 'a second generate does not make new boxes');
-  const codes = r.labels.map((l) => l.code);
-  res = await call('POST', `/api/to/requests/${qrToId}/qr-labels/scan`, { code: codes[0], type: 'received' });
-  assert.strictEqual(res.status, 409, 'scanning Received is rejected while Sent qty is still 0');
-  r = await expectOk(await call('POST', `/api/to/requests/${qrToId}/qr-labels/scan`, { code: codes[0], type: 'sent' }), 'scan box 1 sent');
-  assert.strictEqual(r.tally[0].sent, 1);
-  await expectOk(await call('POST', `/api/to/requests/${qrToId}/qr-labels/scan`, { code: codes[1], type: 'sent' }), 'scan box 2 sent');
-  r = await expectOk(await call('POST', `/api/to/requests/${qrToId}/qr-labels/scan`, { code: codes[2], type: 'sent' }), 'scan box 3 sent');
-  assert.strictEqual(r.tally[0].sent, 3, 'all 3 boxes scanned sent');
-  res = await call('POST', `/api/to/requests/${qrToId}/qr-labels/scan`, { code: codes[0], type: 'sent' });
-  assert.strictEqual(res.status, 409, 'the same box cannot be scanned Sent twice');
-  res = await call('POST', `/api/to/requests/${qrToId}/qr-labels/scan`, { code: 'not-a-real-code', type: 'received' });
-  assert.strictEqual(res.status, 409, 'an unrecognized code is rejected');
-  await expectOk(await call('POST', `/api/to/requests/${qrToId}/qr-labels/scan`, { code: codes[0], type: 'received' }), 'box 1 scanned received after sent > 0');
-  r = await expectOk(await call('GET', `/api/to/requests/${qrToId}/qr-labels`), 'qr tally after partial receive');
-  assert.strictEqual(r.tally[0].sent, 3);
-  assert.strictEqual(r.tally[0].received, 1, 'sent and received are tracked separately per box');
-
-  // "Finish scanning" is an explicit per-side action (not checked after every
-  // scan, since a partial batch is not yet a mismatch) that flags a short count
-  // into the TO Findings Inbox, and auto-resolves it once a later finish call
-  // finds the count now matches.
-  r = await expectOk(await call('POST', `/api/to/requests/${qrToId}/qr-labels/finish`, { stage: 'sent' }), 'finish sent, fully scanned');
-  assert.strictEqual(r.mismatches, 0, 'sent (3) matches declared qty (3), nothing to flag');
-  r = await expectOk(await call('POST', `/api/to/requests/${qrToId}/qr-labels/finish`, { stage: 'received' }), 'finish received, only 1 of 3 scanned');
-  assert.strictEqual(r.mismatches, 1, 'received (1) is short of sent (3)');
-  assert.strictEqual(r.auto_completed, null, 'a short receive never auto-completes the transfer');
-  r = await expectOk(await call('GET', '/api/findings?module=TO&status=all'), 'TO findings inbox after a short receive');
-  let mismatchFinding = r.rows.find((f) => f.finding_type === 'TO_QR_RECEIVED_SHORT' && f.reference_id === String(qrToId));
-  assert.ok(mismatchFinding, 'short receive count is flagged into the TO findings inbox');
-  assert.strictEqual(mismatchFinding.sku, 'SOFA-GRY');
-  assert.strictEqual(mismatchFinding.status, 'OPEN');
-  res = await call('GET', `/api/to/requests/${qrToId}`);
-  assert.strictEqual(res.body.request.status, 'PUSHED', 'still waiting on the rest of the boxes, not completed yet');
-
-  // Once every box matches on arrival, the transfer completes the same way a
-  // human claim + a second Approver's confirm would -- but triggered by the
-  // scan match itself, with no manual confirm-receipt/approve-receipt needed.
-  await expectOk(await call('POST', `/api/to/requests/${qrToId}/qr-labels/scan`, { code: codes[1], type: 'received' }), 'scan box 2 received');
-  await expectOk(await call('POST', `/api/to/requests/${qrToId}/qr-labels/scan`, { code: codes[2], type: 'received' }), 'scan box 3 received');
-  r = await expectOk(await call('POST', `/api/to/requests/${qrToId}/qr-labels/finish`, { stage: 'received' }), 'finish received, now fully scanned');
-  assert.strictEqual(r.mismatches, 0, 'received (3) now matches sent (3)');
-  assert.strictEqual(r.auto_completed, 'transferred', 'a full match completes the transfer automatically');
-  r = await expectOk(await call('GET', '/api/findings?module=TO&status=all'), 'TO findings inbox after the count catches up');
-  mismatchFinding = r.rows.find((f) => f.finding_type === 'TO_QR_RECEIVED_SHORT' && f.reference_id === String(qrToId));
-  assert.strictEqual(mismatchFinding.status, 'RESOLVED', 'the earlier flag is auto-resolved once the count matches');
-  res = await call('GET', `/api/to/requests/${qrToId}`);
-  assert.strictEqual(res.body.request.status, 'TRANSFERRED', 'the transfer is marked Transferred without a manual confirm-receipt/approve-receipt');
-  assert.ok(res.body.request.receipt_approved_by.includes('auto via QR match'), `receipt_approved_by: ${res.body.request.receipt_approved_by}`);
-  assert.strictEqual(zoho.transfers.find((t) => t.transfer_order_id === res.body.request.zoho_to_id).status, 'transferred');
-  // A second finish call on an already-completed transfer is a safe no-op --
-  // no SKU to flag, and autoCompleteIfMatched quietly skips a status that is
-  // no longer PUSHED/RECEIPT_REVIEW.
-  r = await expectOk(await call('POST', `/api/to/requests/${qrToId}/qr-labels/finish`, { stage: 'received' }), 'finish again after completion is a no-op');
-  assert.strictEqual(r.auto_completed, null);
-
   // TO-5 round trip: W2 -> W1 within 30 days needs approval
   r = await expectOk(await call('POST', '/api/to/requests', { source_wh: 'W2', dest_wh: 'W1', reason_code: 'REBALANCE', lines: [{ item_id: 'I1', qty: 1 }], confirmed: true, balances_shown: [], submit: true }), 'to5');
   assert.strictEqual(r.request.status, 'PENDING_APPROVAL');
@@ -919,14 +845,14 @@ async function expectOk(res, label) {
   as(ADMIN);
   await expectOk(await call('PUT', '/api/admin/settings', { values: { to_auto_approve: 'false' } }), 'disable to_auto_approve');
 
-  // Dual verification (QR scan + Jev TypeSafe photo comparison for SKU & qty)
-  // on both Dispatch (before approval) and Receiving (before Transferred).
-  // Mismatches go to the TO Findings Inbox and auto-resolve once re-checked clean.
+  // Jev (TypeSafe) photo verification for SKU & qty on both Dispatch (before
+  // approval) and Receiving (before Transferred). Mismatches go to the TO
+  // Findings Inbox and auto-resolve once re-checked clean.
   r = await expectOk(await call('POST', '/api/admin/jev-test'), 'admin jev connection test');
   assert.strictEqual(r.ok, true, 'jev test succeeds with TYPESAFE_API_KEY');
   await expectOk(await call('PUT', '/api/admin/settings', { values: {
     to_require_dispatch_check: 'true', to_require_receiving_check: 'true', to_auto_approve: 'true',
-  } }), 'enable dual check gates');
+  } }), 'enable Jev photo check gates');
   zoho.items.I7 = { item_id: 'I7', name: 'Chair Oak', sku: 'CHAIR-OAK', locations: [{ location_id: 'W1', location_stock_on_hand: 10 }, { location_id: 'W2', location_stock_on_hand: 2 }] };
   zoho.items.I8 = { item_id: 'I8', name: 'Table Pine', sku: 'TABLE-PIN', locations: [{ location_id: 'W1', location_stock_on_hand: 10 }, { location_id: 'W2', location_stock_on_hand: 2 }] };
   const sampleJpg = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC';
@@ -936,33 +862,14 @@ async function expectOk(res, label) {
     source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE',
     lines: [{ item_id: 'I7', sku: 'CHAIR-OAK', item_name: 'Chair Oak', qty: 2 }, { item_id: 'I8', sku: 'TABLE-PIN', item_name: 'Table Pine', qty: 1 }],
     confirmed: true, balances_shown: [], submit: true,
-  }), 'dual-check TO create');
+  }), 'jev-check TO create');
   const dualToId = r.request.ROWID;
-  assert.strictEqual(r.request.status, 'PENDING_APPROVAL', 'even with to_auto_approve on, dispatch QR + Jev gate prevents bypassing verification');
+  assert.strictEqual(r.request.status, 'PENDING_APPROVAL', 'even with to_auto_approve on, dispatch Jev photo gate prevents bypassing verification');
 
-  // Trying to upload dispatch photos BEFORE QR Sent scan is complete -> blocked (409).
-  res = await call('POST', `/api/to/requests/${dualToId}/photos`, {
-    stage: 'dispatch',
-    photos: [{ data: sampleJpg, mime: 'image/png', name: 'too-early.png' }],
-  });
-  assert.strictEqual(res.status, 409, 'cannot upload dispatch photos before QR Sent scan is complete');
-
-  // Trying to approve before QR Sent + Dispatch photo -> blocked (409).
+  // Trying to approve before Dispatch photo check -> blocked (409).
   as(APP);
   res = await call('POST', `/api/to/requests/${dualToId}/approve`);
-  assert.strictEqual(res.status, 409, 'cannot approve before dispatch QR + Jev photo check');
-  as(REQ);
-
-  // Generate QR boxes and scan all 3 Sent -> still cannot approve without Jev dispatch photo.
-  r = await expectOk(await call('POST', `/api/to/requests/${dualToId}/qr-labels/generate`), 'dual TO generate qr');
-  assert.strictEqual(r.labels.length, 3, '2 + 1 = 3 boxes');
-  const dualCodes = r.labels.map((l) => l.code);
-  for (const code of dualCodes) {
-    await expectOk(await call('POST', `/api/to/requests/${dualToId}/qr-labels/scan`, { code, type: 'sent' }), 'dual TO scan sent');
-  }
-  as(APP);
-  res = await call('POST', `/api/to/requests/${dualToId}/approve`);
-  assert.strictEqual(res.status, 409, 'QR Sent alone is not enough — Jev dispatch photo is also required');
+  assert.strictEqual(res.status, 409, 'cannot approve before Jev dispatch photo check');
   as(REQ);
 
   // Upload multiple dispatch photos while Jev flags a qty mismatch on SKU 0 -> TO Findings Inbox + still cannot approve.
@@ -1006,28 +913,16 @@ async function expectOk(res, label) {
   assert.strictEqual(dispFinding.status, 'RESOLVED', 'earlier dispatch mismatch finding auto-resolves once Jev matches');
 
   as(APP);
-  r = await expectOk(await call('POST', `/api/to/requests/${dualToId}/approve`), 'approve succeeds once both QR Sent and Jev Dispatch match');
+  r = await expectOk(await call('POST', `/api/to/requests/${dualToId}/approve`), 'approve succeeds once Jev Dispatch matches');
   assert.strictEqual(r.request.status, 'PUSHED');
   as(REQ);
 
-  // Receiving side: claim receipt, then try approve-receipt or receiving photo upload before QR Received -> 409.
-  await expectOk(await call('POST', `/api/to/requests/${dualToId}/confirm-receipt`, { notes: 'Arrived' }), 'claim receipt on dual TO');
-  res = await call('POST', `/api/to/requests/${dualToId}/photos`, {
-    stage: 'receiving',
-    photos: [{ data: sampleJpg, mime: 'image/png', name: 'recv-early.png' }],
-  });
-  assert.strictEqual(res.status, 409, 'cannot upload receiving photos before QR Received scan is complete');
+  // Receiving side: claim receipt, then try approve-receipt before Jev Receiving photo -> 409.
+  await expectOk(await call('POST', `/api/to/requests/${dualToId}/confirm-receipt`, { notes: 'Arrived' }), 'claim receipt on jev TO');
   as(APP);
   res = await call('POST', `/api/to/requests/${dualToId}/approve-receipt`);
-  assert.strictEqual(res.status, 409, 'cannot mark Transferred before receiving QR + Jev photo check');
+  assert.strictEqual(res.status, 409, 'cannot mark Transferred before Jev receiving photo check');
   as(REQ);
-
-  // Scan all 3 QR boxes Received and finish -> waits for Jev receiving photo check instead of completing early.
-  for (const code of dualCodes) {
-    await expectOk(await call('POST', `/api/to/requests/${dualToId}/qr-labels/scan`, { code, type: 'received' }), 'dual TO scan received');
-  }
-  r = await expectOk(await call('POST', `/api/to/requests/${dualToId}/qr-labels/finish`, { stage: 'received' }), 'finish received before Jev photo');
-  assert.strictEqual(r.auto_completed, 'awaiting_photo_check', 'QR Received alone does not auto-complete while Jev receiving photo is required');
 
   // Upload 2 receiving photos with Jev MISMATCH -> TO_PHOTO_RECEIVING_MISMATCH finding created, approve-receipt still 409.
   jevMock.mode = 'mismatch';
@@ -1048,17 +943,18 @@ async function expectOk(res, label) {
   assert.strictEqual(res.status, 409, 'cannot mark Transferred while Jev receiving check is MISMATCH');
   as(REQ);
 
-  // Re-check receiving photos with Jev MATCH -> finding auto-resolves AND since QR Received is already complete, TO auto-completes as TRANSFERRED!
+  // Re-check receiving photos with Jev MATCH -> finding auto-resolves AND TO auto-completes as TRANSFERRED!
   jevMock.mode = 'match';
   jevMock.mismatchKeys = [];
   r = await expectOk(await call('POST', `/api/to/requests/${dualToId}/photos/check`, { stage: 'receiving' }), 're-check receiving photos (match)');
   assert.strictEqual(r.check.status, 'MATCH');
-  assert.strictEqual(r.auto_completed, 'transferred', 'once both QR Received and Jev Receiving match, transfer marks Transferred');
+  assert.strictEqual(r.auto_completed, 'transferred', 'once Jev Receiving matches, transfer marks Transferred');
   jevFindings = await expectOk(await call('GET', '/api/findings?module=TO&status=all'), 'TO findings after receiving photo match');
   recvFinding = jevFindings.rows.find((f) => f.finding_type === 'TO_PHOTO_RECEIVING_MISMATCH' && f.reference_id === String(dualToId));
   assert.strictEqual(recvFinding.status, 'RESOLVED', 'earlier receiving mismatch finding auto-resolves');
-  r = await expectOk(await call('GET', `/api/to/requests/${dualToId}`), 'dual TO detail after completion');
+  r = await expectOk(await call('GET', `/api/to/requests/${dualToId}`), 'jev TO detail after completion');
   assert.strictEqual(r.request.status, 'TRANSFERRED');
+  assert.ok(r.request.receipt_approved_by.includes('auto via Jev photo match'), `receipt_approved_by: ${r.request.receipt_approved_by}`);
 
   as(ADMIN);
   await expectOk(await call('PUT', '/api/admin/settings', { values: {

@@ -69,30 +69,20 @@ const service = makeService({
     dest_bin: str(l.dest_bin),
   }),
 
-  // Both dispatch checks (QR Sent scan AND Jev dispatch photo SKU/qty match)
-  // must pass before a Transfer Order can be approved.
+  // Dispatch Jev photo check (SKU & quantity match) must pass before a
+  // Transfer Order can be approved.
   async beforeApprove(ctx, request) {
     const s = await ctx.settings();
     if (!boolSetting(s, 'to_require_dispatch_check')) return;
-    const toQr = require('./to_qr_service');
-    const [qr, photoData] = await Promise.all([
-      toQr.isDispatchScanned(ctx, request.ROWID),
-      toPhoto.list(ctx, request.ROWID),
-    ]);
-    const missing = [];
-    if (!qr.ok) {
-      missing.push(qr.hasLabels ? `QR Sent scan incomplete (${qr.sent}/${qr.expected} boxes)` : 'QR box labels not generated/scanned (Sent)');
-    }
+    const photoData = await toPhoto.list(ctx, request.ROWID);
     if (!photoData.dispatch.matched) {
       const latest = photoData.dispatch.latest_check;
-      if (!photoData.dispatch.photos.length) missing.push('dispatch photo not uploaded');
-      else if (!photoData.dispatch.is_current) missing.push('dispatch photo needs a fresh Jev verification');
-      else if (latest && latest.status === 'MISMATCH') missing.push('Jev dispatch photo check found a SKU/quantity mismatch (flagged in TO Findings)');
-      else if (latest && latest.status === 'ERROR') missing.push(`Jev dispatch photo check failed (${latest.error_message || 'error'})`);
-      else missing.push('Jev dispatch photo check not completed');
-    }
-    if (missing.length) {
-      throw conflict(`Cannot approve yet — dispatch verification is incomplete: ${missing.join('; ')}.`);
+      let reason = 'Jev dispatch photo check not completed';
+      if (!photoData.dispatch.photos.length) reason = 'dispatch photo not uploaded';
+      else if (!photoData.dispatch.is_current) reason = 'dispatch photo needs a fresh Jev verification';
+      else if (latest && latest.status === 'MISMATCH') reason = 'Jev dispatch photo check found a SKU/quantity mismatch (flagged in TO Findings)';
+      else if (latest && latest.status === 'ERROR') reason = `Jev dispatch photo check failed (${latest.error_message || 'error'})`;
+      throw conflict(`Cannot approve yet — ${reason}.`);
     }
   },
 
@@ -200,25 +190,15 @@ async function approveReceipt(ctx, requestId) {
   if (String(first.receipt_claimed_by) === String(ctx.user.name)) throw forbidden('You cannot confirm your own receipt claim.');
   const s = await ctx.settings();
   if (boolSetting(s, 'to_require_receiving_check')) {
-    const toQr = require('./to_qr_service');
-    const [qr, photoData] = await Promise.all([
-      toQr.isReceivingScanned(ctx, first.ROWID),
-      toPhoto.list(ctx, first.ROWID),
-    ]);
-    const missing = [];
-    if (!qr.ok) {
-      missing.push(qr.hasLabels ? `QR Received scan incomplete (${qr.received}/${qr.sent} boxes)` : 'QR box labels not generated/scanned (Received)');
-    }
+    const photoData = await toPhoto.list(ctx, first.ROWID);
     if (!photoData.receiving.matched) {
       const latest = photoData.receiving.latest_check;
-      if (!photoData.receiving.photos.length) missing.push('receiving photo not uploaded');
-      else if (!photoData.receiving.is_current) missing.push('receiving photo needs a fresh Jev verification');
-      else if (latest && latest.status === 'MISMATCH') missing.push('Jev receiving photo check found a SKU/quantity mismatch (flagged in TO Findings)');
-      else if (latest && latest.status === 'ERROR') missing.push(`Jev receiving photo check failed (${latest.error_message || 'error'})`);
-      else missing.push('Jev receiving photo check not completed');
-    }
-    if (missing.length) {
-      throw conflict(`Cannot mark as Transferred yet — receiving verification is incomplete: ${missing.join('; ')}.`);
+      let reason = 'Jev receiving photo check not completed';
+      if (!photoData.receiving.photos.length) reason = 'receiving photo not uploaded';
+      else if (!photoData.receiving.is_current) reason = 'receiving photo needs a fresh Jev verification';
+      else if (latest && latest.status === 'MISMATCH') reason = 'Jev receiving photo check found a SKU/quantity mismatch (flagged in TO Findings)';
+      else if (latest && latest.status === 'ERROR') reason = `Jev receiving photo check failed (${latest.error_message || 'error'})`;
+      throw conflict(`Cannot mark as Transferred yet — ${reason}.`);
     }
   }
   await service.withClaim(ctx, first, async () => {
@@ -289,4 +269,42 @@ async function rejectReceipt(ctx, requestId, notes) {
   return service.detail(ctx, first.ROWID);
 }
 
-module.exports = { ...service, preview, confirmReceipt, approveReceipt, rejectReceipt };
+// Auto-completes an in-transit transfer once Jev receiving photo verification
+// confirms every SKU and quantity matches on arrival.
+async function autoCompleteFromPhoto(ctx, requestId) {
+  const first = (await service.load(ctx, requestId)).request;
+  if (!['PUSHED', 'RECEIPT_REVIEW'].includes(first.status)) return null;
+  let outcome = null;
+  await service.withClaim(ctx, first, async () => {
+    const { request: live } = await service.load(ctx, requestId);
+    if (!['PUSHED', 'RECEIPT_REVIEW'].includes(live.status)) return;
+    const actorName = ctx.user ? ctx.user.name : 'Balance Audit';
+    const today = time.today();
+    const payload = { zoho_to_id: live.zoho_to_id, date: today };
+    let res;
+    try {
+      res = await ctx.zoho.markTransferred(live.zoho_to_id, today);
+    } catch (e) {
+      await service.logPush(ctx, live, 'MARK_TRANSFERRED', payload, { message: e.message, body: e.body }, 0, 'FAILED');
+      outcome = 'failed';
+      return;
+    }
+    await service.logPush(ctx, live, 'MARK_TRANSFERRED', payload, res, 0, 'OK');
+    const t = await ctx.zoho.getTransfer(live.zoho_to_id);
+    const ok = String(t.status || '').toLowerCase() === 'transferred';
+    await ctx.db.update('to_requests', live.ROWID, {
+      status: ok ? 'TRANSFERRED' : 'VERIFY_FAILED', zoho_status: t.status || '',
+      transferred_at: time.now(), received_by: live.receipt_claimed_by || actorName,
+      receipt_approved_by: `${actorName} (auto via Jev photo match)`,
+      last_error: ok ? '' : `After receipt Zoho status is ${t.status}`,
+    });
+    outcome = ok ? 'transferred' : 'verify_failed';
+    await notify(ctx, {
+      userIds: [live.submitter_id], type: 'TO_RECEIVED', reference: live.request_no,
+      message: `${live.request_no} was automatically marked Transferred — Jev receiving photo check matched SKU and quantity.`,
+    });
+  });
+  return outcome;
+}
+
+module.exports = { ...service, preview, confirmReceipt, approveReceipt, rejectReceipt, autoCompleteFromPhoto };

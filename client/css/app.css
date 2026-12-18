@@ -606,40 +606,11 @@ input, select, textarea { border-radius: var(--radius-sm); }
 .chart-key { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 12px; font-size: 12px; color: var(--muted); }
 .chart-key span { display: inline-flex; align-items: center; gap: 6px; }
 
-/* ---------- TO QR box labels ---------- */
-.qr-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 14px; }
-.qr-box { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 10px; text-align: center; }
-.qr-box img { width: 100%; height: auto; image-rendering: pixelated; }
-.qr-cap { margin-top: 6px; font-size: 12px; line-height: 1.4; color: var(--ink-2); }
-@media print {
-  /* Only the QR labels themselves print -- no nav chrome, page title, Tally
-     card or headings, matching a label print (not a page screenshot). One box
-     per page, sized for the same Xprinter XP-420B (100 x 150mm) label stock
-     the Receiving module's own QR box labels print on. */
-  .side, .topbar, .back, .page-head, .print-hide, .tabs, h2 + .table-tools { display: none !important; }
-  @page { size: 100mm 150mm; margin: 4mm; }
-  .qr-grid { display: block; }
-  .qr-box {
-    width: 100%; height: 142mm; box-sizing: border-box; border: none; break-inside: avoid; break-after: page;
-    display: flex; flex-direction: column; align-items: center; justify-content: center;
-  }
-  .qr-box:last-child { break-after: auto; }
-  .qr-box img { width: auto; height: auto; max-width: 80mm; max-height: 80mm; }
-  .qr-cap { font-size: 14px; }
-}
-.scan-wrap { position: relative; max-width: 480px; margin: 10px 0; border-radius: 10px; overflow: hidden; background: #000; }
-.scan-wrap video { width: 100%; display: block; }
-.scan-mode-banner { margin: 8px 0; padding: 8px 12px; border-radius: var(--radius-sm); font-weight: 700; text-align: center; }
-.scan-mode-banner.sent { background: var(--info-bg); color: var(--info); }
-.scan-mode-banner.received { background: var(--ok-bg); color: var(--ok); }
+/* ---------- TO Jev photo verification ---------- */
 .verify-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; margin-bottom: 16px; }
+.verify-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
 .verify-card h3 { margin: 0; font-size: 16px; }
-.verify-steps { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; }
-.verify-step { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; background: var(--surface-2, #f8fafc); }
-.verify-step.done { border-color: var(--ok-bg); }
-.verify-step.locked { opacity: 0.72; }
-.step-num { display: inline-block; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted); margin-right: 4px; }
-.verify-lock { margin: 8px 0 0; padding: 8px 10px; border-radius: 8px; background: var(--surface-2, #f8fafc); border: 1px dashed var(--border); }
+.verify-lock { margin: 10px 0 0; padding: 8px 10px; border-radius: 8px; background: var(--surface-2, #f8fafc); border: 1px dashed var(--border); }
 .photo-thumbs { display: flex; flex-wrap: wrap; gap: 10px; margin: 10px 0 12px; }
 .photo-thumb { width: 112px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--surface-2, #f8fafc); }
 .photo-thumb img { display: block; width: 112px; height: 84px; object-fit: cover; }

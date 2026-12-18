@@ -149,21 +149,6 @@ CREATE TABLE IF NOT EXISTS to_lines (
   dest_bin VARCHAR(255)
 );
 
-CREATE TABLE IF NOT EXISTS to_qr_labels (
-  rowid BIGSERIAL PRIMARY KEY,
-  request_id VARCHAR(255),
-  line_id VARCHAR(255),
-  sku VARCHAR(255),
-  item_name VARCHAR(255),
-  box_seq INTEGER,
-  code VARCHAR(255),
-  scanned_sent_at TEXT,
-  scanned_sent_by VARCHAR(255),
-  scanned_received_at TEXT,
-  scanned_received_by VARCHAR(255),
-  created_at TEXT
-);
-
 CREATE TABLE IF NOT EXISTS to_photos (
   rowid BIGSERIAL PRIMARY KEY,
   request_id VARCHAR(255),

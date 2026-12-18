@@ -161,22 +161,6 @@ const SCHEMA = {
       dest_bin: ['varchar', ''],
     },
   },
-  to_qr_labels: {
-    purpose: 'One QR label per physical box of a Transfer Order line, scanned at pack and at receipt to count boxes instead of counting loose units in a photo',
-    columns: {
-      request_id: ['varchar', 'to_requests.ROWID'],
-      line_id: ['varchar', 'to_lines.ROWID'],
-      sku: ['varchar', ''],
-      item_name: ['varchar', ''],
-      box_seq: ['int', 'Box number within this line, 1-based'],
-      code: ['varchar', 'Unique opaque token encoded in the QR image'],
-      scanned_sent_at: ['datetime', 'Scanned while packing at the source'],
-      scanned_sent_by: ['varchar', ''],
-      scanned_received_at: ['datetime', 'Scanned on arrival at the destination'],
-      scanned_received_by: ['varchar', ''],
-      created_at: ['datetime', ''],
-    },
-  },
   to_photos: {
     purpose: 'Dispatch and receiving photos uploaded for a Transfer Order (multiple photos per stage), verified against TO SKUs and quantities by Jev (TypeSafe)',
     columns: {

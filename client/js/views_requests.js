@@ -797,21 +797,14 @@
     }
   }
 
-  function toVerificationSection(r, qrTally, photoData) {
+  function toVerificationSection(r, photoData) {
     const canUpload = has('REQUESTER') || has('RESOLVER') || has('ADMIN');
-    const tally = qrTally.tally || [];
-    const expected = tally.reduce((n, t) => n + (Number(t.expected) || 0), 0);
-    const sent = tally.reduce((n, t) => n + (Number(t.sent) || 0), 0);
-    const received = tally.reduce((n, t) => n + (Number(t.received) || 0), 0);
-    const qrDispatchOk = tally.length > 0 && expected > 0 && tally.every((t) => t.sent >= t.expected);
-    const qrReceivingOk = tally.length > 0 && sent > 0 && tally.every((t) => t.received >= t.sent);
     const pct = (v) => `${Math.round((Number(v) || 0) * 100)}%`;
 
-    function stageCard(stage, title, sub, qrOk, qrText, editable, qrActionHref, qrActionLabel, lockHint) {
+    function stageCard(stage, title, sub, editable, lockHint) {
       const st = (photoData && photoData[stage]) || { photos: [], latest_check: null, is_current: false, matched: false };
       const latest = st.latest_check;
-      const uploadUnlocked = editable && qrOk;
-      let jevPill = pill('PENDING_APPROVAL', qrOk ? 'Waiting for photo' : 'Locked until QR scanned');
+      let jevPill = pill('PENDING_APPROVAL', editable ? 'Waiting for photo' : 'Not started');
       if (st.photos.length && !st.is_current) jevPill = pill('FLAG', 'Needs Jev check');
       else if (latest && latest.status === 'MATCH') jevPill = pill('MATCH', 'Jev matched');
       else if (latest && latest.status === 'MISMATCH') jevPill = pill('MISMATCH', 'Jev mismatch');
@@ -820,7 +813,7 @@
       const thumbs = st.photos.length
         ? `<div class="photo-thumbs">${st.photos.map((p) => `<div class="photo-thumb">
             <img src="data:${esc(p.photo_mime || 'image/jpeg')};base64,${p.photo_b64}" alt="${esc(p.photo_name || stage)}">
-            <div class="photo-meta"><span title="${esc(p.photo_name || '')}">${esc(p.photo_name || 'photo')}</span>${uploadUnlocked && canUpload ? `<button type="button" class="photo-del" data-photo-del="${esc(p.ROWID)}" title="Remove photo">&times;</button>` : ''}</div>
+            <div class="photo-meta"><span title="${esc(p.photo_name || '')}">${esc(p.photo_name || 'photo')}</span>${editable && canUpload ? `<button type="button" class="photo-del" data-photo-del="${esc(p.ROWID)}" title="Remove photo">&times;</button>` : ''}</div>
           </div>`).join('')}</div>`
         : '';
 
@@ -832,7 +825,7 @@
               <p class="small muted" style="margin:6px 0 0">Checked ${dt(latest.checked_at)} by ${esc(latest.checked_by)}${latest.model ? ` · ${esc(latest.model)}` : ''}${!st.is_current ? ' · <b>Photos changed — run Jev check again</b>' : ''}</p></div>`
           : '');
 
-      const controls = uploadUnlocked && canUpload
+      const controls = editable && canUpload
         ? `<div class="photo-upload-row">
             <label class="btn btn-plain btn-sm photo-pick">Choose photos<input type="file" accept="image/*" multiple data-photo-input="${stage}"></label>
             <span class="small muted photo-selected" data-photo-selected="${stage}">No files chosen</span>
@@ -841,20 +834,10 @@
           </div>`
         : (lockHint ? `<p class="small muted verify-lock">${esc(lockHint)}</p>` : '');
 
-      const qrStepAction = editable && !qrOk && qrActionHref
-        ? `<a class="btn btn-plain btn-sm" href="${qrActionHref}">${esc(qrActionLabel)}</a>`
-        : '';
-
       return `<div class="card verify-card" id="verify-${stage}">
-        <div class="verify-head"><div><h3>${esc(title)}</h3><p class="small muted" style="margin:2px 0 0">${esc(sub)}</p></div></div>
-        <div class="verify-steps">
-          <div class="verify-step ${qrOk ? 'done' : ''}">
-            <div><span class="step-num">Step 1</span> <b>QR box scan</b> ${qrOk ? pill('OK', qrText) : pill('FLAG', qrText)}</div>
-            ${qrStepAction}
-          </div>
-          <div class="verify-step ${st.matched ? 'done' : (!uploadUnlocked ? 'locked' : '')}">
-            <div><span class="step-num">Step 2</span> <b>Photo check (Jev)</b> ${jevPill}</div>
-          </div>
+        <div class="verify-head">
+          <div><h3>${esc(title)}</h3><p class="small muted" style="margin:2px 0 0">${esc(sub)}</p></div>
+          ${jevPill}
         </div>
         ${thumbs}
         ${controls}
@@ -864,51 +847,30 @@
 
     const canDispatch = ['DRAFT', 'BLOCKED', 'PENDING_APPROVAL'].includes(r.status);
     const canReceiving = ['PUSHED', 'RECEIPT_REVIEW'].includes(r.status);
-    const hasQrLabels = tally.length > 0;
     const dispatchCard = stageCard(
       'dispatch',
-      'Dispatch verification',
-      'Before approval: scan all QR boxes (Sent), then upload dispatch photo(s) for Jev SKU & qty check.',
-      qrDispatchOk,
-      hasQrLabels ? `Sent ${sent}/${expected}` : 'Not generated',
+      'Dispatch photo check',
+      'Required before approval: upload photo(s) of packed items/labels for Jev SKU & qty check.',
       canDispatch,
-      hasQrLabels ? `#/to/${r.ROWID}/scan/sent` : `#/to/${r.ROWID}/qr`,
-      hasQrLabels ? 'Scan boxes (packing)' : 'Generate QR boxes',
-      canDispatch && !qrDispatchOk ? 'Complete Step 1 (scan all QR boxes as Sent) to unlock dispatch photo upload.' : '',
+      '',
     );
     const receivingCard = stageCard(
       'receiving',
-      'Receiving verification',
-      'Before Transferred: scan all QR boxes (Received), then upload receiving photo(s) for Jev SKU & qty check.',
-      qrReceivingOk,
-      hasQrLabels ? `Received ${received}/${sent}` : 'Not generated',
+      'Receiving photo check',
+      'Required before Transferred: upload photo(s) on arrival for Jev SKU & qty check.',
       canReceiving,
-      `#/to/${r.ROWID}/scan/received`,
-      'Scan boxes (receiving)',
       !canReceiving && ['DRAFT', 'BLOCKED', 'PENDING_APPROVAL', 'APPROVED'].includes(r.status)
         ? 'Opens once this Transfer Order is approved and in transit.'
-        : (canReceiving && !qrReceivingOk ? 'Complete Step 1 (scan all QR boxes as Received) to unlock receiving photo upload.' : ''),
+        : '',
     );
-    return `<h2>Verification (QR + Jev Photo Check)</h2><div class="verify-grid">${dispatchCard}${receivingCard}</div>`;
+    return `<h2>Photo Verification (Jev)</h2><div class="verify-grid">${dispatchCard}${receivingCard}</div>`;
   }
 
   async function detail(mod, id) {
     setView('<p class="muted">Loading…</p>');
     const d = await API.get(`/${mod}/requests/${id}`);
     const r = d.request;
-    // QR box tally, by SKU, so the Lines table can show Qty Sent / Qty
-    // Received next to the declared quantity -- only drawn in when boxes were
-    // actually generated for this transfer, so a TO that never used QR
-    // scanning looks exactly as it did before.
-    const [qrTally, photoData] = mod === 'to'
-      ? await Promise.all([
-        API.get(`/to/requests/${id}/qr-labels`).catch(() => ({ tally: [] })),
-        API.get(`/to/requests/${id}/photos`).catch(() => null),
-      ])
-      : [{ tally: [] }, null];
-    const qrBySku = new Map((qrTally.tally || []).map((t) => [t.sku, t]));
-    const hasQr = qrBySku.size > 0;
-    const qrCols = (sku) => { const t = qrBySku.get(sku) || { sent: 0, received: 0 }; return `<td class="num">${t.sent}</td><td class="num">${t.received}</td>`; };
+    const photoData = mod === 'to' ? await API.get(`/to/requests/${id}/photos`).catch(() => null) : null;
     const mine = String(r.submitter_id) === String(S.me.id);
     let lastCheck = null;
     try { lastCheck = r.last_check ? JSON.parse(r.last_check) : null; } catch (e) { /* ignore */ }
@@ -924,7 +886,7 @@
     const lines = d.lines.flatMap((l, i) => (mod === 'ia'
       ? [`<tr><td>${i + 1}</td><td class="nowrap"><b>${esc(l.sku || '—')}</b></td><td>${esc(l.item_name || '—')}</td><td class="num">${esc(l.qty)}</td><td>${bin(l.bin_id)}</td><td class="num">${num(l.bin_qty)}</td></tr>`,
         ...(checkedLines && l.validation_status ? [snapshot(l)] : [])]
-      : [`<tr><td>${i + 1}</td><td class="nowrap"><b>${esc(l.sku || '—')}</b></td><td>${esc(l.item_name || '—')}</td><td class="num">${esc(l.qty)}</td><td>${bin(l.source_bin)}</td><td>${bin(l.dest_bin)}</td>${hasQr ? qrCols(l.sku) : ''}</tr>`]));
+      : [`<tr><td>${i + 1}</td><td class="nowrap"><b>${esc(l.sku || '—')}</b></td><td>${esc(l.item_name || '—')}</td><td class="num">${esc(l.qty)}</td><td>${bin(l.source_bin)}</td><td>${bin(l.dest_bin)}</td></tr>`]));
 
     // Least destructive on the left, the main action on the right.
     const canDelete = has('ADMIN') || !!(S.me && S.me.can_delete_requests);
@@ -938,26 +900,11 @@
     if (canEdit && ['DRAFT', 'BLOCKED', 'PENDING_APPROVAL'].includes(r.status)) btn.push(`<a class="btn" href="#/${mod}/edit/${r.ROWID}">Edit &amp; resubmit</a>`);
     // APPROVED normally lasts a moment; if a push was interrupted it stays, and this sends it again safely.
     if ((mine || has('ADMIN')) && ['PUSH_FAILED', 'VERIFY_FAILED', 'APPROVED'].includes(r.status)) btn.push(`<button class="btn" data-a="retry">${r.status === 'VERIFY_FAILED' ? 'Re-verify' : r.status === 'APPROVED' ? 'Write to Zoho now' : 'Retry push'}</button>`);
-    // QR box labels: generate while the transfer is still being put together or
-    // in transit, scan while packing (Sent) and again on arrival (Received).
-    // Stay on packing (Sent) until at least one box has been scanned Sent --
-    // never switch to receiving while Qty Sent is still 0.
-    if (mod === 'to' && ['PENDING_APPROVAL', 'APPROVED', 'PUSHED', 'RECEIPT_REVIEW'].includes(r.status)) {
-      const tally = qrTally.tally || [];
-      const totalSent = tally.reduce((n, t) => n + (Number(t.sent) || 0), 0);
-      const totalExp = tally.reduce((n, t) => n + (Number(t.expected) || 0), 0);
-      const qrDispatchDone = tally.length > 0 && totalExp > 0 && tally.every((t) => t.sent >= t.expected);
-      const qrReceivingDone = tally.length > 0 && totalSent > 0 && tally.every((t) => t.received >= t.sent);
-      const stage = ['PUSHED', 'RECEIPT_REVIEW'].includes(r.status) && totalSent > 0 ? 'received' : 'sent';
-      const label = stage === 'received' ? 'Scan boxes (receiving)' : 'Scan boxes (packing)';
-      btn.push(`<a class="btn btn-plain" href="#/to/${r.ROWID}/qr">QR boxes</a>`, `<a class="btn btn-plain" href="#/to/${r.ROWID}/scan/${stage}">${label}</a>`);
-      if (has('REQUESTER') || has('RESOLVER') || has('ADMIN')) {
-        // Photo upload only appears once the QR scan for that stage is complete.
-        if (['DRAFT', 'BLOCKED', 'PENDING_APPROVAL'].includes(r.status) && qrDispatchDone) {
-          btn.push('<button class="btn btn-plain" type="button" data-photo-jump="dispatch">Upload dispatch photo</button>');
-        } else if (['PUSHED', 'RECEIPT_REVIEW'].includes(r.status) && qrReceivingDone) {
-          btn.push('<button class="btn btn-plain" type="button" data-photo-jump="receiving">Upload receiving photo</button>');
-        }
+    if (mod === 'to' && (has('REQUESTER') || has('RESOLVER') || has('ADMIN'))) {
+      if (['DRAFT', 'BLOCKED', 'PENDING_APPROVAL'].includes(r.status)) {
+        btn.push('<button class="btn btn-plain" type="button" data-photo-jump="dispatch">Upload dispatch photo</button>');
+      } else if (['PUSHED', 'RECEIPT_REVIEW'].includes(r.status)) {
+        btn.push('<button class="btn btn-plain" type="button" data-photo-jump="receiving">Upload receiving photo</button>');
       }
     }
     if (mod === 'to' && r.status === 'PUSHED') btn.push('<button class="btn btn-ok" data-a="confirm-receipt">Confirm receipt at destination</button>');
@@ -996,8 +943,8 @@
         ${r.receipt_rejected_notes && r.status === 'PUSHED' ? `<dt>Last receipt claim rejected</dt><dd>${esc(r.receipt_rejected_notes)}</dd>` : ''}
         ${r.received_by ? `<dt>Received by</dt><dd>${esc(r.received_by)}${r.receipt_approved_by ? `, confirmed by ${esc(r.receipt_approved_by)}` : ''} · ${dt(r.transferred_at)}${receiptPhoto(r)}</dd>` : ''}
       </dl></div>
-      <h2>Lines</h2>${table(mod === 'ia' ? [['#', 'col-n'], 'SKU', 'Item name', ['Qty', 'num'], 'Bin', ['Bin qty', 'num']] : [['#', 'col-n'], 'SKU', 'Item name', ['Qty', 'num'], 'Source bin', 'Destination bin', ...(hasQr ? [['Qty Sent', 'num'], ['Qty Received', 'num']] : [])], lines)}
-      ${mod === 'to' && !['CANCELLED', 'REJECTED'].includes(r.status) ? toVerificationSection(r, qrTally, photoData) : ''}
+      <h2>Lines</h2>${table(mod === 'ia' ? [['#', 'col-n'], 'SKU', 'Item name', ['Qty', 'num'], 'Bin', ['Bin qty', 'num']] : [['#', 'col-n'], 'SKU', 'Item name', ['Qty', 'num'], 'Source bin', 'Destination bin'], lines)}
+      ${mod === 'to' && !['CANCELLED', 'REJECTED'].includes(r.status) ? toVerificationSection(r, photoData) : ''}
       ${d.why_blocked ? `<div class="card inv"><div class="inv-head"><h2>Why this was stopped</h2></div><p class="inv-say bad">${esc(d.why_blocked)}</p></div>` : ''}
       <h2>Checks</h2>${checksSection(d.audit)}
       <h2>Timeline</h2>${timelineSection(r, mod, d.audit)}
@@ -1032,7 +979,7 @@
             title: 'Confirm receipt',
             okText: 'Submit for approval',
             okClass: 'btn-ok',
-            body: `<p>This says ${esc(r.request_no)} was received at ${esc(whName(r.dest_wh))}. Both QR Received scan and Jev receiving photo verification must match before marking as Transferred.</p>
+            body: `<p>This says ${esc(r.request_no)} was received at ${esc(whName(r.dest_wh))}. Jev receiving photo verification must match SKU and quantity before marking as Transferred.</p>
               <div><label for="rc-notes">Notes</label><textarea id="rc-notes" placeholder="Optional"></textarea></div>
               <div><label for="rc-photo">Receiving photos for Jev SKU &amp; qty check (multiple allowed, max 10MB each)</label><input id="rc-photo" type="file" accept="image/*" multiple></div>`,
             onOk: async (box) => {
@@ -1045,7 +992,7 @@
                 try {
                   const jr = await API.post(`/to/requests/${id}/photos`, { stage: 'receiving', photos });
                   if (jr && jr.check && jr.check.status === 'MISMATCH') toast('Receiving photo mismatch flagged to TO Findings Inbox.', true);
-                  else if (jr && jr.auto_completed === 'transferred') toast('Jev receiving photo & QR matched — transfer marked as Transferred!');
+                  else if (jr && jr.auto_completed === 'transferred') toast('Jev receiving photo matched — transfer marked as Transferred!');
                 } catch (e) {
                   toast(e.message, true);
                 }
@@ -1089,7 +1036,7 @@
         if (!chk) { toast('Photos updated.'); return; }
         if (chk.status === 'ERROR') toast(`Jev check failed: ${chk.error_message || 'error'}`, true);
         else if (chk.status === 'MISMATCH') toast(`Jev ${stage} photo mismatch (${res.mismatches} SKU${res.mismatches === 1 ? '' : 's'}) — flagged to TO Findings Inbox.`, true);
-        else if (res.auto_completed === 'transferred') toast('Jev receiving check matched and QR boxes matched — transfer marked as Transferred!');
+        else if (res.auto_completed === 'transferred') toast('Jev receiving check matched — transfer marked as Transferred!');
         else toast(`Jev ${stage} photo check matched!`);
       };
       $$('[data-photo-input]').forEach((inp) => inp.addEventListener('change', () => {
