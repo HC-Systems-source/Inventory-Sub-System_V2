@@ -243,6 +243,31 @@ function makeService(def) {
     return true;
   }
 
+  // Re-evaluates all SUBMIT guardrails for a PENDING_APPROVAL Transfer Order
+  // once its dispatch Jev photo check matches: if every guardrail passes clean
+  // (no block, nothing needing approval, no flags) and to_auto_approve is on,
+  // approves and pushes to Zoho automatically.
+  async function tryAutoApprove(ctx, requestId) {
+    if (def.type !== 'TO') return null;
+    const { request, lines } = await load(ctx, requestId);
+    if (request.status !== 'PENDING_APPROVAL') return null;
+    const s = await ctx.settings();
+    if (!boolSetting(s, 'to_auto_approve')) return null;
+
+    const check = await runGuardrails(ctx, { requestType: def.type, request, lines, rules: def.rules, phase: 'SUBMIT', extra: { table: T, linesTable: L } });
+    const lastCheck = JSON.stringify(check.summary).slice(0, 30000);
+    if (check.blocked) {
+      await ctx.db.update(T, request.ROWID, { status: 'BLOCKED', last_check: lastCheck });
+      return 'blocked';
+    }
+    await ctx.db.update(T, request.ROWID, { last_check: lastCheck });
+    if (check.needsApproval || check.summary.flags.length) return 'needs_approval';
+    const ok = await autoApprove(ctx, request.ROWID);
+    if (!ok) return null;
+    const after = (await load(ctx, request.ROWID)).request;
+    return String(after.status || '').toLowerCase();
+  }
+
   async function approve(ctx, requestId) {
     if (!ctx.has('APPROVER')) throw forbidden('Only Approvers can approve.');
     const { request, lines } = await load(ctx, requestId);
@@ -418,7 +443,7 @@ function makeService(def) {
     return detail(ctx, request.ROWID);
   }
 
-  return { load, detail, list, save, submit, approve, reject, cancel, remove, push, verify, retry, logPush, withClaim };
+  return { load, detail, list, save, submit, approve, reject, cancel, remove, push, verify, retry, logPush, withClaim, tryAutoApprove };
 }
 
 module.exports = { makeService, EDITABLE, id };

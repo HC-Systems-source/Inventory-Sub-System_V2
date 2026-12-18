@@ -582,12 +582,12 @@ async function expectOk(res, label) {
   );
 
   // Back to the plain set-up for the rest of the run (legacy TO tests below
-  // run without the QR + Jev dual-check gate; the dedicated dual-check block
-  // further down turns both gates ON and tests them end-to-end).
+  // run without auto-approve / Jev photo gates; the dedicated blocks further
+  // down turn them ON and test them end-to-end).
   as(ADMIN);
   await expectOk(await call('PUT', '/api/admin/settings', { values: {
     ia_account_options: '', ia_branch_options: '', ia_sub_reason_options: '', ia_adjustment_account_id: '', ia12_open_so_outcome: 'BLOCK',
-    to_require_dispatch_check: 'false', to_require_receiving_check: 'false',
+    to_auto_approve: 'false', to_require_dispatch_check: 'false', to_require_receiving_check: 'false',
   } }), 'creator fields off');
   zoho.salesOrders = [];
   zoho.packages = [];
@@ -899,23 +899,42 @@ async function expectOk(res, label) {
   assert.strictEqual(r.dispatch.photos.length, 1);
   assert.strictEqual(r.dispatch.is_current, false);
 
-  // Re-upload replacement photo with Jev returning MATCH -> finding auto-resolves & Approver can now approve!
+  // Re-upload replacement photo with Jev returning MATCH -> finding auto-resolves
+  // AND because every guardrail passes clean with to_auto_approve on, the TO is
+  // approved and pushed to Zoho automatically without waiting for a human Approver!
   jevMock.mode = 'match';
   jevMock.mismatchKeys = [];
   r = await expectOk(await call('POST', `/api/to/requests/${dualToId}/photos`, {
     stage: 'dispatch',
     photos: [{ data: sampleJpg, mime: 'image/png', name: 'dispatch-clear.png' }],
-  }), 'upload clear dispatch photo (match)');
+  }), 'upload clear dispatch photo (match -> auto-approve)');
   assert.strictEqual(r.check.status, 'MATCH');
   assert.strictEqual(r.dispatch.matched, true);
+  assert.strictEqual(r.auto_approved, 'pushed', 'clean TO auto-approves and pushes straight to Zoho once dispatch photo matches');
   jevFindings = await expectOk(await call('GET', '/api/findings?module=TO&status=all'), 'TO findings after dispatch photo match');
   dispFinding = jevFindings.rows.find((f) => f.finding_type === 'TO_PHOTO_DISPATCH_MISMATCH' && f.reference_id === String(dualToId));
   assert.strictEqual(dispFinding.status, 'RESOLVED', 'earlier dispatch mismatch finding auto-resolves once Jev matches');
-
-  as(APP);
-  r = await expectOk(await call('POST', `/api/to/requests/${dualToId}/approve`), 'approve succeeds once Jev Dispatch matches');
+  r = await expectOk(await call('GET', `/api/to/requests/${dualToId}`), 'jev TO detail after dispatch auto-approve');
   assert.strictEqual(r.request.status, 'PUSHED');
-  as(REQ);
+  assert.strictEqual(r.request.approver_name, 'Balance Audit');
+
+  // A flagged TO (TO-5 round trip W2 -> W1 for I7) does NOT auto-approve even
+  // when its dispatch photo matches — it still waits for a human Approver.
+  r = await expectOk(await call('POST', '/api/to/requests', {
+    source_wh: 'W2', dest_wh: 'W1', reason_code: 'REBALANCE',
+    lines: [{ item_id: 'I7', sku: 'CHAIR-OAK', item_name: 'Chair Oak', qty: 1 }],
+    confirmed: true, balances_shown: [], submit: true,
+  }), 'flagged round-trip TO create');
+  const flaggedToId = r.request.ROWID;
+  r = await expectOk(await call('POST', `/api/to/requests/${flaggedToId}/photos`, {
+    stage: 'dispatch',
+    photos: [{ data: sampleJpg, mime: 'image/png', name: 'flagged-dispatch.png' }],
+  }), 'flagged TO dispatch photo matches, but guardrail still requires human approval');
+  assert.strictEqual(r.check.status, 'MATCH');
+  assert.strictEqual(r.auto_approved, 'needs_approval', 'TO-5 round trip prevents auto-approve even when dispatch photo matches');
+  r = await expectOk(await call('GET', `/api/to/requests/${flaggedToId}`), 'flagged TO stays PENDING_APPROVAL');
+  assert.strictEqual(r.request.status, 'PENDING_APPROVAL');
+  await expectOk(await call('POST', `/api/to/requests/${flaggedToId}/cancel`), 'cancel flagged TO test');
 
   // Receiving side: claim receipt, then try approve-receipt before Jev Receiving photo -> 409.
   await expectOk(await call('POST', `/api/to/requests/${dualToId}/confirm-receipt`, { notes: 'Arrived' }), 'claim receipt on jev TO');

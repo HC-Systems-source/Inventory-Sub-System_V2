@@ -1057,7 +1057,10 @@
             return `${x.sku}: ${why}`;
           }).join('; ');
           toast(`Jev ${stage} mismatch (${detailText || `${res.mismatches} SKU`}) — flagged to TO Findings Inbox.`, true);
-        } else if (res.auto_completed === 'transferred') toast('Jev receiving check matched — transfer marked as Transferred!');
+        } else if (res.auto_approved === 'pushed' || res.auto_approved === 'transferred') toast('Dispatch photo matched & all guardrails passed — Transfer Order approved automatically and sent to Zoho!');
+        else if (res.auto_approved === 'needs_approval') toast('Dispatch photo matched — waiting for an Approver because a guardrail flagged this transfer.');
+        else if (res.auto_approved === 'blocked') toast('Dispatch photo matched, but a guardrail blocked this transfer — see Checks below.', true);
+        else if (res.auto_completed === 'transferred') toast('Jev receiving check matched — transfer marked as Transferred!');
         else toast(`Jev ${stage} photo check matched!`);
       };
       $$('[data-photo-input]').forEach((inp) => inp.addEventListener('change', () => {

@@ -166,6 +166,7 @@ async function check(ctx, requestId, stage) {
 
   let checkRow;
   let mismatches = 0;
+  let autoApproved = null;
   let autoCompleted = null;
   try {
     const out = await jev.verifyPhotos(ctx, { request, lines, stage, photos });
@@ -183,6 +184,10 @@ async function check(ctx, requestId, stage) {
       checked_at: now,
     });
     mismatches = await syncFindings(ctx, request, stage, out.results, photos.length);
+    if (stage === 'dispatch' && out.matched) {
+      const to = require('./to_service');
+      autoApproved = await to.tryAutoApprove(ctx, request.ROWID);
+    }
     if (stage === 'receiving' && out.matched) {
       const to = require('./to_service');
       autoCompleted = await to.autoCompleteFromPhoto(ctx, request.ROWID);
@@ -206,6 +211,7 @@ async function check(ctx, requestId, stage) {
     ...(await list(ctx, requestId)),
     check: formatCheck(checkRow),
     mismatches,
+    auto_approved: autoApproved,
     auto_completed: autoCompleted,
   };
 }
