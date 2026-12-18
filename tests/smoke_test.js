@@ -940,6 +940,13 @@ async function expectOk(res, label) {
   const dualToId = r.request.ROWID;
   assert.strictEqual(r.request.status, 'PENDING_APPROVAL', 'even with to_auto_approve on, dispatch QR + Jev gate prevents bypassing verification');
 
+  // Trying to upload dispatch photos BEFORE QR Sent scan is complete -> blocked (409).
+  res = await call('POST', `/api/to/requests/${dualToId}/photos`, {
+    stage: 'dispatch',
+    photos: [{ data: sampleJpg, mime: 'image/png', name: 'too-early.png' }],
+  });
+  assert.strictEqual(res.status, 409, 'cannot upload dispatch photos before QR Sent scan is complete');
+
   // Trying to approve before QR Sent + Dispatch photo -> blocked (409).
   as(APP);
   res = await call('POST', `/api/to/requests/${dualToId}/approve`);
@@ -1003,8 +1010,13 @@ async function expectOk(res, label) {
   assert.strictEqual(r.request.status, 'PUSHED');
   as(REQ);
 
-  // Receiving side: claim receipt, then try approve-receipt without QR Received + Jev Receiving -> 409.
+  // Receiving side: claim receipt, then try approve-receipt or receiving photo upload before QR Received -> 409.
   await expectOk(await call('POST', `/api/to/requests/${dualToId}/confirm-receipt`, { notes: 'Arrived' }), 'claim receipt on dual TO');
+  res = await call('POST', `/api/to/requests/${dualToId}/photos`, {
+    stage: 'receiving',
+    photos: [{ data: sampleJpg, mime: 'image/png', name: 'recv-early.png' }],
+  });
+  assert.strictEqual(res.status, 409, 'cannot upload receiving photos before QR Received scan is complete');
   as(APP);
   res = await call('POST', `/api/to/requests/${dualToId}/approve-receipt`);
   assert.strictEqual(res.status, 409, 'cannot mark Transferred before receiving QR + Jev photo check');

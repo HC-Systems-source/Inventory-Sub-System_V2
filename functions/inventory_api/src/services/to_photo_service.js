@@ -9,6 +9,7 @@
 const { q, inList } = require('../lib/db');
 const time = require('../lib/time');
 const { forbidden, conflict, badRequest, notFound } = require('../lib/errors');
+const { boolSetting } = require('../lib/settings');
 const { OPEN_FINDING } = require('../guardrails/common');
 const jev = require('../lib/jev');
 const findings = require('./findings_service');
@@ -220,6 +221,21 @@ async function upload(ctx, requestId, stage, photos, { runCheck = true } = {}) {
   }
   if (stage === 'receiving' && !['PUSHED', 'RECEIPT_REVIEW'].includes(request.status)) {
     throw conflict(`Receiving photos can only be added while the transfer is in transit (this transfer is ${request.status}).`);
+  }
+  const s = await ctx.settings();
+  if (stage === 'dispatch' && boolSetting(s, 'to_require_dispatch_check')) {
+    const toQr = require('./to_qr_service');
+    const qr = await toQr.isDispatchScanned(ctx, request.ROWID);
+    if (!qr.ok) {
+      throw conflict('Scan all QR boxes (Sent) for dispatch first before uploading dispatch photos.');
+    }
+  }
+  if (stage === 'receiving' && boolSetting(s, 'to_require_receiving_check')) {
+    const toQr = require('./to_qr_service');
+    const qr = await toQr.isReceivingScanned(ctx, request.ROWID);
+    if (!qr.ok) {
+      throw conflict('Scan all QR boxes (Received) on arrival first before uploading receiving photos.');
+    }
   }
   const incoming = Array.isArray(photos) ? photos : (photos ? [photos] : []);
   if (!incoming.length) throw badRequest('At least one photo is required.');
