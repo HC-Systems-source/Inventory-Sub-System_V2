@@ -333,11 +333,13 @@ async function syncReceivingReasonToZoho(ctx, request, lines) {
 }
 
 // Auto-completes an in-transit transfer once Jev receiving photo verification
-// confirms every SKU and quantity matches on arrival.
-async function autoCompleteFromPhoto(ctx, requestId) {
+// confirms every SKU and quantity matches on arrival (or once a Resolver
+// manually verifies and resolves the receiving mismatch finding).
+async function autoCompleteFromPhoto(ctx, requestId, { viaFindingId = '' } = {}) {
   const first = (await service.load(ctx, requestId)).request;
   if (!['PUSHED', 'RECEIPT_REVIEW'].includes(first.status)) return null;
   let outcome = null;
+  const shortFid = viaFindingId ? String(viaFindingId).slice(-6) : '';
   await service.withClaim(ctx, first, async () => {
     const { request: live, lines } = await service.load(ctx, requestId);
     if (!['PUSHED', 'RECEIPT_REVIEW'].includes(live.status)) return;
@@ -359,13 +361,15 @@ async function autoCompleteFromPhoto(ctx, requestId) {
     await ctx.db.update('to_requests', live.ROWID, {
       status: ok ? 'TRANSFERRED' : 'VERIFY_FAILED', zoho_status: t.status || '',
       transferred_at: time.now(), received_by: live.receipt_claimed_by || actorName,
-      receipt_approved_by: `${actorName} (auto via Jev photo match)`,
+      receipt_approved_by: shortFid ? `${actorName} (via Finding #${shortFid})` : `${actorName} (auto via Jev photo match)`,
       last_error: ok ? '' : `After receipt Zoho status is ${t.status}`,
     });
     outcome = ok ? 'transferred' : 'verify_failed';
     await notify(ctx, {
       userIds: [live.submitter_id], type: 'TO_RECEIVED', reference: live.request_no,
-      message: `${live.request_no} was automatically marked Transferred — Jev receiving photo check matched SKU and quantity.`,
+      message: shortFid
+        ? `${live.request_no} was marked Transferred by ${actorName} upon resolving Finding #${shortFid}.`
+        : `${live.request_no} was automatically marked Transferred — Jev receiving photo check matched SKU and quantity.`,
     });
   });
   return outcome;

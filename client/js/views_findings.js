@@ -152,9 +152,32 @@
         if (!notes) { toast('Write the note first.', true); $('#noteText').focus(); return; }
         await API.post(`/findings/${id}/${a}`, { notes });
       } else if (a === 'resolve') {
-        const notes = await ask({ title: `Resolve finding #${String(f.ROWID).slice(-6)}`, text: locked(f) ? 'Resolving lifts the SKU lock. The next Balance Audit run confirms it.' : 'The next Balance Audit run confirms it.', input: 'Resolution notes (what was done)', required: true, okText: 'Resolve', okClass: 'btn-ok' });
+        const resolveText = f.finding_type === 'TO_PHOTO_DISPATCH_MISMATCH'
+          ? 'Resolving this finding also approves the Transfer Order and sends it to Zoho (provided all other guardrails pass).'
+          : (f.finding_type === 'TO_PHOTO_RECEIVING_MISMATCH'
+            ? 'Resolving this finding also confirms receipt and marks the Transfer Order as Transferred in Zoho.'
+            : (locked(f) ? 'Resolving lifts the SKU lock. The next Balance Audit run confirms it.' : 'The next Balance Audit run confirms it.'));
+        const okLabel = f.finding_type === 'TO_PHOTO_DISPATCH_MISMATCH'
+          ? 'Resolve & approve TO'
+          : (f.finding_type === 'TO_PHOTO_RECEIVING_MISMATCH' ? 'Resolve & mark Transferred' : 'Resolve');
+        const notes = await ask({ title: `Resolve finding #${String(f.ROWID).slice(-6)}`, text: resolveText, input: 'Resolution notes (what was done)', required: true, okText: okLabel, okClass: 'btn-ok' });
         if (!notes) return;
-        await API.post(`/findings/${id}/resolve`, { notes });
+        const res = await API.post(`/findings/${id}/resolve`, { notes });
+        if (res.to_auto_approved === 'pushed' || res.to_auto_approved === 'transferred') {
+          toast('Finding resolved — Transfer Order approved and sent to Zoho!');
+        } else if (res.to_auto_approved === 'needs_approval') {
+          toast('Finding resolved — TO dispatch cleared, still waiting for Approver due to another guardrail.');
+        } else if (res.to_auto_approved === 'blocked') {
+          toast('Finding resolved — Transfer Order was blocked by a guardrail.', true);
+        } else if (res.to_auto_transferred === 'transferred') {
+          toast('Finding resolved — Transfer Order marked as Transferred in Zoho!');
+        } else if (res.to_auto_transferred) {
+          toast('Finding resolved — could not finish Zoho transfer, check the Transfer Order page.', true);
+        } else {
+          toast('Done.');
+        }
+        detail(id);
+        return;
       } else if (a === 'draft-bill' || a === 'draft-credit-note') {
         const doc = a === 'draft-bill' ? 'Bill' : 'Credit Note';
         if (!(await ask({ title: `Create draft ${doc} in Zoho?`, text: `This writes a draft ${doc} to Zoho, linked to ${f.reference_type} ${f.reference_no || f.reference_id || ''}. It still has to be finalized there.`, okText: `Create draft ${doc}` }))) return;

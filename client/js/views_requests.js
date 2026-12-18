@@ -828,7 +828,7 @@
       else if (latest && latest.status === 'ERROR') jevPill = pill('ERROR', 'Jev error');
 
       const overrideNote = st.resolved_override
-        ? `<div class="alert ok" style="margin-top:10px">Mismatch manually verified &amp; resolved in Findings (${(st.resolved_findings || []).map((f) => `<a href="#/finding/${esc(f.ROWID)}">#${esc(String(f.ROWID).slice(-6))}</a>`).join(', ')}) — unlocked for Approver ${stage === 'dispatch' ? 'approval' : 'receipt confirmation'}.</div>`
+        ? `<div class="alert ok" style="margin-top:10px">Mismatch manually verified &amp; resolved in Findings (${(st.resolved_findings || []).map((f) => `<a href="#/finding/${esc(f.ROWID)}">#${esc(String(f.ROWID).slice(-6))}</a>`).join(', ')})${stage === 'dispatch' && r.status === 'PENDING_APPROVAL' ? ' — dispatch cleared (waiting for Approver due to another guardrail).' : ' — verified.'}</div>`
         : '';
 
       const thumbs = st.photos.length

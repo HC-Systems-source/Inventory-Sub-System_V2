@@ -86,7 +86,62 @@ async function resolve(ctx, findingId, notes) {
   const f = await loadOpen(ctx, findingId);
   await ctx.db.update('findings', f.ROWID, { status: 'RESOLVED', resolved_at: time.now(), assigned_to: f.assigned_to || ctx.user.name });
   await addAction(ctx, f, 'RESOLVED', notes);
-  return detail(ctx, f.ROWID);
+
+  // Resolving a Jev photo mismatch finding counts as approval for that stage
+  // once every mismatched SKU on the latest check has been resolved:
+  // - Dispatch mismatch -> approve & push TO to Zoho (provided all other guardrails pass)
+  // - Receiving mismatch -> mark the in-transit TO as Transferred in Zoho
+  let toAutoApproved = null;
+  let toAutoTransferred = null;
+  if (f.reference_type === 'TO_REQUEST' && f.reference_id) {
+    if (f.finding_type === 'TO_PHOTO_DISPATCH_MISMATCH') {
+      try {
+        const toPhoto = require('./to_photo_service');
+        const to = require('./to_service');
+        const photoData = await toPhoto.list(ctx, f.reference_id);
+        if (photoData && photoData.dispatch && photoData.dispatch.cleared) {
+          toAutoApproved = await to.tryAutoApprove(ctx, f.reference_id, {
+            findingId: f.ROWID,
+            approverId: ctx.user.id,
+            approverName: ctx.user.name,
+          });
+          if (toAutoApproved === 'pushed' || toAutoApproved === 'transferred') {
+            await addAction(ctx, f, 'TO_APPROVED_ON_RESOLVE', `${f.reference_no || `TO #${f.reference_id}`} was approved and sent to Zoho (${toAutoApproved}).`);
+          } else if (toAutoApproved === 'needs_approval') {
+            await addAction(ctx, f, 'TO_UNLOCKED_ON_RESOLVE', `${f.reference_no || `TO #${f.reference_id}`} dispatch photo check cleared — still waiting for an Approver due to another guardrail.`);
+          } else if (toAutoApproved === 'blocked') {
+            await addAction(ctx, f, 'TO_BLOCKED_ON_RESOLVE', `${f.reference_no || `TO #${f.reference_id}`} was blocked by a guardrail during re-check.`);
+          } else if (toAutoApproved) {
+            await addAction(ctx, f, 'TO_APPROVE_ATTEMPTED', `${f.reference_no || `TO #${f.reference_id}`} approval ended with status "${toAutoApproved}".`);
+          }
+        }
+      } catch (e) {
+        await addAction(ctx, f, 'TO_APPROVE_FAILED', `Could not approve ${f.reference_no || `TO #${f.reference_id}`}: ${e.message}`);
+      }
+    } else if (f.finding_type === 'TO_PHOTO_RECEIVING_MISMATCH') {
+      try {
+        const toPhoto = require('./to_photo_service');
+        const to = require('./to_service');
+        const photoData = await toPhoto.list(ctx, f.reference_id);
+        if (photoData && photoData.receiving && photoData.receiving.cleared) {
+          toAutoTransferred = await to.autoCompleteFromPhoto(ctx, f.reference_id, { viaFindingId: f.ROWID });
+          if (toAutoTransferred === 'transferred') {
+            await addAction(ctx, f, 'TO_TRANSFERRED_ON_RESOLVE', `${f.reference_no || `TO #${f.reference_id}`} was marked Transferred in Zoho.`);
+          } else if (toAutoTransferred) {
+            await addAction(ctx, f, 'TO_TRANSFER_FAILED', `${f.reference_no || `TO #${f.reference_id}`} transfer completion ended with "${toAutoTransferred}".`);
+          }
+        }
+      } catch (e) {
+        await addAction(ctx, f, 'TO_TRANSFER_FAILED', `Could not mark ${f.reference_no || `TO #${f.reference_id}`} Transferred: ${e.message}`);
+      }
+    }
+  }
+
+  return {
+    ...(await detail(ctx, f.ROWID)),
+    to_auto_approved: toAutoApproved,
+    to_auto_transferred: toAutoTransferred,
+  };
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];

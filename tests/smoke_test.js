@@ -983,57 +983,79 @@ async function expectOk(res, label) {
   assert.ok(r.request.receipt_approved_by.includes('auto via Jev photo match'), `receipt_approved_by: ${r.request.receipt_approved_by}`);
   assert.ok(dualZohoTo.description.includes('Jev Receiving Verified (MATCH)'), `Zoho Reason updated with Receiving Jev match: ${dualZohoTo.description}`);
 
-  // Option B: Resolving a Jev photo mismatch finding in TO Findings Inbox
-  // unlocks the TO for a human Approver (Approve / Confirm receipt), without
-  // auto-approving or auto-transferring it.
+  // Resolving a Jev photo mismatch finding in TO Findings Inbox automatically
+  // approves & pushes a clean Dispatch TO to Zoho, and marks an in-transit
+  // Receiving TO as Transferred in Zoho (while still honoring other guardrails).
   zoho.items.I9 = { item_id: 'I9', name: 'Sconce Brass', sku: 'SCONCE-BRS', locations: [{ location_id: 'W1', location_stock_on_hand: 10 }, { location_id: 'W2', location_stock_on_hand: 2 }] };
   r = await expectOk(await call('POST', '/api/to/requests', {
     source_wh: 'W1', dest_wh: 'W2', reason_code: 'REBALANCE',
     lines: [{ item_id: 'I9', sku: 'SCONCE-BRS', item_name: 'Sconce Brass', qty: 2 }],
     confirmed: true, balances_shown: [], submit: true,
-  }), 'option-b TO create');
+  }), 'finding-resolve TO create');
   const optBId = r.request.ROWID;
   jevMock.mode = 'mismatch';
   jevMock.mismatchKeys = ['qty_0'];
   r = await expectOk(await call('POST', `/api/to/requests/${optBId}/photos`, {
     stage: 'dispatch',
     photos: [{ data: sampleJpg, mime: 'image/png', name: 'optb-disp.png' }],
-  }), 'option-b dispatch mismatch');
+  }), 'finding-resolve dispatch mismatch');
   assert.strictEqual(r.check.status, 'MISMATCH');
   assert.strictEqual(r.dispatch.cleared, false);
-  jevFindings = await expectOk(await call('GET', '/api/findings?module=TO&status=all'), 'TO findings for option-b');
+  jevFindings = await expectOk(await call('GET', '/api/findings?module=TO&status=all'), 'TO findings for finding-resolve');
   const optBDispFinding = jevFindings.rows.find((f) => f.finding_type === 'TO_PHOTO_DISPATCH_MISMATCH' && f.reference_id === String(optBId));
   assert.ok(optBDispFinding && optBDispFinding.status === 'OPEN');
-  // Resolver resolves the finding -> unlocks Approve (still PENDING_APPROVAL, not auto-approved!).
+  // Resolver resolves the dispatch mismatch finding -> TO auto-approves & pushes to Zoho!
   as(APP);
-  await expectOk(await call('POST', `/api/findings/${optBDispFinding.ROWID}/resolve`, { notes: 'Verified physically — fragile tape covered label' }), 'resolve dispatch mismatch finding');
-  r = await expectOk(await call('GET', `/api/to/requests/${optBId}`), 'option-b stays PENDING_APPROVAL until human Approver approves');
-  assert.strictEqual(r.request.status, 'PENDING_APPROVAL', 'resolving a finding does not auto-approve the TO');
-  r = await expectOk(await call('GET', `/api/to/requests/${optBId}/photos`), 'option-b photos show resolved_override');
-  assert.strictEqual(r.dispatch.resolved_override, true);
-  assert.strictEqual(r.dispatch.cleared, true);
-  r = await expectOk(await call('POST', `/api/to/requests/${optBId}/approve`), 'human Approver can now approve after finding resolved');
+  r = await expectOk(await call('POST', `/api/findings/${optBDispFinding.ROWID}/resolve`, { notes: 'Verified physically — fragile tape covered label' }), 'resolve dispatch mismatch finding');
+  assert.strictEqual(r.to_auto_approved, 'pushed', 'resolving dispatch mismatch finding approves & pushes clean TO');
+  r = await expectOk(await call('GET', `/api/to/requests/${optBId}`), 'TO is PUSHED immediately after finding resolve');
   assert.strictEqual(r.request.status, 'PUSHED');
+  assert.ok(r.request.approver_name.includes('via Finding #'), `approver_name notes finding: ${r.request.approver_name}`);
   const optBZoho = zoho.transfers.find((t) => t.transfer_order_id === r.request.zoho_to_id);
   assert.ok(optBZoho && optBZoho.description.includes('Jev Dispatch Verified via Finding'), `Zoho Reason notes finding override: ${optBZoho && optBZoho.description}`);
-  // Same Option B on Receiving: mismatch -> resolve finding -> human Approver confirms receipt!
+  r = await expectOk(await call('GET', `/api/to/requests/${optBId}/photos`), 'photos show resolved_override');
+  assert.strictEqual(r.dispatch.resolved_override, true);
+  assert.strictEqual(r.dispatch.cleared, true);
+  // Same on Receiving: mismatch -> resolve finding -> TO immediately marked TRANSFERRED in Zoho!
   as(REQ);
-  await expectOk(await call('POST', `/api/to/requests/${optBId}/confirm-receipt`, { notes: 'Arrived' }), 'option-b claim receipt');
   r = await expectOk(await call('POST', `/api/to/requests/${optBId}/photos`, {
     stage: 'receiving',
     photos: [{ data: sampleJpg, mime: 'image/png', name: 'optb-recv.png' }],
-  }), 'option-b receiving mismatch');
+  }), 'finding-resolve receiving mismatch');
   assert.strictEqual(r.check.status, 'MISMATCH');
-  jevFindings = await expectOk(await call('GET', '/api/findings?module=TO&status=all'), 'TO findings for option-b receiving');
+  jevFindings = await expectOk(await call('GET', '/api/findings?module=TO&status=all'), 'TO findings for receiving');
   const optBRecvFinding = jevFindings.rows.find((f) => f.finding_type === 'TO_PHOTO_RECEIVING_MISMATCH' && f.reference_id === String(optBId));
   assert.ok(optBRecvFinding && optBRecvFinding.status === 'OPEN');
   as(APP);
-  res = await call('POST', `/api/to/requests/${optBId}/approve-receipt`);
-  assert.strictEqual(res.status, 409, 'cannot confirm receipt while receiving mismatch finding is OPEN');
-  await expectOk(await call('POST', `/api/findings/${optBRecvFinding.ROWID}/resolve`, { notes: 'Verified physically on arrival' }), 'resolve receiving mismatch finding');
-  r = await expectOk(await call('POST', `/api/to/requests/${optBId}/approve-receipt`), 'human Approver can confirm receipt after receiving finding resolved');
+  r = await expectOk(await call('POST', `/api/findings/${optBRecvFinding.ROWID}/resolve`, { notes: 'Verified physically on arrival' }), 'resolve receiving mismatch finding');
+  assert.strictEqual(r.to_auto_transferred, 'transferred', 'resolving receiving mismatch finding marks TO Transferred');
+  r = await expectOk(await call('GET', `/api/to/requests/${optBId}`), 'TO is TRANSFERRED immediately after receiving finding resolve');
   assert.strictEqual(r.request.status, 'TRANSFERRED');
+  assert.ok(r.request.receipt_approved_by.includes('via Finding #'), `receipt_approved_by notes finding: ${r.request.receipt_approved_by}`);
   assert.ok(optBZoho.description.includes('Jev Receiving Verified via Finding'), `Zoho Reason notes receiving finding override: ${optBZoho.description}`);
+  // Guardrail safety: if another guardrail flags the TO (e.g. TO-5 round-trip W2 -> W1 on I9),
+  // resolving the photo mismatch finding unlocks dispatch but does NOT bypass TO-5.
+  as(REQ);
+  r = await expectOk(await call('POST', '/api/to/requests', {
+    source_wh: 'W2', dest_wh: 'W1', reason_code: 'REBALANCE',
+    lines: [{ item_id: 'I9', sku: 'SCONCE-BRS', item_name: 'Sconce Brass', qty: 1 }],
+    confirmed: true, balances_shown: [], submit: true,
+  }), 'flagged TO-5 create');
+  const rtFlaggedToId = r.request.ROWID;
+  r = await expectOk(await call('POST', `/api/to/requests/${rtFlaggedToId}/photos`, {
+    stage: 'dispatch',
+    photos: [{ data: sampleJpg, mime: 'image/png', name: 'flagged-disp.png' }],
+  }), 'flagged TO-5 dispatch mismatch');
+  jevFindings = await expectOk(await call('GET', '/api/findings?module=TO&status=all'), 'TO findings for flagged TO-5');
+  const flaggedFinding = jevFindings.rows.find((f) => f.finding_type === 'TO_PHOTO_DISPATCH_MISMATCH' && f.reference_id === String(rtFlaggedToId));
+  assert.ok(flaggedFinding && flaggedFinding.status === 'OPEN');
+  as(APP);
+  r = await expectOk(await call('POST', `/api/findings/${flaggedFinding.ROWID}/resolve`, { notes: 'Verified box physically' }), 'resolve flagged TO-5 finding');
+  assert.strictEqual(r.to_auto_approved, 'needs_approval', 'resolving photo finding does not bypass TO-5 guardrail');
+  r = await expectOk(await call('GET', `/api/to/requests/${rtFlaggedToId}`), 'flagged TO-5 stays PENDING_APPROVAL');
+  assert.strictEqual(r.request.status, 'PENDING_APPROVAL');
+  r = await expectOk(await call('POST', `/api/to/requests/${rtFlaggedToId}/approve`), 'human Approver can now approve flagged TO-5');
+  assert.strictEqual(r.request.status, 'PUSHED');
   jevMock.mode = 'match';
   jevMock.mismatchKeys = [];
   as(REQ);

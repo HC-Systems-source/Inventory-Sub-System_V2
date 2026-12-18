@@ -217,42 +217,54 @@ function makeService(def) {
     return { ...(await detail(ctx, request.ROWID)), check };
   }
 
-  // Stands in for a human Approver (to_auto_approve): same effect as approve()
-  // -- APPROVED, logged, notified, pushed to Zoho -- but attributed to the
-  // system, since nobody actually clicked anything.
-  async function autoApprove(ctx, requestId) {
+  // Stands in for a human Approver (to_auto_approve or resolved Jev finding):
+  // same effect as approve() -- APPROVED, logged, notified, pushed to Zoho.
+  async function autoApprove(ctx, requestId, opts = {}) {
     const { request, lines } = await load(ctx, requestId);
     if (request.status !== 'PENDING_APPROVAL') return false;
+    const viaFinding = !!opts.findingId;
     // Never bypass a module's pre-approval verification gate (e.g. TO dispatch
-    // QR + Jev photo check): if those checks haven't passed yet, stay in
-    // PENDING_APPROVAL so the requester can complete them first.
+    // Jev photo check): when called via a resolved Finding, cleared overrides
+    // are accepted; pure system auto-approve requires a clean Jev MATCH.
     if (def.beforeApprove) {
-      try { await def.beforeApprove(ctx, request, lines, { isAuto: true }); } catch (e) { return false; }
+      try { await def.beforeApprove(ctx, request, lines, { isAuto: !viaFinding }); } catch (e) { return false; }
     }
+    const shortFid = viaFinding ? String(opts.findingId).slice(-6) : '';
+    const approverId = viaFinding ? String(opts.approverId || (ctx.user && ctx.user.id) || '') : '';
+    const approverName = viaFinding
+      ? `${opts.approverName || (ctx.user && ctx.user.name) || 'Resolver'} (via Finding #${shortFid})`
+      : 'Balance Audit';
     await ctx.db.insert('guardrail_audit_log', {
-      request_type: def.type, request_id: String(request.ROWID), rule_id: 'APPROVAL', outcome: 'AUTO_APPROVED', phase: 'APPROVAL',
-      evidence: JSON.stringify({ reason: 'to_auto_approve: every guardrail check passed clean' }),
-      user_id: 'system', logged_at: time.now(),
+      request_type: def.type, request_id: String(request.ROWID), rule_id: 'APPROVAL',
+      outcome: viaFinding ? 'PASS' : 'AUTO_APPROVED', phase: 'APPROVAL',
+      evidence: JSON.stringify(viaFinding
+        ? { reason: `Approved automatically upon resolving Finding #${shortFid}`, finding_id: String(opts.findingId), approver_id: approverId, approver: approverName }
+        : { reason: 'to_auto_approve: every guardrail check passed clean' }),
+      user_id: viaFinding ? (approverId || 'system') : 'system', logged_at: time.now(),
     });
-    await ctx.db.update(T, request.ROWID, { status: 'APPROVED', approver_id: '', approver_name: 'Balance Audit', approved_at: time.now() });
+    await ctx.db.update(T, request.ROWID, { status: 'APPROVED', approver_id: approverId, approver_name: approverName, approved_at: time.now() });
     await notify(ctx, {
       userIds: [request.submitter_id], type: `${def.type}_APPROVED`, reference: request.request_no, email: true,
-      message: `${request.request_no} passed every guardrail check and was approved automatically. It is now being written to Zoho.`,
+      message: viaFinding
+        ? `${request.request_no} was approved by ${approverName}. It is now being written to Zoho.`
+        : `${request.request_no} passed every guardrail check and was approved automatically. It is now being written to Zoho.`,
     });
     await push(ctx, request.ROWID);
     return true;
   }
 
   // Re-evaluates all SUBMIT guardrails for a PENDING_APPROVAL Transfer Order
-  // once its dispatch Jev photo check matches: if every guardrail passes clean
-  // (no block, nothing needing approval, no flags) and to_auto_approve is on,
-  // approves and pushes to Zoho automatically.
-  async function tryAutoApprove(ctx, requestId) {
+  // once its dispatch Jev photo check matches (or its mismatch finding is
+  // resolved): if every guardrail passes clean (no block, nothing needing
+  // approval, no flags), approves and pushes to Zoho automatically.
+  async function tryAutoApprove(ctx, requestId, opts = {}) {
     if (def.type !== 'TO') return null;
     const { request, lines } = await load(ctx, requestId);
     if (request.status !== 'PENDING_APPROVAL') return null;
-    const s = await ctx.settings();
-    if (!boolSetting(s, 'to_auto_approve')) return null;
+    if (!opts.findingId) {
+      const s = await ctx.settings();
+      if (!boolSetting(s, 'to_auto_approve')) return null;
+    }
 
     const check = await runGuardrails(ctx, { requestType: def.type, request, lines, rules: def.rules, phase: 'SUBMIT', extra: { table: T, linesTable: L } });
     const lastCheck = JSON.stringify(check.summary).slice(0, 30000);
@@ -262,7 +274,7 @@ function makeService(def) {
     }
     await ctx.db.update(T, request.ROWID, { last_check: lastCheck });
     if (check.needsApproval || check.summary.flags.length) return 'needs_approval';
-    const ok = await autoApprove(ctx, request.ROWID);
+    const ok = await autoApprove(ctx, request.ROWID, opts);
     if (!ok) return null;
     const after = (await load(ctx, request.ROWID)).request;
     return String(after.status || '').toLowerCase();
