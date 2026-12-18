@@ -258,6 +258,11 @@ global.fetch = async (url, opts = {}) => {
     if (t) t.attachment_count = (t.attachment_count || 0) + 1;
     return ok({ documents: [{ file_name: 'attachment' }] });
   }
+  if (p.startsWith('/transferorders/') && opts.method === 'PUT') {
+    const t = zoho.transfers.find((x) => x.transfer_order_id === p.split('/')[2]);
+    if (t) Object.assign(t, body);
+    return ok({ transfer_order: t });
+  }
   if (p.startsWith('/transferorders/')) return ok({ transfer_order: zoho.transfers.find((t) => t.transfer_order_id === p.split('/')[2]) });
   if (p.endsWith('/status/issued') && opts.method === 'POST') {
     if (!zoho.issueNoOp) zoho.purchaseOrder.status = 'issued';
@@ -917,6 +922,8 @@ async function expectOk(res, label) {
   r = await expectOk(await call('GET', `/api/to/requests/${dualToId}`), 'jev TO detail after dispatch auto-approve');
   assert.strictEqual(r.request.status, 'PUSHED');
   assert.strictEqual(r.request.approver_name, 'Balance Audit');
+  const dualZohoTo = zoho.transfers.find((t) => t.transfer_order_id === r.request.zoho_to_id);
+  assert.ok(dualZohoTo && dualZohoTo.description.includes('Jev Dispatch Verified (MATCH)') && dualZohoTo.description.includes('CHAIR-OAK x2'), `Zoho Reason includes Dispatch Jev match: ${dualZohoTo && dualZohoTo.description}`);
 
   // A flagged TO (TO-5 round trip W2 -> W1 for I7) does NOT auto-approve even
   // when its dispatch photo matches — it still waits for a human Approver.
@@ -974,6 +981,7 @@ async function expectOk(res, label) {
   r = await expectOk(await call('GET', `/api/to/requests/${dualToId}`), 'jev TO detail after completion');
   assert.strictEqual(r.request.status, 'TRANSFERRED');
   assert.ok(r.request.receipt_approved_by.includes('auto via Jev photo match'), `receipt_approved_by: ${r.request.receipt_approved_by}`);
+  assert.ok(dualZohoTo.description.includes('Jev Receiving Verified (MATCH)'), `Zoho Reason updated with Receiving Jev match: ${dualZohoTo.description}`);
 
   as(ADMIN);
   await expectOk(await call('PUT', '/api/admin/settings', { values: {

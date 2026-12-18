@@ -428,10 +428,15 @@ class Zoho {
       [this.f.toFrom]: reqRow.source_wh,
       [this.f.toTo]: reqRow.dest_wh,
       // Zoho's own "Reason" field on this screen is this free-text description
-      // (not a custom field) — it carries the subsystem's own Notes, with the
-      // request number first so findTransferByRequestNo()'s fallback search
-      // (below) can still find it by text if the number-based lookup ever misses.
-      description: [`${reqRow.request_no} — Inventory Subsystem`, reqRow.notes ? `Notes: ${String(reqRow.notes).slice(0, 400)}` : ''].filter(Boolean).join(' — '),
+      // (not a custom field) — it carries the request number first (for
+      // findTransferByRequestNo), followed by Jev's verified SKU & quantity
+      // summary (when present) and the subsystem's own Notes (capped at 500
+      // chars to stay within Zoho's description limit).
+      description: [
+        `${reqRow.request_no} — Inventory Subsystem`,
+        extra.jevSummary || '',
+        reqRow.notes ? `Notes: ${String(reqRow.notes).slice(0, 200)}` : '',
+      ].filter(Boolean).join(' — ').slice(0, 500),
       ...(customFields.length ? { custom_fields: customFields } : {}),
       is_intransit_order: !!inTransit,
       // Where bins are on, Zoho refuses the transfer ("Associate bin details")
@@ -453,6 +458,11 @@ class Zoho {
   async getTransfer(id) {
     const r = await this.call('GET', `/transferorders/${id}`);
     return r.transfer_order;
+  }
+
+  async updateTransfer(id, payload) {
+    const r = await this.call('PUT', `/transferorders/${id}`, { body: payload });
+    return r.transfer_order || r;
   }
 
   // Zoho needs the receipt date ("Invalid value passed for date" without it).

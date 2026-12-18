@@ -38,6 +38,24 @@ function compareTransfer(t, request, lines, f, expectStatuses) {
   return { ok: mismatches.length === 0, evidence: { zoho_to_id: t.transfer_order_id, zoho_status: t.status, mismatches } };
 }
 
+function formatJevStage(label, st) {
+  if (!st || !st.matched || !st.latest_check) return '';
+  const items = (st.latest_check.results || []).map((x) => {
+    const sp = Math.round((Number(x.sku_prob) || 0) * 100);
+    const qp = Math.round((Number(x.qty_prob) || 0) * 100);
+    return `${x.sku} x${x.expected_qty} (SKU ${sp}%, Qty ${qp}%)`;
+  }).join(', ');
+  return `Jev ${label} Verified (MATCH)${items ? `: ${items}` : ''}`;
+}
+
+function formatJevReason(photoData) {
+  if (!photoData) return '';
+  return [
+    formatJevStage('Dispatch', photoData.dispatch),
+    formatJevStage('Receiving', photoData.receiving),
+  ].filter(Boolean).join(' | ');
+}
+
 function photoMismatchSummary(latest) {
   const bad = ((latest && latest.results) || []).filter((x) => !x.matched);
   if (!bad.length) return 'SKU/quantity mismatch';
@@ -104,11 +122,15 @@ const service = makeService({
       }
     }
     const s = await ctx.settings();
-    const submitter = request.submitter_id ? await ctx.db.get('users_roles', request.submitter_id) : null;
+    const [submitter, photoData] = await Promise.all([
+      request.submitter_id ? ctx.db.get('users_roles', request.submitter_id) : null,
+      toPhoto.list(ctx, request.ROWID).catch(() => null),
+    ]);
     const extra = {
       sendCustomFields: boolSetting(s, 'to_send_custom_fields'),
       forSalesOrderId: '',
       reasonLabel: await reasonLabel(ctx, request.reason_code),
+      jevSummary: formatJevReason(photoData),
       // Only sent when this submitter has been mapped to one of Zoho's fixed
       // "Created by" names (Admin > Users & Roles) — an unmapped submitter
       // just means the field is left out, not guessed at.
@@ -211,8 +233,9 @@ async function approveReceipt(ctx, requestId) {
     }
   }
   await service.withClaim(ctx, first, async () => {
-    const { request } = await service.load(ctx, requestId);
+    const { request, lines } = await service.load(ctx, requestId);
     if (request.status !== 'RECEIPT_REVIEW') return;
+    await syncReceivingReasonToZoho(ctx, request, lines);
     const sent = { zoho_to_id: request.zoho_to_id, date: time.today(), received_by: request.receipt_claimed_by, confirmed_by: ctx.user.name };
     let res;
     try {
@@ -278,6 +301,29 @@ async function rejectReceipt(ctx, requestId, notes) {
   return service.detail(ctx, first.ROWID);
 }
 
+// Updates Zoho's Transfer Order Reason (`description`) right before marking it
+// Transferred so Zoho records BOTH Dispatch and Receiving Jev verified results.
+// Never blocks markTransferred if Zoho rejects an edit.
+async function syncReceivingReasonToZoho(ctx, request, lines) {
+  try {
+    const photoData = await toPhoto.list(ctx, request.ROWID);
+    const jevSummary = formatJevReason(photoData);
+    if (!jevSummary) return;
+    const s = await ctx.settings();
+    const submitter = request.submitter_id ? await ctx.db.get('users_roles', request.submitter_id) : null;
+    const payload = ctx.zoho.buildTransferPayload(request, lines, true, {
+      sendCustomFields: boolSetting(s, 'to_send_custom_fields'),
+      reasonLabel: await reasonLabel(ctx, request.reason_code),
+      jevSummary,
+      zohoCreatedBy: (submitter && submitter.zoho_staff_name) || '',
+    });
+    const res = await ctx.zoho.updateTransfer(request.zoho_to_id, payload);
+    await service.logPush(ctx, request, 'UPDATE_TRANSFER_REASON', { description: payload.description }, res, 0, 'OK');
+  } catch (e) {
+    await service.logPush(ctx, request, 'UPDATE_TRANSFER_REASON', { zoho_to_id: request.zoho_to_id }, { message: e.message, body: e.body }, 0, 'FAILED');
+  }
+}
+
 // Auto-completes an in-transit transfer once Jev receiving photo verification
 // confirms every SKU and quantity matches on arrival.
 async function autoCompleteFromPhoto(ctx, requestId) {
@@ -285,8 +331,9 @@ async function autoCompleteFromPhoto(ctx, requestId) {
   if (!['PUSHED', 'RECEIPT_REVIEW'].includes(first.status)) return null;
   let outcome = null;
   await service.withClaim(ctx, first, async () => {
-    const { request: live } = await service.load(ctx, requestId);
+    const { request: live, lines } = await service.load(ctx, requestId);
     if (!['PUSHED', 'RECEIPT_REVIEW'].includes(live.status)) return;
+    await syncReceivingReasonToZoho(ctx, live, lines);
     const actorName = ctx.user ? ctx.user.name : 'Balance Audit';
     const today = time.today();
     const payload = { zoho_to_id: live.zoho_to_id, date: today };
