@@ -185,8 +185,20 @@ class Zoho {
     // live org: a hardcoded location_id here always read undefined and
     // dropped every real bin.
     const f = fields();
-    const r = await this.call('GET', '/storagelocations', { query: { [f.id]: warehouseId, item_id: itemId } });
-    const bins = (r.storage_locations || [])
+    const raw = [];
+    let page = 1;
+    let hasMore = true;
+    // Zoho caps /storagelocations at 200 rows per page — warehouses like HC WH3 BAESA have 265+
+    // bins, so paginate until has_more_page is false (capped at 50 pages as a safety guard).
+    while (hasMore && page <= 50) {
+      const r = await this.call('GET', '/storagelocations', {
+        query: { [f.id]: warehouseId, ...(itemId ? { item_id: itemId } : {}), per_page: 200, page },
+      });
+      raw.push(...(r.storage_locations || []));
+      hasMore = !!(r.page_context && r.page_context.has_more_page);
+      page += 1;
+    }
+    const bins = raw
       .filter((b) => String(b[f.id]) === key && Number(b.status) !== 0)
       .map((b) => ({ id: String(b.storage_id), name: b.name, zone: b.zone_name || '', qty: Number(b.balance_quantity || 0) }));
     if (!itemId) binCache.set(key, { at: Date.now(), bins });
@@ -194,6 +206,24 @@ class Zoho {
   }
 
   // ---- Items ----
+  async findItemBySku(sku) {
+    const s = String(sku || '').trim();
+    if (!s) return null;
+    const r = await this.call('GET', '/items', { query: { sku: s } });
+    const list = r.items || [];
+    const exact = list.find((i) => String(i.sku || '').trim().toLowerCase() === s.toLowerCase());
+    const hit = exact || list[0];
+    if (!hit) return null;
+    return {
+      item_id: String(hit.item_id),
+      name: hit.name || '',
+      sku: hit.sku || '',
+      purchase_rate: Number(hit.purchase_rate || 0),
+      status: hit.status || '',
+      is_storage_location_enabled: hit.is_storage_location_enabled === undefined ? null : hit.is_storage_location_enabled === true,
+    };
+  }
+
   async searchItems(text) {
     const r = await this.call('GET', '/items', { query: { search_text: text, per_page: 25 } });
     return (r.items || []).map((i) => ({ item_id: String(i.item_id), name: i.name, sku: i.sku || '', unit: i.unit || '', status: i.status, category: i.category_name || '' }));

@@ -70,6 +70,7 @@ CREATE TABLE IF NOT EXISTS ia_requests (
   approver_name VARCHAR(255),
   decision_notes TEXT,
   finding_id VARCHAR(255),
+  idempotency_key VARCHAR(255),
   zoho_adjustment_id VARCHAR(255),
   last_check TEXT,
   last_error TEXT,

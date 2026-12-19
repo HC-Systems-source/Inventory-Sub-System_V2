@@ -9,6 +9,7 @@ const config = require('../lib/config');
 const findings = require('../services/findings_service');
 const reset = require('../services/reset_service');
 const jobs = require('../services/jobs_service');
+const invCount = require('../services/inventory_count_bridge');
 const { DEFAULTS, loadSettings } = require('../lib/settings');
 const { checkSchema, buildDDL } = require('../schema');
 const auth = require('../lib/auth');
@@ -86,5 +87,11 @@ r.post('/reset-test-data', wrap(async (req, res) => {
 
 r.all('/jobs/to-monitor', wrap(async (req, res) => res.json(await jobs.toMonitor(req.ctx))));
 r.all('/jobs/daily-digest', wrap(async (req, res) => res.json(await jobs.dailyDigest(req.ctx))));
+
+// Inventory Count bridge (Cycle Count / End-of-Month -> automated IA requests
+// through the real ia_service + 12-rule guardrail engine).
+r.get('/inventory-count/meta', wrap(async (req, res) => res.json(await invCount.getMeta(req.ctx))));
+r.post('/inventory-count/stock-snapshot', wrap(async (req, res) => res.json(await invCount.stockSnapshot(req.ctx, req.body || {}))));
+r.post('/inventory-count/create-ia', wrap(async (req, res) => res.json(await invCount.createIaFromCount(req.ctx, req.body || {}))));
 
 module.exports = r;
