@@ -212,8 +212,8 @@ class Zoho {
     const r = await this.call('GET', '/items', { query: { sku: s } });
     const list = r.items || [];
     const exact = list.find((i) => String(i.sku || '').trim().toLowerCase() === s.toLowerCase());
-    const hit = exact || list[0];
-    if (!hit) return null;
+    if (!exact) return null;
+    const hit = exact;
     return {
       item_id: String(hit.item_id),
       name: hit.name || '',

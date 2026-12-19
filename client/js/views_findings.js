@@ -198,6 +198,8 @@
           toast('Finding resolved — Inventory Adjustment approved and written to Zoho!');
         } else if (res.ia_auto_approved === 'blocked') {
           toast('Finding resolved — Inventory Adjustment was blocked by a pre-push guardrail.', true);
+        } else if (res.ia_auto_approved === 'needs_approval') {
+          toast('Finding resolved — another guardrail still requires Approver review on the Inventory Adjustment.', true);
         } else if (res.ia_auto_approved) {
           toast('Finding resolved — Inventory Adjustment approved, check its page for Zoho push/verification status.', true);
         } else if (res.to_auto_approved === 'pushed' || res.to_auto_approved === 'transferred') {

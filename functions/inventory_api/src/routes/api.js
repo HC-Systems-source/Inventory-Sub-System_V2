@@ -61,8 +61,11 @@ r.get('/meta', wrap(async (req, res) => {
 r.get('/dashboard', wrap(async (req, res) => {
   const ctx = req.ctx;
   const me = q(ctx.user.id);
+  const myIaWhere = ctx.has('REQUESTER')
+    ? `(submitter_id = ${me} OR submitter_id = 'SYSTEM_INV_COUNT')`
+    : `submitter_id = ${me}`;
   const [myIa, myTo, openF, notes] = await Promise.all([
-    ctx.db.query(`SELECT status FROM ia_requests WHERE submitter_id = ${me}`),
+    ctx.db.query(`SELECT status FROM ia_requests WHERE ${myIaWhere}`),
     ctx.db.query(`SELECT status FROM to_requests WHERE submitter_id = ${me}`),
     ctx.db.queryAll('findings', `status IN ('${OPEN_FINDING.join("','")}')`),
     ctx.db.query(`SELECT ROWID FROM notifications WHERE user_id = ${me} AND is_read = false`),
