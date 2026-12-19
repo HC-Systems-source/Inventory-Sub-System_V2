@@ -26,6 +26,28 @@ async function once(rctx, key, fn) {
 }
 const commitments = (rctx, itemId) => once(rctx, `commit_${itemId}`, () => rctx.ctx.zoho.itemCommitments(itemId, rctx.request.warehouse_id));
 const incomingPO = (rctx, itemId) => once(rctx, `po_${itemId}`, () => rctx.ctx.zoho.incomingPurchaseOrders(itemId));
+const itemInfo = (rctx, itemId) => once(rctx, `item_${itemId}`, () => rctx.ctx.zoho.getItem(itemId).catch(() => null));
+
+// Groups IA lines by SKU/item_id so multi-bin movements for the same item inside
+// one warehouse (e.g. -5 in Bin A, +5 in Bin B -> net 0) are recognized accurately.
+function summarizeByItem(lines) {
+  const byItem = new Map();
+  for (const l of lines) {
+    const id = String(l.item_id);
+    const cur = byItem.get(id) || { item_id: id, sku: label(l), netQty: 0, absQty: 0, pos: false, neg: false, lineCount: 0 };
+    const qVal = Number(l.qty) || 0;
+    cur.netQty += qVal;
+    cur.absQty += Math.abs(qVal);
+    if (qVal > 0) cur.pos = true;
+    if (qVal < 0) cur.neg = true;
+    cur.lineCount += 1;
+    byItem.set(id, cur);
+  }
+  for (const cur of byItem.values()) {
+    cur.isBinRelocation = cur.lineCount >= 2 && cur.pos && cur.neg && Math.abs(cur.netQty) < 1e-9;
+  }
+  return [...byItem.values()];
+}
 
 // Repaint / Variant Conversion moves stock between two SKUs of the same goods,
 // so the sales-order, transfer and purchase-order checks do not apply to it
@@ -246,18 +268,135 @@ const rules = [
     stage: 'ROUTING',
     phases: ['SUBMIT'],
     async run(rctx) {
-      const threshold = numSetting(rctx.s, 'ia3_qty_threshold');
+      const isCycleCount = String(rctx.request.submitter_id || '') === 'SYSTEM_INV_COUNT';
+      const allowReloc = boolSetting(rctx.s, 'ia_allow_bin_relocation_auto');
+      const rawThreshold = numSetting(rctx.s, 'ia3_qty_threshold');
+      const cycleMaxQty = numSetting(rctx.s, 'ia_auto_max_qty');
+      const threshold = rawThreshold !== null ? rawThreshold : (isCycleCount ? cycleMaxQty : null);
+
+      const items = summarizeByItem(rctx.lines);
+      const effectiveItems = allowReloc ? items.filter((it) => !it.isBinRelocation) : items;
+      if (!effectiveItems.length) {
+        return pass('Same-warehouse bin relocation only (net warehouse quantity = 0)', { bin_relocation_only: true });
+      }
+
       const reasons = [];
-      const down = rctx.lines.filter((l) => Number(l.qty) < 0);
-      if (down.length) reasons.push(`write-down on ${down.map((l) => l.sku || l.item_id).join(', ')}`);
+      const down = effectiveItems.filter((it) => it.netQty < 0);
+      // Manual single-person write-downs always need approval. Dual-counted Cycle Count
+      // write-downs within the small qty threshold proceed to IA-13-RISK (value/%/wipeout checks).
+      if (down.length && !isCycleCount) {
+        reasons.push(`write-down on ${down.map((it) => it.sku).join(', ')}`);
+      }
       if (threshold === null) {
         reasons.push('no IA-3 quantity threshold is set yet, so every adjustment needs approval');
       } else {
-        const big = rctx.lines.filter((l) => Math.abs(Number(l.qty)) > threshold);
-        if (big.length) reasons.push(`quantity above ${threshold} on ${big.map((l) => l.sku || l.item_id).join(', ')}`);
+        const big = effectiveItems.filter((it) => Math.abs(it.netQty) > threshold);
+        if (big.length) reasons.push(`quantity above ${threshold} on ${big.map((it) => `${it.sku} (${it.netQty > 0 ? '+' : ''}${it.netQty})`).join(', ')}`);
       }
-      if (!reasons.length) return pass('No write-down and all quantities within threshold', { threshold });
-      return needsApproval(`Needs approval: ${reasons.join('; ')}.`, { threshold });
+      if (!reasons.length) {
+        return pass(
+          isCycleCount
+            ? `Dual-counted Cycle Count quantities within threshold (${threshold})`
+            : 'No write-down and all quantities within threshold',
+          { threshold, is_cycle_count: isCycleCount },
+        );
+      }
+      return needsApproval(`Needs approval: ${reasons.join('; ')}.`, { threshold, is_cycle_count: isCycleCount });
+    },
+  },
+  {
+    id: 'IA-13-RISK',
+    name: 'Value, percentage, wipeout, repeat & drift anomaly checks',
+    stage: 'ROUTING',
+    phases: ['SUBMIT'],
+    async run(rctx) {
+      const isPair = await isPairReason(rctx);
+      const allowReloc = boolSetting(rctx.s, 'ia_allow_bin_relocation_auto');
+      const maxVal = numSetting(rctx.s, 'ia_auto_max_value');
+      const maxBatchVal = numSetting(rctx.s, 'ia_auto_max_batch_value');
+      const maxPct = numSetting(rctx.s, 'ia_auto_max_pct');
+      const wipeoutMin = numSetting(rctx.s, 'ia_wipeout_min_soh');
+      const repeatDays = numSetting(rctx.s, 'ia_repeat_window_days') ?? 30;
+      const repeatMax = numSetting(rctx.s, 'ia_repeat_max_count');
+      const reqCostOnAdd = boolSetting(rctx.s, 'ia_require_cost_on_add');
+      const flagDrifted = boolSetting(rctx.s, 'ia_flag_drifted_count');
+
+      const anomalies = [];
+      const flags = String(rctx.request.source_flags || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
+      if (flagDrifted && flags.includes('drifted')) {
+        anomalies.push('Stock moved in Zoho during count (drifted override) — verify transaction timing before approving');
+      }
+
+      const items = summarizeByItem(rctx.lines);
+      const effectiveItems = allowReloc ? items.filter((it) => !it.isBinRelocation) : items;
+
+      let batchValue = 0;
+      const checked = [];
+      for (const it of effectiveItems) {
+        const [zItem, c] = await Promise.all([
+          itemInfo(rctx, it.item_id),
+          commitments(rctx, it.item_id),
+        ]);
+        const unitCost = Number((zItem && zItem.purchase_rate) || 0);
+        const lineValue = Math.abs(it.netQty) * unitCost;
+        const soh = Number(c.stock_on_hand || 0);
+        batchValue += lineValue;
+        checked.push({ sku: it.sku, net_qty: it.netQty, unit_cost: unitCost, line_value: lineValue, soh });
+
+        if (!isPair && reqCostOnAdd && it.netQty > 0 && unitCost <= 0) {
+          anomalies.push(`${it.sku}: adding +${it.netQty} pcs with ₱0 purchase rate in Zoho — set unit cost before approving`);
+        }
+        if (maxVal !== null && maxVal > 0 && lineValue > maxVal) {
+          anomalies.push(`${it.sku}: value impact ₱${Math.round(lineValue).toLocaleString()} (${it.netQty > 0 ? '+' : ''}${it.netQty} × ₱${Math.round(unitCost).toLocaleString()}) exceeds ₱${Math.round(maxVal).toLocaleString()} limit`);
+        }
+        if (!isPair && wipeoutMin !== null && wipeoutMin > 0 && it.netQty < 0 && soh >= wipeoutMin && soh + it.netQty <= 0) {
+          anomalies.push(`${it.sku}: sudden zero / stock wipeout alert (Zoho SOH ${soh} → ${soh + it.netQty})`);
+        }
+        if (!isPair && maxPct !== null && maxPct > 0 && soh > 0) {
+          const pct = (Math.abs(it.netQty) / soh) * 100;
+          if (pct > maxPct) {
+            anomalies.push(`${it.sku}: ${Math.round(pct)}% variance (${it.netQty > 0 ? '+' : ''}${it.netQty} vs Zoho SOH ${soh}) exceeds ${maxPct}% limit`);
+          }
+        }
+      }
+
+      if (maxBatchVal !== null && maxBatchVal > 0 && batchValue > maxBatchVal) {
+        anomalies.push(`Total batch value impact ₱${Math.round(batchValue).toLocaleString()} exceeds ₱${Math.round(maxBatchVal).toLocaleString()} limit`);
+      }
+
+      // Repeat-offender check: same SKU & warehouse adjusted >= repeatMax times in last N days
+      if (!isPair && repeatMax !== null && repeatMax > 1 && repeatDays > 0 && effectiveItems.length) {
+        const others = await relatedRequests(rctx, {
+          table: 'ia_requests',
+          linesTable: 'ia_lines',
+          itemIds: effectiveItems.map((it) => it.item_id),
+          statuses: LIVE_STATUSES,
+          since: time.daysAgo(repeatDays),
+        });
+        const sameWh = others.filter((o) => String(o.warehouse_id) === String(rctx.request.warehouse_id));
+        const countsByItem = new Map();
+        for (const o of sameWh) {
+          const seenInReq = new Set();
+          for (const ol of o.lines || []) {
+            const id = String(ol.item_id);
+            if (!seenInReq.has(id)) {
+              seenInReq.add(id);
+              countsByItem.set(id, (countsByItem.get(id) || 0) + 1);
+            }
+          }
+        }
+        for (const it of effectiveItems) {
+          const prior = countsByItem.get(it.item_id) || 0;
+          if (prior + 1 >= repeatMax) {
+            anomalies.push(`${it.sku}: repeat adjustment (${prior} prior live adjustment${prior === 1 ? '' : 's'} at this warehouse in the last ${repeatDays} days)`);
+          }
+        }
+      }
+
+      if (anomalies.length) {
+        return needsApproval(`Manual review needed: ${anomalies.join('; ')}.`, { anomalies, batch_value: batchValue, checked });
+      }
+      return pass('Value, percentage, wipeout, repeat and drift checks all clean', { batch_value: batchValue, checked });
     },
   },
   {

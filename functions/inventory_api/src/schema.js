@@ -77,6 +77,7 @@ const SCHEMA = {
       decision_notes: ['text', 'Rejection reason'],
       finding_id: ['varchar', 'Finding ROWID when this is a corrective IA'],
       idempotency_key: ['varchar', 'Optional idempotency key for automated requests (e.g. from Inventory Count)'],
+      source_flags: ['varchar', 'Optional comma-separated source metadata (e.g. cycle_count,drifted)'],
       zoho_adjustment_id: ['varchar', 'Zoho inventory_adjustment_id'],
       last_check: ['text', 'Last guardrail summary (JSON)'],
       last_error: ['text', 'Last push/verify error'],

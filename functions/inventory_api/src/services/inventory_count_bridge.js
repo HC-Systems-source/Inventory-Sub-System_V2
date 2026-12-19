@@ -338,9 +338,11 @@ async function createIaFromCount(ctx, body = {}) {
     submit: false,
   });
 
+  const hasDrifted = body.has_drifted_lines === true || rawLines.some((l) => l && l.drifted === true);
+  const sourceFlags = hasDrifted ? 'cycle_count,drifted' : 'cycle_count';
   const requestId = String(saved.request.ROWID);
   try {
-    await ctx.db.update('ia_requests', requestId, { idempotency_key: idempotencyKey });
+    await ctx.db.update('ia_requests', requestId, { idempotency_key: idempotencyKey, source_flags: sourceFlags });
   } catch (e) {
     // Concurrent duplicate request race: another caller claimed the same idempotency_key between
     // our initial SELECT and this UPDATE. Clean up our orphan DRAFT and return the winner.
@@ -379,6 +381,7 @@ async function createIaFromCount(ctx, body = {}) {
     request_no: finalDetail.request.request_no,
     status: finalDetail.request.status,
     submitted: wantAutoSubmit,
+    auto_approved: ['APPROVED', 'PUSHED', 'VERIFIED'].includes(finalDetail.request.status),
     deferred_submit: body.submit === true && !wantAutoSubmit,
     line_count: resolvedLines.length,
     unresolved_lines: unresolved,

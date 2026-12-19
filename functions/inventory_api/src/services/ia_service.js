@@ -2,9 +2,115 @@
 // Module 1 — Inventory Adjustment (architecture Section 7).
 const { makeService } = require('./requests');
 const { rules } = require('../guardrails/ia_rules');
-const { q } = require('../lib/db');
+const { q, inList } = require('../lib/db');
 const time = require('../lib/time');
 const { boolSetting } = require('../lib/settings');
+const { conflict } = require('../lib/errors');
+const { OPEN_FINDING } = require('../guardrails/common');
+const findings = require('./findings_service');
+
+const IA_GUARDRAIL_BLOCKED = 'IA_GUARDRAIL_BLOCKED';
+const IA_GUARDRAIL_REVIEW = 'IA_GUARDRAIL_REVIEW';
+const ALL_IA_FINDING_TYPES = [IA_GUARDRAIL_BLOCKED, IA_GUARDRAIL_REVIEW];
+const iaGuardrailKey = (type, requestRowId) => `${type}|IA_REQUEST|${requestRowId}`;
+
+function newestFinding(rows) {
+  return rows.slice().sort((a, b) => String(b.resolved_at || b.last_seen || '').localeCompare(String(a.resolved_at || a.last_seen || ''))
+    || (String(b.ROWID).length - String(a.ROWID).length)
+    || String(b.ROWID).localeCompare(String(a.ROWID)))[0] || null;
+}
+
+async function autoResolveRow(ctx, row, note) {
+  if (!row || !OPEN_FINDING.includes(row.status)) return;
+  await ctx.db.update('findings', row.ROWID, { status: 'RESOLVED', resolved_at: time.now() });
+  await findings.addAction(ctx, row, 'AUTO_RESOLVED', note);
+}
+
+// Mirrors Transfer Order Findings routing: whenever an Inventory Adjustment is
+// blocked or flagged for manual review (high value, large %, wipeout, repeat,
+// drifted count, or guardrail flag), open/update an entry in IA Findings Inbox
+// and auto-resolve it once cleared or approved.
+async function syncGuardrailFindings(ctx, request, lines, check, { isResubmit = false } = {}) {
+  const s = await ctx.settings();
+  if (!boolSetting(s, 'ia_route_to_findings')) return;
+  const results = (check && check.results) || [];
+  const blocked = results.filter((r) => r.outcome === 'BLOCK');
+  const reviews = results.filter((r) => r.outcome === 'NEEDS_APPROVAL' || r.outcome === 'FLAG');
+  const blockedKey = iaGuardrailKey(IA_GUARDRAIL_BLOCKED, request.ROWID);
+  const reviewKey = iaGuardrailKey(IA_GUARDRAIL_REVIEW, request.ROWID);
+  const existing = await ctx.db.queryAll('findings', `dedup_key IN ${inList([blockedKey, reviewKey])}`);
+  const blockedRow = newestFinding(existing.filter((e) => e.dedup_key === blockedKey));
+  const reviewRow = newestFinding(existing.filter((e) => e.dedup_key === reviewKey));
+  const firstSku = (lines && lines[0] && lines[0].sku) || '';
+  const toFlag = [];
+
+  if (blocked.length) {
+    toFlag.push({
+      dedup_key: blockedKey,
+      module: 'IA',
+      finding_type: IA_GUARDRAIL_BLOCKED,
+      reference_type: 'IA_REQUEST',
+      reference_id: String(request.ROWID),
+      reference_no: request.request_no,
+      sku: firstSku,
+      item_id: '',
+      warehouse_id: String(request.warehouse_id || ''),
+      evidence: JSON.stringify({
+        stage: 'guardrail',
+        outcome: 'BLOCK',
+        rules: blocked.map((r) => ({ rule_id: r.rule_id, name: r.name, outcome: r.outcome, message: r.message })),
+        message: blocked.map((r) => `${r.rule_id}: ${r.message}`).join(' | '),
+      }),
+      suggested_action: 'Blocked by Inventory Adjustment guardrail(s) — fix the conflict (e.g. use Transfer Order, clear SO/PO/TO, or fix item setup) and resubmit.',
+      blocks_sku: false,
+    });
+    await autoResolveRow(ctx, reviewRow, `${request.request_no} is currently blocked by another guardrail.`);
+  } else {
+    await autoResolveRow(ctx, blockedRow, `${request.request_no} guardrail block is now cleared.`);
+    if (reviews.length) {
+      const alreadyVerified = !isResubmit
+        && reviewRow
+        && ['RESOLVED', 'RESOLVED_VERIFIED'].includes(reviewRow.status)
+        && String(reviewRow.resolved_at || '') >= String(request.submitted_at || '');
+      if (!alreadyVerified) {
+        toFlag.push({
+          dedup_key: reviewKey,
+          module: 'IA',
+          finding_type: IA_GUARDRAIL_REVIEW,
+          reference_type: 'IA_REQUEST',
+          reference_id: String(request.ROWID),
+          reference_no: request.request_no,
+          sku: firstSku,
+          item_id: '',
+          warehouse_id: String(request.warehouse_id || ''),
+          evidence: JSON.stringify({
+            stage: 'guardrail',
+            outcome: check.needsApproval ? 'NEEDS_APPROVAL' : 'FLAG',
+            rules: reviews.map((r) => ({ rule_id: r.rule_id, name: r.name, outcome: r.outcome, message: r.message })),
+            message: reviews.map((r) => `${r.rule_id}: ${r.message}`).join(' | '),
+          }),
+          suggested_action: 'Approver: manually verify the flagged variance/risk and resolve this finding to approve and push the Inventory Adjustment to Zoho.',
+          blocks_sku: false,
+        });
+      }
+    } else {
+      await autoResolveRow(ctx, reviewRow, `${request.request_no} now passes all Inventory Adjustment guardrails.`);
+    }
+  }
+
+  if (toFlag.length) {
+    await findings.ingest(ctx, { run_id: `IA-GUARDRAIL-${request.ROWID}-${Date.now()}`, findings: toFlag });
+  }
+}
+
+async function closeOpenFindings(ctx, request, { types = ALL_IA_FINDING_TYPES, note = '' } = {}) {
+  const rows = await ctx.db.queryAll('findings', `reference_type = 'IA_REQUEST' AND reference_id = ${q(request.ROWID)}`);
+  for (const r of rows) {
+    if (types.includes(r.finding_type) && OPEN_FINDING.includes(r.status)) {
+      await autoResolveRow(ctx, r, note || `${request.request_no} closed.`);
+    }
+  }
+}
 
 const str = (v, max = 255) => String(v === undefined || v === null ? '' : v).trim().slice(0, max);
 const day = (v) => (/^\d{4}-\d{2}-\d{2}/.test(String(v || '')) ? String(v).slice(0, 10) : '');
@@ -44,6 +150,51 @@ const service = makeService({
   table: 'ia_requests',
   linesTable: 'ia_lines',
   rules,
+  onGuardrailsEvaluated: syncGuardrailFindings,
+  onApproved: (ctx, request, approverName) => closeOpenFindings(ctx, request, {
+    note: `${request.request_no} approved by ${approverName}.`,
+  }),
+  onClosed: (ctx, request, reason) => closeOpenFindings(ctx, request, { note: reason }),
+  async extraDetail(ctx, request) {
+    const rows = await ctx.db.queryAll('findings', `reference_type = 'IA_REQUEST' AND reference_id = ${q(request.ROWID)}`);
+    const byId = new Map(rows.map((f) => [String(f.ROWID), f]));
+    let findingHistory = [];
+    if (rows.length) {
+      const fids = rows.map((f) => String(f.ROWID));
+      const actions = await ctx.db.queryAll('finding_actions', `finding_id IN ${inList(fids)}`);
+      findingHistory = actions
+        .filter((a) => ['RESOLVED', 'AUTO_RESOLVED'].includes(a.action))
+        .map((a) => {
+          const f = byId.get(String(a.finding_id)) || {};
+          return {
+            finding_id: String(a.finding_id),
+            finding_type: f.finding_type || '',
+            sku: f.sku || '',
+            status: f.status || '',
+            action: a.action,
+            user_name: a.user_name || '',
+            notes: a.notes || '',
+            action_at: a.action_at || '',
+          };
+        })
+        .sort((a, b) => String(a.action_at || '').localeCompare(String(b.action_at || '')));
+    }
+    return {
+      open_findings: rows
+        .filter((f) => OPEN_FINDING.includes(f.status))
+        .map((f) => ({ ROWID: f.ROWID, finding_type: f.finding_type, sku: f.sku || '', status: f.status })),
+      finding_history: findingHistory,
+    };
+  },
+  async beforeApprove(ctx, request, lines, { isAuto = false, viaFinding = false } = {}) {
+    if (!isAuto && !viaFinding) {
+      const openF = (await ctx.db.queryAll('findings', `reference_type = 'IA_REQUEST' AND reference_id = ${q(request.ROWID)}`))
+        .filter((f) => OPEN_FINDING.includes(f.status) && ALL_IA_FINDING_TYPES.includes(f.finding_type));
+      if (openF.length) {
+        throw conflict('This Inventory Adjustment is in IA Findings — an Approver must review and resolve the open finding in IA Findings Inbox to approve it.');
+      }
+    }
+  },
   normalizeHeader: (b) => ({
     warehouse_id: str(b.warehouse_id),
     reason_code: str(b.reason_code),

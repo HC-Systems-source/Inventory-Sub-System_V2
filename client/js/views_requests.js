@@ -1005,10 +1005,16 @@
     // Least destructive on the left, the main action on the right.
     const metaSet = (S.meta && S.meta.settings) || {};
     const allowSelf = !!metaSet.allow_self_approval;
-    const openFindings = (mod === 'to' && Array.isArray(d.open_findings)) ? d.open_findings : [];
-    const openDispatchF = openFindings.filter((f) => ['TO_PHOTO_DISPATCH_MISMATCH', 'TO_GUARDRAIL_REVIEW', 'TO_GUARDRAIL_BLOCKED'].includes(f.finding_type));
-    const openRecvF = openFindings.filter((f) => f.finding_type === 'TO_PHOTO_RECEIVING_MISMATCH');
+    const openFindings = Array.isArray(d.open_findings) ? d.open_findings : [];
+    const openDispatchF = mod === 'to'
+      ? openFindings.filter((f) => ['TO_PHOTO_DISPATCH_MISMATCH', 'TO_GUARDRAIL_REVIEW', 'TO_GUARDRAIL_BLOCKED'].includes(f.finding_type))
+      : [];
+    const openRecvF = mod === 'to' ? openFindings.filter((f) => f.finding_type === 'TO_PHOTO_RECEIVING_MISMATCH') : [];
+    const openIaF = mod === 'ia'
+      ? openFindings.filter((f) => ['IA_GUARDRAIL_REVIEW', 'IA_GUARDRAIL_BLOCKED'].includes(f.finding_type))
+      : [];
     const hideToApprove = mod === 'to' && (openDispatchF.length > 0 || (metaSet.to_auto_approve && metaSet.to_require_dispatch_check));
+    const hideIaApprove = mod === 'ia' && openIaF.length > 0;
     const hideToConfirmReceipt = mod === 'to' && (openRecvF.length > 0 || !!metaSet.to_require_receiving_check);
     const canDelete = has('ADMIN') || !!(S.me && S.me.can_delete_requests);
     const sysOwned = String(r.submitter_id) === 'SYSTEM_INV_COUNT' && (has('REQUESTER') || has('RESOLVER'));
@@ -1020,7 +1026,7 @@
     if (canDelete && r.status === 'PENDING_APPROVAL') btn.push('<button class="btn btn-danger" data-a="delete">Delete</button>');
     if (has('APPROVER') && (!mine || allowSelf) && r.status === 'PENDING_APPROVAL') {
       btn.push('<button class="btn btn-danger" data-a="reject">Reject…</button>');
-      if (!hideToApprove) btn.push('<button class="btn btn-ok" data-a="approve">Approve</button>');
+      if (!hideToApprove && !hideIaApprove) btn.push('<button class="btn btn-ok" data-a="approve">Approve</button>');
     }
     // Editing while PENDING_APPROVAL pulls it out of the approval queue (back to DRAFT) until resubmitted.
     if (canEdit && ['DRAFT', 'BLOCKED', 'PENDING_APPROVAL'].includes(r.status)) btn.push(`<a class="btn" href="#/${mod}/edit/${r.ROWID}">Edit &amp; resubmit</a>`);
@@ -1038,7 +1044,9 @@
     }
     const back = mine ? [`#/${mod}/mine`, `My ${NAMES[mod]}s`] : (r.status === 'PENDING_APPROVAL' && has('APPROVER') ? [`#/${mod}/approval`, 'Approval Queue'] : [`#/${mod}/all`, `All ${NAMES[mod]}s`]);
     const findingsBanner = openFindings.length
-      ? `<div class="alert warn"><b>Open in TO Findings:</b> ${openFindings.map((f) => `<a href="#/finding/${esc(f.ROWID)}"><b>#${esc(String(f.ROWID).slice(-6))} (${esc(nice(f.finding_type))})</b></a>`).join(', ')} — ${r.status === 'PENDING_APPROVAL' ? 'an Approver must resolve the open finding(s) in Findings to approve and send this Transfer Order to Zoho.' : (['PUSHED', 'RECEIPT_REVIEW'].includes(r.status) ? 'an Approver must resolve the open receiving finding in Findings to mark this Transfer Order as Transferred.' : 'review and resolve in Findings.')}</div>`
+      ? (mod === 'ia'
+        ? `<div class="alert warn"><b>Open in IA Findings:</b> ${openFindings.map((f) => `<a href="#/finding/${esc(f.ROWID)}"><b>#${esc(String(f.ROWID).slice(-6))} (${esc(nice(f.finding_type))})</b></a>`).join(', ')} — ${r.status === 'PENDING_APPROVAL' ? 'an Approver must review and resolve the open finding in IA Findings to approve and write this Inventory Adjustment to Zoho.' : 'review the guardrail block and resubmit once fixed.'}</div>`
+        : `<div class="alert warn"><b>Open in TO Findings:</b> ${openFindings.map((f) => `<a href="#/finding/${esc(f.ROWID)}"><b>#${esc(String(f.ROWID).slice(-6))} (${esc(nice(f.finding_type))})</b></a>`).join(', ')} — ${r.status === 'PENDING_APPROVAL' ? 'an Approver must resolve the open finding(s) in Findings to approve and send this Transfer Order to Zoho.' : (['PUSHED', 'RECEIPT_REVIEW'].includes(r.status) ? 'an Approver must resolve the open receiving finding in Findings to mark this Transfer Order as Transferred.' : 'review and resolve in Findings.')}</div>`)
       : '';
 
     setView(`${pageHead(`${esc(r.request_no)} ${pill(r.status, toLabel(mod, r.status))}`, { back, actions: btn.join('') })}

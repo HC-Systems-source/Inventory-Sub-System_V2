@@ -35,6 +35,8 @@ r.get('/meta', wrap(async (req, res) => {
       to_create_mode: s.to_create_mode,
       flag_mode: s.flag_mode,
       ia3_qty_threshold: s.ia3_qty_threshold,
+      ia_auto_approve: boolSetting(s, 'ia_auto_approve'),
+      ia_route_to_findings: boolSetting(s, 'ia_route_to_findings'),
       allow_self_approval: boolSetting(s, 'allow_self_approval'),
       to_auto_approve: boolSetting(s, 'to_auto_approve'),
       to_require_dispatch_check: boolSetting(s, 'to_require_dispatch_check'),

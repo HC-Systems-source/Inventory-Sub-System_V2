@@ -21,6 +21,8 @@ const TO_APPROVAL_FINDING_TYPES = [
   'TO_GUARDRAIL_REVIEW',
 ];
 const TO_REQUEST_FINDING_TYPES = [...TO_APPROVAL_FINDING_TYPES, 'TO_GUARDRAIL_BLOCKED'];
+const IA_APPROVAL_FINDING_TYPES = ['IA_GUARDRAIL_REVIEW'];
+const IA_REQUEST_FINDING_TYPES = [...IA_APPROVAL_FINDING_TYPES, 'IA_GUARDRAIL_BLOCKED'];
 
 function requireResolver(ctx) {
   if (!ctx.has('RESOLVER') && !ctx.has('ADMIN')) throw forbidden('Only Resolvers can work findings.');
@@ -30,6 +32,12 @@ function requireCanWorkFinding(ctx, f) {
   if (f && f.reference_type === 'TO_REQUEST' && TO_REQUEST_FINDING_TYPES.includes(f.finding_type)) {
     if (!ctx.has('APPROVER') && !ctx.has('RESOLVER') && !ctx.has('ADMIN')) {
       throw forbidden('Only Approvers or Resolvers can work Transfer Order findings.');
+    }
+    return;
+  }
+  if (f && f.reference_type === 'IA_REQUEST' && IA_REQUEST_FINDING_TYPES.includes(f.finding_type)) {
+    if (!ctx.has('APPROVER') && !ctx.has('RESOLVER') && !ctx.has('ADMIN')) {
+      throw forbidden('Only Approvers or Resolvers can work Inventory Adjustment findings.');
     }
     return;
   }
@@ -106,6 +114,9 @@ async function resolve(ctx, findingId, notes) {
   const isToApprovalFinding = f.reference_type === 'TO_REQUEST'
     && f.reference_id
     && TO_APPROVAL_FINDING_TYPES.includes(f.finding_type);
+  const isIaApprovalFinding = f.reference_type === 'IA_REQUEST'
+    && f.reference_id
+    && IA_APPROVAL_FINDING_TYPES.includes(f.finding_type);
 
   if (isToApprovalFinding) {
     if (!ctx.has('APPROVER')) {
@@ -124,6 +135,15 @@ async function resolve(ctx, findingId, notes) {
         throw forbidden('You cannot confirm your own receipt claim.');
       }
     }
+  } else if (isIaApprovalFinding) {
+    if (!ctx.has('APPROVER')) {
+      throw forbidden('Only an Approver can resolve and approve an Inventory Adjustment finding.');
+    }
+    const iaReq = await ctx.db.get('ia_requests', f.reference_id);
+    const allowSelf = boolSetting(await ctx.settings(), 'allow_self_approval');
+    if (iaReq && !allowSelf && String(iaReq.submitter_id) === String(ctx.user.id)) {
+      throw forbidden('You cannot approve an Inventory Adjustment you submitted yourself.');
+    }
   } else {
     requireCanWorkFinding(ctx, f);
   }
@@ -131,13 +151,30 @@ async function resolve(ctx, findingId, notes) {
   await ctx.db.update('findings', f.ROWID, { status: 'RESOLVED', resolved_at: time.now(), assigned_to: f.assigned_to || ctx.user.name });
   await addAction(ctx, f, 'RESOLVED', notes);
 
-  // Resolving a TO finding by an Approver advances the Transfer Order once BOTH
-  // guardrails and Jev photo verification have passed (or been verified/resolved):
-  // - Dispatch photo mismatch -> approve & push TO to Zoho (if guardrails also pass/verified)
-  // - Guardrail review flag -> approve & push TO to Zoho (if Jev dispatch check also cleared)
-  // - Receiving photo mismatch -> mark the in-transit TO as Transferred in Zoho
   let toAutoApproved = null;
   let toAutoTransferred = null;
+  let iaAutoApproved = null;
+  if (isIaApprovalFinding) {
+    const label = f.reference_no || `IA #${f.reference_id}`;
+    try {
+      const ia = require('./ia_service');
+      iaAutoApproved = await ia.tryAutoApprove(ctx, f.reference_id, {
+        findingId: f.ROWID,
+        approverId: ctx.user.id,
+        approverName: ctx.user.name,
+        guardrailResolved: true,
+      });
+      if (iaAutoApproved === 'verified' || iaAutoApproved === 'pushed') {
+        await addAction(ctx, f, 'IA_APPROVED_ON_RESOLVE', `${label} verified — Inventory Adjustment was approved and sent to Zoho (${iaAutoApproved}).`);
+      } else if (iaAutoApproved === 'blocked') {
+        await addAction(ctx, f, 'IA_BLOCKED_ON_RESOLVE', `${label} was blocked by a guardrail during pre-push re-check.`);
+      } else if (iaAutoApproved) {
+        await addAction(ctx, f, 'IA_APPROVE_ATTEMPTED', `${label} approval ended with status "${iaAutoApproved}".`);
+      }
+    } catch (e) {
+      await addAction(ctx, f, 'IA_APPROVE_FAILED', `Could not approve ${label}: ${e.message}`);
+    }
+  }
   if (isToApprovalFinding) {
     const label = f.reference_no || `TO #${f.reference_id}`;
     if (f.finding_type === 'TO_PHOTO_DISPATCH_MISMATCH') {
@@ -208,6 +245,7 @@ async function resolve(ctx, findingId, notes) {
     ...(await detail(ctx, f.ROWID)),
     to_auto_approved: toAutoApproved,
     to_auto_transferred: toAutoTransferred,
+    ia_auto_approved: iaAutoApproved,
   };
 }
 

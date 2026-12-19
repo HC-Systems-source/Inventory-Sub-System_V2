@@ -4,7 +4,7 @@
 
   const TITLES = { IA: 'IA Findings Inbox', TO: 'TO Findings Inbox', PO: 'Purchase Order Findings', SR: 'Sales Return Findings', SO: 'Sales Order Findings' };
   const HELP = {
-    IA: 'Physical-stock findings from Balance Audit. Findings marked LOCK block adjustments and transfers for that SKU until resolved.',
+    IA: 'Physical-stock findings from Balance Audit and Inventory Adjustments flagged or blocked for manual verification. Findings marked LOCK block adjustments and transfers for that SKU until resolved.',
     TO: 'Transfer-related findings.',
     PO: 'Incomplete Purchase Orders found by Balance Audit: received with no Bill (create a draft Bill), not received, or pre-order overdue.',
     SR: 'Incomplete Sales Returns found by Balance Audit: no Credit Note (create a draft Credit Note) or Credit Note quantity mismatch.',
@@ -73,18 +73,23 @@
     const toApprovalTypes = ['TO_PHOTO_DISPATCH_MISMATCH', 'TO_PHOTO_RECEIVING_MISMATCH', 'TO_GUARDRAIL_REVIEW'];
     const isToApproval = f.reference_type === 'TO_REQUEST' && toApprovalTypes.includes(f.finding_type);
     const isToReq = f.reference_type === 'TO_REQUEST' && [...toApprovalTypes, 'TO_GUARDRAIL_BLOCKED'].includes(f.finding_type);
+    const isIaApproval = f.reference_type === 'IA_REQUEST' && f.finding_type === 'IA_GUARDRAIL_REVIEW';
+    const isIaReq = f.reference_type === 'IA_REQUEST' && ['IA_GUARDRAIL_REVIEW', 'IA_GUARDRAIL_BLOCKED'].includes(f.finding_type);
     const resolver = has('RESOLVER') || has('ADMIN');
-    const canWork = isToReq ? (has('APPROVER') || resolver) : resolver;
-    const canResolve = isToApproval ? has('APPROVER') : canWork;
+    const canWork = (isToReq || isIaReq) ? (has('APPROVER') || resolver) : resolver;
+    const canResolve = (isToApproval || isIaApproval) ? has('APPROVER') : canWork;
 
     // Least destructive on the left, the main action on the right.
     const btns = [];
     if (f.reference_type === 'TO_REQUEST' && f.reference_id) {
       btns.push(`<a class="btn btn-ghost" href="#/to/${esc(f.reference_id)}">Open Transfer Order</a>`);
     }
+    if (f.reference_type === 'IA_REQUEST' && f.reference_id) {
+      btns.push(`<a class="btn btn-ghost" href="#/ia/${esc(f.reference_id)}">Open Inventory Adjustment</a>`);
+    }
     if (open && canWork) {
       // Only a Resolver can start a corrective request (it still runs every guardrail).
-      if (has('RESOLVER') && !isToReq && f.module !== 'SO' && (['IA', 'TO'].includes(f.module) || f.item_id)) {
+      if (has('RESOLVER') && !isToReq && !isIaReq && f.module !== 'SO' && (['IA', 'TO'].includes(f.module) || f.item_id)) {
         btns.push(`<a class="btn btn-ghost" href="#/ia/new/f/${f.ROWID}">Start corrective IA</a>`, `<a class="btn btn-ghost" href="#/to/new/f/${f.ROWID}">Start corrective TO</a>`);
       }
       if (f.finding_type === 'PO_RECEIVED_NO_BILL' && !f.zoho_draft_id) btns.push('<button class="btn" data-a="draft-bill">Create Draft Bill</button>');
@@ -92,10 +97,14 @@
       if (canResolve) {
         const resolveBtnLabel = f.finding_type === 'TO_PHOTO_DISPATCH_MISMATCH' || f.finding_type === 'TO_GUARDRAIL_REVIEW'
           ? 'Resolve & approve TO…'
-          : (f.finding_type === 'TO_PHOTO_RECEIVING_MISMATCH' ? 'Resolve & mark Transferred…' : 'Resolve…');
+          : (f.finding_type === 'TO_PHOTO_RECEIVING_MISMATCH'
+            ? 'Resolve & mark Transferred…'
+            : (isIaApproval ? 'Resolve & approve IA…' : 'Resolve…'));
         btns.push(`<button class="btn btn-ok" data-a="resolve">${resolveBtnLabel}</button>`);
       } else if (isToApproval) {
         btns.push('<span class="muted" style="align-self:center;font-size:12px">Only an Approver can resolve &amp; approve this TO</span>');
+      } else if (isIaApproval) {
+        btns.push('<span class="muted" style="align-self:center;font-size:12px">Only an Approver can resolve &amp; approve this IA</span>');
       }
     }
     const actions = d.actions.sort((a, b) => String(b.action_at || '').localeCompare(String(a.action_at || ''))) // newest first
@@ -109,7 +118,7 @@
         <dt>Type</dt><dd><b>${esc(nice(f.finding_type))}</b> · ${esc(f.module)} inbox</dd>
         ${f.module === 'PO' ? '' : `<dt>SKU</dt><dd>${esc(f.sku || '—')}</dd>`}
         <dt>Warehouse</dt><dd>${esc(whName(f.warehouse_id) || 'org-wide')}</dd>
-        <dt>Document</dt><dd>${f.reference_type === 'TO_REQUEST' && f.reference_id ? `<a href="#/to/${esc(f.reference_id)}"><b>${esc(f.reference_no || `TO #${f.reference_id}`)}</b></a>` : (f.reference_no ? esc(f.reference_no) : f.reference_id ? `${esc(f.reference_type)} ${esc(f.reference_id)}` : '—')}</dd>
+        <dt>Document</dt><dd>${f.reference_type === 'TO_REQUEST' && f.reference_id ? `<a href="#/to/${esc(f.reference_id)}"><b>${esc(f.reference_no || `TO #${f.reference_id}`)}</b></a>` : (f.reference_type === 'IA_REQUEST' && f.reference_id ? `<a href="#/ia/${esc(f.reference_id)}"><b>${esc(f.reference_no || `IA #${f.reference_id}`)}</b></a>` : (f.reference_no ? esc(f.reference_no) : f.reference_id ? `${esc(f.reference_type)} ${esc(f.reference_id)}` : '—'))}</dd>
         <dt>Assigned to</dt><dd>${esc(f.assigned_to || '—')}</dd>
         <dt>Zoho draft</dt><dd>${esc(f.zoho_draft_id || '—')}</dd>
         <dt>First seen</dt><dd>${dt(f.first_seen)}</dd>
@@ -174,14 +183,24 @@
             ? 'Resolving this finding (Approver only) verifies the guardrail flag and approves/sends the Transfer Order to Zoho once the Jev dispatch photo check is also cleared.'
             : (f.finding_type === 'TO_PHOTO_RECEIVING_MISMATCH'
               ? 'Resolving this finding (Approver only) confirms receipt and marks the Transfer Order as Transferred in Zoho.'
-              : (locked(f) ? 'Resolving lifts the SKU lock. The next Balance Audit run confirms it.' : 'The next Balance Audit run confirms it.')));
+              : (isIaApproval
+                ? 'Resolving this finding (Approver only) confirms the manual check and immediately approves and writes the Inventory Adjustment to Zoho (after pre-push guardrails).'
+                : (locked(f) ? 'Resolving lifts the SKU lock. The next Balance Audit run confirms it.' : 'The next Balance Audit run confirms it.'))));
         const okLabel = (f.finding_type === 'TO_PHOTO_DISPATCH_MISMATCH' || f.finding_type === 'TO_GUARDRAIL_REVIEW')
           ? 'Resolve & approve TO'
-          : (f.finding_type === 'TO_PHOTO_RECEIVING_MISMATCH' ? 'Resolve & mark Transferred' : 'Resolve');
+          : (f.finding_type === 'TO_PHOTO_RECEIVING_MISMATCH'
+            ? 'Resolve & mark Transferred'
+            : (isIaApproval ? 'Resolve & approve IA' : 'Resolve'));
         const notes = await ask({ title: `Resolve finding #${String(f.ROWID).slice(-6)}`, text: resolveText, input: 'Resolution notes (what was done)', required: true, okText: okLabel, okClass: 'btn-ok' });
         if (!notes) return;
         const res = await API.post(`/findings/${id}/resolve`, { notes });
-        if (res.to_auto_approved === 'pushed' || res.to_auto_approved === 'transferred') {
+        if (res.ia_auto_approved === 'verified' || res.ia_auto_approved === 'pushed') {
+          toast('Finding resolved — Inventory Adjustment approved and written to Zoho!');
+        } else if (res.ia_auto_approved === 'blocked') {
+          toast('Finding resolved — Inventory Adjustment was blocked by a pre-push guardrail.', true);
+        } else if (res.ia_auto_approved) {
+          toast('Finding resolved — Inventory Adjustment approved, check its page for Zoho push/verification status.', true);
+        } else if (res.to_auto_approved === 'pushed' || res.to_auto_approved === 'transferred') {
           toast('Finding resolved — Transfer Order approved and sent to Zoho!');
         } else if (res.to_auto_approved === 'waiting_jev') {
           toast('Guardrail verified & resolved — Transfer Order is still waiting for Jev dispatch photo verification.');

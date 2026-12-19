@@ -217,10 +217,13 @@ function makeService(def) {
       // stands in for that second person itself.
       await ctx.db.update(T, request.ROWID, { status: 'PENDING_APPROVAL', last_check: lastCheck });
       const s = await ctx.settings();
-      const autoApproved = def.type === 'TO'
+      const canAutoApproveTo = def.type === 'TO' && boolSetting(s, 'to_auto_approve');
+      const canAutoApproveIa = def.type === 'IA'
+        && boolSetting(s, 'ia_auto_approve')
+        && (!boolSetting(s, 'ia_auto_approve_cycle_only') || String(request.submitter_id) === 'SYSTEM_INV_COUNT');
+      const autoApproved = (canAutoApproveTo || canAutoApproveIa)
         && !check.needsApproval
         && !check.summary.flags.length
-        && boolSetting(s, 'to_auto_approve')
         && (await autoApprove(ctx, request.ROWID)) === true;
       if (!autoApproved) {
         const reasons = check.summary.approvals.length
@@ -263,7 +266,7 @@ function makeService(def) {
       outcome: viaFinding ? 'PASS' : 'AUTO_APPROVED', phase: 'APPROVAL',
       evidence: JSON.stringify(viaFinding
         ? { reason: `Approved automatically upon resolving Finding #${shortFid}`, finding_id: String(opts.findingId), approver_id: approverId, approver: approverName }
-        : { reason: 'to_auto_approve: every guardrail check passed clean' }),
+        : { reason: `${def.type.toLowerCase()}_auto_approve: every guardrail and risk check passed clean` }),
       user_id: viaFinding ? (approverId || 'system') : 'system', logged_at: time.now(),
     });
     await ctx.db.update(T, request.ROWID, { status: 'APPROVED', approver_id: approverId, approver_name: approverName, approved_at: time.now() });
@@ -278,13 +281,11 @@ function makeService(def) {
     return true;
   }
 
-  // Re-evaluates all SUBMIT guardrails for a PENDING_APPROVAL Transfer Order
-  // once its dispatch Jev photo check matches or an Approver resolves a TO
-  // finding: requires BOTH guardrails (clean or verified by an Approver in
-  // Findings) AND Jev dispatch check (MATCH or verified by an Approver in
-  // Findings) before approving and pushing to Zoho.
+  // Re-evaluates all SUBMIT guardrails for a PENDING_APPROVAL Transfer Order or
+  // Inventory Adjustment once its Findings are resolved by an Approver (or once
+  // TO dispatch Jev photo check matches), approving and pushing to Zoho cleanly.
   async function tryAutoApprove(ctx, requestId, opts = {}) {
-    if (def.type !== 'TO') return null;
+    if (def.type !== 'TO' && def.type !== 'IA') return null;
     const { request, lines } = await load(ctx, requestId);
     if (request.status !== 'PENDING_APPROVAL') return null;
 
@@ -310,7 +311,10 @@ function makeService(def) {
       }
     } else if (!approveOpts.findingId) {
       const s = await ctx.settings();
-      if (!boolSetting(s, 'to_auto_approve')) return null;
+      const autoFlag = def.type === 'IA'
+        ? (boolSetting(s, 'ia_auto_approve') && (!boolSetting(s, 'ia_auto_approve_cycle_only') || String(request.submitter_id) === 'SYSTEM_INV_COUNT'))
+        : boolSetting(s, 'to_auto_approve');
+      if (!autoFlag) return null;
     }
 
     const ok = await autoApprove(ctx, request.ROWID, approveOpts);

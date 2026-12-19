@@ -366,6 +366,55 @@ async function investigateSr(ctx, f, facts) {
   return { conclusion: 'The return was received and has an invoice but no credit note. Create the draft credit note for the returned quantity; accounting finalizes it in Zoho.', action: { kind: 'DRAFT_CREDIT_NOTE', label: 'Create Draft Credit Note' } };
 }
 
+// ---- Inventory Adjustment request findings (guardrails & risk/anomaly checks) ----
+async function investigateIaRequest(ctx, f, facts) {
+  const iaReq = await ctx.db.get('ia_requests', f.reference_id);
+  if (!iaReq) {
+    return {
+      conclusion: 'The linked Inventory Adjustment no longer exists. You can resolve this finding.',
+      action: { kind: 'RESOLVE', label: 'Resolve the finding', note: 'Linked Inventory Adjustment was removed.' },
+    };
+  }
+  const whs = await activeWarehouses(ctx);
+  const whName = (id) => (whs.find((w) => String(w.zoho_warehouse_id) === String(id)) || {}).name || id;
+  const lines = await ctx.db.queryAll('ia_lines', `request_id = ${q(iaReq.ROWID)}`);
+  facts.push({ label: 'Inventory Adjustment', value: `${iaReq.request_no || `IA #${iaReq.ROWID}`} · ${iaReq.status}` });
+  facts.push({ label: 'Warehouse', value: whName(iaReq.warehouse_id) || '—' });
+  facts.push({ label: 'Submitted by', value: iaReq.submitter_name || '—' });
+  if (iaReq.reference_no) facts.push({ label: 'Reference', value: iaReq.reference_no });
+  if (lines.length) {
+    facts.push({
+      label: 'Adjustment lines',
+      table: {
+        columns: ['SKU', 'Item', 'Qty'],
+        rows: lines.map((l) => [l.sku || l.item_id, l.item_name || '—', `${Number(l.qty) > 0 ? '+' : ''}${l.qty}`]),
+      },
+    });
+  }
+  if (['VERIFIED', 'PUSHED', 'CANCELLED', 'REJECTED'].includes(iaReq.status)) {
+    return {
+      conclusion: `${iaReq.request_no} is already ${iaReq.status}. Open the Inventory Adjustment to confirm or resolve this finding.`,
+      action: { kind: 'OPEN', label: 'Open Inventory Adjustment', link: `#/ia/${iaReq.ROWID}` },
+    };
+  }
+  if (f.finding_type === 'IA_GUARDRAIL_BLOCKED') {
+    return {
+      conclusion: `${iaReq.request_no} was blocked by one or more Inventory Adjustment guardrails (such as disguised transfer, committed sales order, in-transit transfer, or item/bin setup). Fix the underlying issue or edit the adjustment and resubmit — this finding closes automatically once all blocks are cleared.`,
+      action: { kind: 'OPEN', label: 'Open Inventory Adjustment', link: `#/ia/${iaReq.ROWID}` },
+    };
+  }
+  if (f.finding_type === 'IA_GUARDRAIL_REVIEW') {
+    return {
+      conclusion: `${iaReq.request_no} passed all blocking guardrails but triggered an automated manual-review check (value/quantity limit, variance %, sudden zero/wipeout, repeat adjustment, missing unit cost, or stock drift during count). An Approver (not the submitter) verifying and resolving this finding will immediately approve and push the adjustment to Zoho.`,
+      action: { kind: 'OPEN', label: 'Open Inventory Adjustment', link: `#/ia/${iaReq.ROWID}` },
+    };
+  }
+  return {
+    conclusion: `Review ${iaReq.request_no} and resolve this finding once verified.`,
+    action: { kind: 'OPEN', label: 'Open Inventory Adjustment', link: `#/ia/${iaReq.ROWID}` },
+  };
+}
+
 // ---- Transfer Order request findings (guardrails & Jev photo checks) ----
 async function investigateToRequest(ctx, f, facts) {
   const toReq = await ctx.db.get('to_requests', f.reference_id);
@@ -443,7 +492,8 @@ async function investigate(ctx, findingId) {
   if (!OPEN_FINDING.includes(f.status)) return { ...out, conclusion: `This finding is ${f.status.replace(/_/g, ' ').toLowerCase()}. Nothing is left to do.` };
   try {
     let r;
-    if (f.reference_type === 'TO_REQUEST' && f.reference_id) r = await investigateToRequest(ctx, f, facts);
+    if (f.reference_type === 'IA_REQUEST' && f.reference_id) r = await investigateIaRequest(ctx, f, facts);
+    else if (f.reference_type === 'TO_REQUEST' && f.reference_id) r = await investigateToRequest(ctx, f, facts);
     else if (f.reference_type === 'PO' && f.reference_id) r = await investigatePo(ctx, f, facts);
     else if (f.reference_type === 'SR' && f.reference_id) r = await investigateSr(ctx, f, facts);
     else if (f.item_id) r = await investigateItem(ctx, f, facts);
