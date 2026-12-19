@@ -720,12 +720,31 @@
     return `<div style="margin-top:6px"><img src="data:${esc(r.receipt_photo_mime || 'image/jpeg')};base64,${r.receipt_photo_b64}" style="max-width:220px;max-height:220px;border-radius:8px" alt="Receipt photo"></div>`;
   }
 
-  // Plain-English milestones built from timestamps, Jev photo checks, and
-  // linked Finding resolutions — distinct from Checks (guardrail results) and
-  // What happened in Zoho (the push/verify log), this is "what happened, when".
-  function timelineSection(r, mod, audit, photoData, findingHistory) {
+  const IA_RULE_LABEL = {
+    'IA-FORM': 'Form & picklist completeness',
+    'IA-2': 'Reason code & reference',
+    'IA-6': 'Warehouse bin requirement',
+    'IA-5': 'Repaint / variant pair',
+    'SKU-LOCK': 'SKU lock status',
+    'IA-1': 'Disguised transfer check',
+    'IA-4-PENDING': 'Duplicate pending adjustment',
+    'IA-5-PO': 'Repaint SKU open PO',
+    'IA-8-ITEM': 'Zoho item & bin tracking setup',
+    'IA-9-STOCK': 'Zoho stock, committed SO & incoming PO',
+    'IA-10-PO': 'Open purchase order coverage',
+    'IA-11-TO': 'In-transit transfer order check',
+    'IA-12-SO': 'Open sales order & unshipped package',
+    'IA-4-RECENT': '24-hour repeat adjustment',
+    'IA-3': 'Write-down & quantity threshold',
+    'IA-13-RISK': 'Risk & anomaly check (value, %, wipeout, repeat, drift)',
+  };
+
+  // Plain-English milestones built from timestamps, automation guardrail runs,
+  // Jev photo checks, linked Findings, and Zoho push/verify events.
+  function timelineSection(r, mod, audit, photoData, findingHistory, pushes) {
     const items = [];
     const history = Array.isArray(findingHistory) ? findingHistory : [];
+    const sortedAudit = (audit || []).slice().sort(byRow);
     const pct = (v) => `${Math.round((Number(v) || 0) * 100)}%`;
     const findResolutionNote = (labelStr) => {
       const m = String(labelStr || '').match(/via Finding #(\d+)/i);
@@ -735,10 +754,19 @@
       return hits.length ? hits[hits.length - 1].notes : '';
     };
 
-    if (r.created_at) items.push({ at: r.created_at, order: 10, outcome: 'OK', text: `Created by ${r.submitter_name}` });
+    if (r.created_at) {
+      let createSub = '';
+      if (mod === 'ia' && String(r.submitter_id) === 'SYSTEM_INV_COUNT') {
+        const flags = String(r.source_flags || '').toLowerCase().split(',').map((s) => s.trim()).filter(Boolean);
+        createSub = flags.includes('drifted')
+          ? 'Automated batch from Inventory Count · Stock moved in Zoho during count (drifted)'
+          : 'Automated batch from Inventory Count';
+      }
+      items.push({ at: r.created_at, order: 10, outcome: 'OK', text: `Created by ${r.submitter_name}`, sub: createSub });
+    }
     // Every edit is logged (rule_id EDIT in the same audit log Checks reads), so
     // a request edited more than once shows every edit, not just the last.
-    (audit || []).filter((a) => a.rule_id === 'EDIT').forEach((a) => {
+    sortedAudit.filter((a) => a.rule_id === 'EDIT').forEach((a) => {
       const ev = parsed(a.evidence);
       const factsObj = { ...(ev.changed || {}), ...(ev.lines && ev.lines.length ? { lines: ev.lines } : {}) };
       items.push({
@@ -748,6 +776,89 @@
       });
     });
     if (r.submitted_at) items.push({ at: r.submitted_at, order: 30, outcome: 'OK', text: `Submitted for approval by ${r.submitter_name}` });
+
+    // For Inventory Adjustments, show every automated guardrail & risk-check run
+    // (both SUBMIT checks and PRE_PUSH live Zoho re-checks) directly in Timeline.
+    let latestSubmitRun = null;
+    if (mod === 'ia') {
+      const checkRuns = [];
+      sortedAudit
+        .filter((a) => (a.phase === 'SUBMIT' || a.phase === 'PRE_PUSH') && a.rule_id !== 'EDIT' && a.rule_id !== 'APPROVAL')
+        .forEach((a) => {
+          let cur = checkRuns[checkRuns.length - 1];
+          if (!cur || cur.phase !== a.phase || cur.at !== a.logged_at || cur.seen.has(a.rule_id)) {
+            cur = { phase: a.phase, at: a.logged_at, rows: [], seen: new Set() };
+            checkRuns.push(cur);
+          }
+          cur.seen.add(a.rule_id);
+          cur.rows.push(a);
+        });
+
+      checkRuns.forEach((g) => {
+        const isPre = g.phase === 'PRE_PUSH';
+        const blocked = g.rows.filter((a) => a.outcome === 'BLOCK');
+        const flagged = g.rows.filter((a) => a.outcome === 'NEEDS_APPROVAL' || a.outcome === 'FLAG');
+        const passed = g.rows.filter((a) => a.outcome === 'PASS');
+        const total = g.rows.length;
+        const outcome = blocked.length ? 'BLOCK' : (flagged.length ? 'NEEDS_APPROVAL' : 'OK');
+        let text;
+        if (isPre) {
+          text = blocked.length
+            ? `Pre-push automation re-check blocked write to Zoho (${blocked.length} blocked, ${passed.length} passed)`
+            : (flagged.length
+              ? `Pre-push automation re-check flagged (${flagged.length} flagged, ${passed.length} passed)`
+              : `Pre-push automation re-check passed (${passed.length}/${total} live Zoho checks clean)`);
+        } else {
+          latestSubmitRun = { at: g.at, blocked: blocked.length, flagged: flagged.length, passed: passed.length, total };
+          text = blocked.length
+            ? `Automation guardrails blocked request (${blocked.length} blocked, ${passed.length} passed)`
+            : (flagged.length
+              ? `Automation guardrails & risk check flagged for review (${flagged.length} flagged, ${passed.length} passed)`
+              : `Automation guardrails & risk check passed (${passed.length}/${total} checks clean)`);
+        }
+
+        let sub = '';
+        if (blocked.length || flagged.length) {
+          sub = [...blocked, ...flagged].map((a) => {
+            const ev = parsed(a.evidence);
+            return `${a.rule_id}: ${ev.message || nice(a.outcome)}`;
+          }).join(' · ');
+        } else if (isPre) {
+          sub = 'Re-verified live Zoho stock, committed SO, open PO/TO & SKU locks right before writing';
+        } else {
+          const ia3 = g.rows.find((a) => a.rule_id === 'IA-3');
+          const ia13 = g.rows.find((a) => a.rule_id === 'IA-13-RISK');
+          const ia3Ev = ia3 ? parsed(ia3.evidence) : {};
+          const ia13Ev = ia13 ? parsed(ia13.evidence) : {};
+          const bits = ['Form, bins, SKU lock, Zoho stock/SO/PO/TO, threshold & risk/anomaly checks all clean'];
+          if (ia3Ev.bin_relocation_only) bits.push('Same-warehouse bin relocation only (net qty = 0)');
+          else if (typeof ia13Ev.batch_value === 'number') bits.push(`Batch value: ₱${Math.round(ia13Ev.batch_value).toLocaleString()}`);
+          sub = bits.join(' · ');
+        }
+
+        const ruleList = g.rows.map((a) => {
+          const ev = parsed(a.evidence);
+          const lbl = IA_RULE_LABEL[a.rule_id] || a.rule_id;
+          const badge = a.outcome === 'PASS' ? '' : ` ${pill(a.outcome)}`;
+          return `<li class="${tone(a.outcome)}"><span class="step-text"><b>${esc(lbl)}</b>${badge}<span class="step-sub">${esc(ev.message || nice(a.outcome))}</span></span><span class="step-tag">${esc(a.rule_id)}</span></li>`;
+        }).join('');
+        const detailsHtml = `<details><summary>View ${total} automated ${isPre ? 'pre-push ' : ''}${total === 1 ? 'check' : 'checks'}</summary><ul class="steps step-checks">${ruleList}</ul></details>`;
+
+        items.push({ at: g.at, order: isPre ? 65 : 35, outcome, text, sub, detailsHtml });
+      });
+
+      if (r.status === 'PENDING_APPROVAL' && !r.approved_at && latestSubmitRun && !latestSubmitRun.blocked && !latestSubmitRun.flagged) {
+        items.push({
+          at: latestSubmitRun.at,
+          order: 45,
+          outcome: 'NEEDS_APPROVAL',
+          text: 'Auto-approval skipped — waiting for manual Approver',
+          sub: String(r.submitter_id) === 'SYSTEM_INV_COUNT'
+            ? 'All automated checks passed, but IA auto-approval is currently switched off in Admin → Settings'
+            : 'All automated checks passed — manual Inventory Adjustments require Approver sign-off before writing to Zoho',
+        });
+      }
+    }
 
     if (mod === 'to' && photoData) {
       const addJevChecks = (stage, label, order) => {
@@ -777,26 +888,44 @@
       addJevChecks('receiving', 'receiving', 90);
     }
 
-    if (mod === 'to' && history.length) {
+    if ((mod === 'to' || mod === 'ia') && history.length) {
+      const inboxName = mod === 'ia' ? 'IA Findings Inbox' : 'TO Findings Inbox';
       history.forEach((h) => {
         if (!h.action_at) return;
         const isRecv = h.finding_type === 'TO_PHOTO_RECEIVING_MISMATCH';
-        const order = isRecv ? 100 : 50;
+        const isBlocked = /BLOCKED/.test(h.finding_type || '');
         const shortFid = String(h.finding_id).slice(-6);
         const typeLabel = nice(h.finding_type || 'Finding');
         const skuBit = h.sku ? ` · ${h.sku}` : '';
-        if (h.action === 'RESOLVED') {
+        if (h.action === 'OPENED') {
           items.push({
             at: h.action_at,
-            order,
+            order: isRecv ? 95 : 42,
+            outcome: isBlocked ? 'BLOCK' : 'FLAG',
+            textHtml: `Routed to ${inboxName} — <a href="#/finding/${esc(h.finding_id)}">Finding #${esc(shortFid)}</a> (${esc(typeLabel)}${esc(skuBit)})`,
+            sub: h.notes || (isBlocked ? 'Blocked by guardrail — resolve the conflict and resubmit' : 'Waiting for Approver manual review in Findings Inbox'),
+          });
+        } else if (h.action === 'REOPENED') {
+          items.push({
+            at: h.action_at,
+            order: isRecv ? 96 : 43,
+            outcome: isBlocked ? 'BLOCK' : 'FLAG',
+            textHtml: `Reopened <a href="#/finding/${esc(h.finding_id)}">Finding #${esc(shortFid)}</a> (${esc(typeLabel)}${esc(skuBit)})`,
+            sub: h.notes || '',
+          });
+        } else if (h.action === 'RESOLVED') {
+          items.push({
+            at: h.action_at,
+            order: isRecv ? 100 : 50,
             outcome: 'OK',
             textHtml: `Resolved <a href="#/finding/${esc(h.finding_id)}">Finding #${esc(shortFid)}</a> (${esc(typeLabel)}${esc(skuBit)}) by ${esc(h.user_name || 'Approver')}`,
             sub: h.notes ? `Resolution notes: ${h.notes}` : '',
           });
         } else if (h.action === 'AUTO_RESOLVED') {
+          const afterApprove = /approved by/i.test(h.notes || '');
           items.push({
             at: h.action_at,
-            order,
+            order: isRecv ? 100 : (afterApprove ? 62 : 45),
             outcome: 'OK',
             textHtml: `Auto-resolved <a href="#/finding/${esc(h.finding_id)}">Finding #${esc(shortFid)}</a> (${esc(typeLabel)}${esc(skuBit)})`,
             sub: h.notes || '',
@@ -808,22 +937,60 @@
     if (r.approved_at) {
       const rejected = !!r.decision_notes;
       const resolveNote = rejected ? '' : findResolutionNote(r.approver_name);
+      const isAuto = !rejected && r.approver_name === 'Balance Audit';
       const approveSub = rejected
         ? r.decision_notes
         : (resolveNote
           ? `Approved via Finding — Resolution notes: ${resolveNote}`
-          : (r.approver_name === 'Balance Audit' ? 'All guardrails and Jev dispatch photo check passed' : ''));
+          : (isAuto
+            ? (mod === 'ia'
+              ? 'All automated guardrails and risk checks passed — approved automatically'
+              : 'All guardrails and Jev dispatch photo check passed')
+            : ''));
       items.push({
         at: r.approved_at, order: 60, outcome: rejected ? 'REJECTED' : 'OK',
-        text: `${rejected ? 'Rejected' : 'Approved'} by ${r.approver_name}`,
+        text: isAuto ? 'Auto-approved by Balance Audit' : `${rejected ? 'Rejected' : 'Approved'} by ${r.approver_name}`,
         sub: approveSub,
       });
     }
+
+    if (mod === 'ia' && Array.isArray(pushes) && pushes.length) {
+      pushes.slice().sort(byRow).forEach((p) => {
+        const res = parsed(p.response);
+        const refused = String(res.message || '').replace(/^Zoho \w+ \S+ failed: /, '');
+        if (p.operation === 'ADOPT_EXISTING') {
+          items.push({
+            at: p.logged_at, order: 68, outcome: 'OK',
+            text: 'Duplicate guard matched existing Zoho adjustment',
+            sub: 'Linked existing Zoho record without writing a duplicate',
+          });
+        } else if (p.operation === 'ERROR' || (/^CREATE_/.test(p.operation) && p.status !== 'OK')) {
+          items.push({
+            at: p.logged_at, order: 69, outcome: 'FAILED',
+            text: 'Zoho write attempt failed',
+            sub: refused || (res.error ? String(res.error) : 'Zoho refused the write'),
+          });
+        } else if (p.operation === 'VERIFY' && p.status !== 'OK') {
+          items.push({
+            at: p.logged_at, order: 79, outcome: p.status === 'MISMATCH' ? 'MISMATCH' : 'FAILED',
+            text: p.status === 'MISMATCH' ? 'Zoho read-back verification mismatch (IA-7)' : 'Zoho read-back verification failed (IA-7)',
+            sub: (res.mismatches || []).join(' ') || refused || '',
+          });
+        }
+      });
+    }
+
     if (r.pushed_at) {
       const zid = r.zoho_adjustment_id || r.zoho_to_id;
       items.push({ at: r.pushed_at, order: 70, outcome: 'OK', text: 'Posted in Zoho Inventory', sub: zid ? `Zoho ID: ${zid}` : '' });
     }
-    if (r.verified_at) items.push({ at: r.verified_at, order: 80, outcome: 'OK', text: 'Verified against Zoho' });
+    if (r.verified_at) {
+      items.push({
+        at: r.verified_at, order: 80, outcome: 'OK',
+        text: mod === 'ia' ? 'Verified against Zoho (IA-7)' : 'Verified against Zoho',
+        sub: mod === 'ia' ? 'Automated read-back confirmed Zoho status, warehouse, items & quantities match' : '',
+      });
+    }
     if (mod === 'to' && r.status === 'RECEIPT_REVIEW' && r.receipt_claimed_at) {
       items.push({ at: r.receipt_claimed_at, order: 85, outcome: 'OK', text: `Receipt claimed by ${r.receipt_claimed_by} — waiting for an Approver`, sub: r.receipt_notes || '' });
     }
@@ -840,7 +1007,7 @@
     }
     if (!items.length) return table([], [], 'Nothing recorded yet.');
     items.sort((a, b) => String(a.at).localeCompare(String(b.at)) || ((a.order || 0) - (b.order || 0)));
-    const rows = items.map((x) => `<li class="${tone(x.outcome)}"><span class="step-text"><b>${x.textHtml || esc(x.text)}</b>${x.sub ? `<span class="step-sub">${esc(x.sub)}</span>` : ''}${x.factsObj ? `<div class="step-facts">${facts(x.factsObj)}</div>` : ''}</span><span class="step-tag">${dt(x.at)}</span></li>`);
+    const rows = items.map((x) => `<li class="${tone(x.outcome)}"><span class="step-text"><b>${x.textHtml || esc(x.text)}</b>${x.sub ? `<span class="step-sub">${esc(x.sub)}</span>` : ''}${x.factsObj ? `<div class="step-facts">${facts(x.factsObj)}</div>` : ''}${x.detailsHtml || ''}</span><span class="step-tag">${dt(x.at)}</span></li>`);
     return `<div class="card steps-card"><ul class="steps">${rows.join('')}</ul></div>`;
   }
 
@@ -1079,7 +1246,7 @@
       ${mod === 'to' && !['CANCELLED', 'REJECTED'].includes(r.status) ? toVerificationSection(r, photoData) : ''}
       ${d.why_blocked ? `<div class="card inv"><div class="inv-head"><h2>Why this was stopped</h2></div><p class="inv-say bad">${esc(d.why_blocked)}</p></div>` : ''}
       <h2>Checks</h2>${checksSection(d.audit)}
-      <h2>Timeline</h2>${timelineSection(r, mod, d.audit, photoData, d.finding_history)}
+      <h2>Timeline</h2>${timelineSection(r, mod, d.audit, photoData, d.finding_history, d.pushes)}
       <h2>What happened in Zoho</h2>${zohoSection(d.pushes)}`);
 
     $$('[data-a]').forEach((b) => b.addEventListener('click', () => act(b, async () => {

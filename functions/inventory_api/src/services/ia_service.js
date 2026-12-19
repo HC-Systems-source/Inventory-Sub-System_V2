@@ -158,26 +158,45 @@ const service = makeService({
   async extraDetail(ctx, request) {
     const rows = await ctx.db.queryAll('findings', `reference_type = 'IA_REQUEST' AND reference_id = ${q(request.ROWID)}`);
     const byId = new Map(rows.map((f) => [String(f.ROWID), f]));
+    const actionRank = { OPENED: 10, REOPENED: 20, RESOLVED: 30, AUTO_RESOLVED: 40 };
     let findingHistory = [];
     if (rows.length) {
+      for (const f of rows) {
+        if (!f.first_seen) continue;
+        let evMsg = '';
+        try {
+          const ev = typeof f.evidence === 'string' ? JSON.parse(f.evidence) : (f.evidence || {});
+          evMsg = ev.message || '';
+        } catch (e) { /* ignore malformed evidence */ }
+        findingHistory.push({
+          finding_id: String(f.ROWID),
+          finding_type: f.finding_type || '',
+          sku: f.sku || '',
+          status: f.status || '',
+          action: 'OPENED',
+          user_name: 'Automation',
+          notes: evMsg,
+          action_at: f.first_seen,
+        });
+      }
       const fids = rows.map((f) => String(f.ROWID));
       const actions = await ctx.db.queryAll('finding_actions', `finding_id IN ${inList(fids)}`);
-      findingHistory = actions
-        .filter((a) => ['RESOLVED', 'AUTO_RESOLVED'].includes(a.action))
-        .map((a) => {
-          const f = byId.get(String(a.finding_id)) || {};
-          return {
-            finding_id: String(a.finding_id),
-            finding_type: f.finding_type || '',
-            sku: f.sku || '',
-            status: f.status || '',
-            action: a.action,
-            user_name: a.user_name || '',
-            notes: a.notes || '',
-            action_at: a.action_at || '',
-          };
-        })
-        .sort((a, b) => String(a.action_at || '').localeCompare(String(b.action_at || '')));
+      for (const a of actions) {
+        if (!['REOPENED', 'RESOLVED', 'AUTO_RESOLVED'].includes(a.action)) continue;
+        const f = byId.get(String(a.finding_id)) || {};
+        findingHistory.push({
+          finding_id: String(a.finding_id),
+          finding_type: f.finding_type || '',
+          sku: f.sku || '',
+          status: f.status || '',
+          action: a.action,
+          user_name: a.user_name || '',
+          notes: a.notes || '',
+          action_at: a.action_at || '',
+        });
+      }
+      findingHistory.sort((a, b) => String(a.action_at || '').localeCompare(String(b.action_at || ''))
+        || ((actionRank[a.action] || 99) - (actionRank[b.action] || 99)));
     }
     return {
       open_findings: rows
