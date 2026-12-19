@@ -37,6 +37,7 @@ r.get('/meta', wrap(async (req, res) => {
       ia3_qty_threshold: s.ia3_qty_threshold,
       ia_auto_approve: boolSetting(s, 'ia_auto_approve'),
       ia_route_to_findings: boolSetting(s, 'ia_route_to_findings'),
+      inventory_count_url: String(s.inventory_count_url || 'https://item-checker-web-production.up.railway.app').trim(),
       allow_self_approval: boolSetting(s, 'allow_self_approval'),
       to_auto_approve: boolSetting(s, 'to_auto_approve'),
       to_require_dispatch_check: boolSetting(s, 'to_require_dispatch_check'),

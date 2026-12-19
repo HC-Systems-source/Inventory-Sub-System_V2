@@ -97,6 +97,7 @@ const DEFAULTS = {
   owner_so: { value: '', help: 'OPEN-16: email of the SO module owner' },
   mail_from: { value: '', help: 'Sender email verified in Catalyst Mail. Blank = in-app notifications only' },
   app_url: { value: '', help: 'Public URL of the web client, used in email links' },
+  inventory_count_url: { value: 'https://item-checker-web-production.up.railway.app', help: 'URL of the Inventory Count web app embedded under Admin > Inventory Count' },
 };
 
 async function loadSettings(db) {

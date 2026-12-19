@@ -1,6 +1,6 @@
 /* Admin screens: users & roles, warehouses, reason codes, settings, health. */
 (function () {
-  const { esc, $, $$, pill, dt, nice, evidence, setView, toast, formModal, ask, pageHead, req, check, act, table } = UI;
+  const { S, has, esc, $, $$, pill, dt, nice, evidence, setView, toast, formModal, ask, pageHead, req, check, act, table } = UI;
   const ROLES = ['REQUESTER', 'APPROVER', 'RESOLVER', 'ADMIN'];
   const ROLE_LABEL = { REQUESTER: 'Requester', APPROVER: 'Approver', RESOLVER: 'Resolver', ADMIN: 'Admin' };
   const yes = (v) => v === true || v === 'true';
@@ -196,7 +196,7 @@
       ['Findings and Balance Audit', { po5_bill_days: 'Received PO with no bill (days)', po5_receive_days: 'PO not received (days)', po_issue_hours: 'Approved PO not issued (hours)', po_bill_draft_hours: 'Draft bill not finalized (hours)', po_bill_followup_hours: 'Draft bill follow-up notice (hours)', preorder_days: 'Pre-order overdue (days)', sr2_days: 'Sales return with no credit note (days)', draft_bill_qty_basis: 'Draft bill quantity', po_auto_draft_bill: 'Auto-create draft bill when fully received', po_auto_issue: 'Auto-mark approved PO as Issued', auto_resolve_on_recheck: 'Close findings no longer detected', corrective_reason_ia: 'Reason for a recommended corrective adjustment', corrective_reason_to: 'Reason for a recommended corrective transfer' }],
       ['Physical-stock checks (Balance Audit)', { negative_stock_preorder_aware: 'Ignore negative stock covered by a pre-order', phantom_outside_subsystem: 'Report adjustments made outside this subsystem', phantom_ignore_before: 'Ignore adjustments before (YYYY-MM-DD)', phantom_min_qty: 'Smallest quantity that counts', receipt_over_tolerance: 'Units over the order before a duplicate receipt', discrepancy_sum_check: 'Check that warehouses add up to the item total', discrepancy_bin_check: 'Check that bins add up to the warehouse total' }],
       ['AI summaries (Qwen on Catalyst QuickML)', { llm_enabled: 'Use AI text at all', llm_digest_summary: 'Let Qwen write the digest paragraph', llm_max_words: 'Longest answer (words)', llm_timeout_ms: 'Give up after (milliseconds)', llm_digest_runs: 'Audit runs the paragraph may cover', llm_payload_style: 'Request body the endpoint expects', llm_response_path: 'Where the answer sits in the reply' }],
-      ['People and email', { owner_ia: 'Adjustment owner (email)', owner_to: 'Transfer owner (email)', owner_po: 'Purchase Order owner (email)', owner_sr: 'Sales Return owner (email)', owner_so: 'Sales Order owner (email)', mail_from: 'Sender email', app_url: 'Link to this app' }],
+      ['People and email', { owner_ia: 'Adjustment owner (email)', owner_to: 'Transfer owner (email)', owner_po: 'Purchase Order owner (email)', owner_sr: 'Sales Return owner (email)', owner_so: 'Sales Order owner (email)', mail_from: 'Sender email', app_url: 'Link to this app', inventory_count_url: 'Inventory Count web app URL' }],
     ];
     const known = new Set(GROUPS.flatMap(([, items]) => Object.keys(items)));
     const other = Object.fromEntries(Object.keys(d.help).filter((k) => !known.has(k)).map((k) => [k, nice(k)]));
@@ -391,5 +391,21 @@
     }).catch((e) => { $('#pushOut').textContent = e.message; });
   }
 
-  window.AdminViews = { users, warehouses, reasons, settings, health };
+  function inventoryCount() {
+    if (!has('ADMIN')) { setView('<div class="alert bad">Admin access required.</div>'); return; }
+    const rawUrl = (S.meta && S.meta.settings && S.meta.settings.inventory_count_url)
+      || 'https://item-checker-web-production.up.railway.app';
+    const url = /^https?:\/\//i.test(rawUrl) ? rawUrl : 'https://item-checker-web-production.up.railway.app';
+    const head = pageHead('Inventory Count', {
+      sub: 'Manage Opening Stock & Cycle Count sessions and send variances directly into Inventory Adjustments.',
+      actions: `<button class="btn btn-plain" id="icReload" type="button">Reload</button><a class="btn" href="${esc(url)}" target="_blank" rel="noopener">Open in new tab ↗</a>`,
+    });
+    setView(`${head}<div class="card" style="padding:0;overflow:hidden"><iframe id="icFrame" src="${esc(url)}" title="Inventory Count" style="display:block;width:100%;height:calc(100vh - 190px);min-height:640px;border:0;background:#fff"></iframe></div>`);
+    $('#icReload').addEventListener('click', () => {
+      const f = $('#icFrame');
+      if (f) f.src = url;
+    });
+  }
+
+  window.AdminViews = { users, warehouses, reasons, settings, health, inventoryCount };
 })();

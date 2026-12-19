@@ -20,7 +20,7 @@
     parts.push(link('#/to/open', 'Open Transfers', 'truck'), link('#/findings/TO/open', 'Findings Inbox', 'inbox', 'f_TO'));
     parts.push('<h4>Corrections</h4>', link('#/findings/PO/open', 'Purchase Order Findings', 'file', 'f_PO'), link('#/findings/SR/open', 'Sales Return Findings', 'undo', 'f_SR'), link('#/findings/SO/open', 'Sales Order Findings', 'swap', 'f_SO'), link('#/locks', 'Locked SKUs', 'lock', 'locked', true));
     if (has('ADMIN')) {
-      parts.push('<h4>Admin</h4>', link('#/admin/users', 'Users &amp; Roles', 'users'), link('#/admin/warehouses', 'Warehouses', 'building'), link('#/admin/reasons', 'Reason Codes', 'tag'),
+      parts.push('<h4>Admin</h4>', link('#/admin/inventory-count', 'Inventory Count', 'clipboard'), link('#/admin/users', 'Users &amp; Roles', 'users'), link('#/admin/warehouses', 'Warehouses', 'building'), link('#/admin/reasons', 'Reason Codes', 'tag'),
         link('#/admin/settings', 'Settings', 'sliders'), link('#/admin/health', 'System Health', 'activity'));
     }
     $('#sidebar').innerHTML = parts.join('');
@@ -200,6 +200,7 @@
     [/^#\/findings\/(IA|TO|PO|SR|SO)(?:\/(\w+))?$/, (m) => FindingViews.inbox(m[1], m[2])],
     [/^#\/finding\/(\d+)$/, (m) => FindingViews.detail(m[1])],
     [/^#\/locks$/, () => FindingViews.locks()],
+    [/^#\/admin\/inventory-count$/, () => AdminViews.inventoryCount()],
     [/^#\/admin\/(users|warehouses|reasons|settings|health)$/, (m) => AdminViews[m[1]]()],
   ];
 
