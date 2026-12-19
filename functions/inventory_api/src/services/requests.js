@@ -60,6 +60,12 @@ function lineDiff(before, after) {
 function makeService(def) {
   const T = def.table;
   const L = def.linesTable;
+  // Requests created by the automated Inventory Count bridge carry submitter_id = 'SYSTEM_INV_COUNT'
+  // (no human logs in with that ID), so any Requester or Resolver may pick them up to submit a
+  // >25-line DRAFT, fix a BLOCKED batch, or cancel/retry them. Two-person approval stays intact:
+  // if a human edits the lines, save() transfers submitter_id to that editor so they cannot self-approve.
+  const isSystemOwnedFor = (reqRow, ctx) => String(reqRow.submitter_id) === 'SYSTEM_INV_COUNT'
+    && (ctx.has('REQUESTER') || ctx.has('RESOLVER'));
 
   async function load(ctx, requestId) {
     const request = await ctx.db.get(T, requestId);
@@ -100,7 +106,9 @@ function makeService(def) {
       if (!ctx.has('APPROVER') && !ctx.has('RESOLVER') && !ctx.has('ADMIN')) throw forbidden();
       where = '';
     } else {
-      where = `submitter_id = ${me}`;
+      where = def.type === 'IA' && ctx.has('REQUESTER')
+        ? `(submitter_id = ${me} OR submitter_id = 'SYSTEM_INV_COUNT')`
+        : `submitter_id = ${me}`;
     }
     // A single ZCQL query stops at 300 rows, so page through and show newest first.
     return newestFirst(await ctx.db.queryAll(T, where, 10), 'submitted_at', 'created_at');
@@ -132,13 +140,19 @@ function makeService(def) {
     if (requestId) {
       const cur = await load(ctx, requestId);
       const mine = String(cur.request.submitter_id) === String(ctx.user.id);
-      if (!mine && !ctx.has('ADMIN') && !ctx.user.can_edit_requests) throw forbidden('Only the submitter can edit this request.');
+      const sysOwned = isSystemOwnedFor(cur.request, ctx);
+      if (!mine && !sysOwned && !ctx.has('ADMIN') && !ctx.user.can_edit_requests) throw forbidden('Only the submitter can edit this request.');
       if (!EDITABLE.includes(cur.request.status)) throw conflict(`A ${cur.request.status} request cannot be edited.`);
       // DataStore has no transactions: write the new lines first and remove the
       // old ones last, so a failure half-way never leaves the request without lines.
       const added = await ctx.db.insertMany(L, lines.map((l) => ({ ...l, request_id: String(cur.request.ROWID) })));
+      // If a human modifies an automated SYSTEM_INV_COUNT request, stamp them as submitter so
+      // two-person approval prevents them from approving their own manual edits.
+      const ownershipPatch = String(cur.request.submitter_id) === 'SYSTEM_INV_COUNT' && String(ctx.user.id) !== 'SYSTEM_INV_COUNT'
+        ? { submitter_id: ctx.user.id, submitter_name: ctx.user.name }
+        : {};
       try {
-        row = await ctx.db.update(T, cur.request.ROWID, { ...header, status: 'DRAFT' });
+        row = await ctx.db.update(T, cur.request.ROWID, { ...header, ...ownershipPatch, status: 'DRAFT' });
       } catch (e) {
         await ctx.db.deleteMany(L, added.map((l) => l.ROWID)).catch(() => {});
         throw e;
@@ -182,7 +196,7 @@ function makeService(def) {
     // Same people who may edit it may also (re)submit it -- otherwise an
     // Admin's edit would strand the request in DRAFT until the original
     // submitter logs back in just to press Submit.
-    if (String(request.submitter_id) !== String(ctx.user.id) && !ctx.has('ADMIN') && !ctx.user.can_edit_requests) throw forbidden('Only the submitter can submit this request.');
+    if (String(request.submitter_id) !== String(ctx.user.id) && !isSystemOwnedFor(request, ctx) && !ctx.has('ADMIN') && !ctx.user.can_edit_requests) throw forbidden('Only the submitter can submit this request.');
     if (!EDITABLE.includes(request.status)) throw conflict(`A ${request.status} request cannot be submitted.`);
     request = await ctx.db.update(T, request.ROWID, { submitted_at: time.now() });
 
@@ -355,7 +369,7 @@ function makeService(def) {
 
   async function cancel(ctx, requestId) {
     const { request } = await load(ctx, requestId);
-    if (String(request.submitter_id) !== String(ctx.user.id) && !ctx.has('ADMIN')) throw forbidden('Only the submitter can cancel.');
+    if (String(request.submitter_id) !== String(ctx.user.id) && !isSystemOwnedFor(request, ctx) && !ctx.has('ADMIN')) throw forbidden('Only the submitter can cancel.');
     if (!CANCELLABLE.includes(request.status)) throw conflict(`A ${request.status} request cannot be cancelled.`);
     await ctx.db.update(T, request.ROWID, { status: 'CANCELLED' });
     if (def.onClosed) await def.onClosed(ctx, request, `${request.request_no} was cancelled.`);
@@ -482,7 +496,7 @@ function makeService(def) {
   // (duplicate guard applies). VERIFY_FAILED -> re-verify only.
   async function retry(ctx, requestId) {
     const { request } = await load(ctx, requestId);
-    if (String(request.submitter_id) !== String(ctx.user.id) && !ctx.has('ADMIN')) throw forbidden();
+    if (String(request.submitter_id) !== String(ctx.user.id) && !isSystemOwnedFor(request, ctx) && !ctx.has('ADMIN')) throw forbidden();
     if (request.status === 'PUSH_FAILED' || request.status === 'APPROVED') await push(ctx, request.ROWID);
     else if (request.status === 'VERIFY_FAILED') await verify(ctx, request.ROWID);
     else throw conflict(`Nothing to retry for a ${request.status} request.`);

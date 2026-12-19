@@ -268,22 +268,24 @@ const rules = [
     async run(rctx) {
       const wh = (await warehouseMap(rctx)).get(String(rctx.request.warehouse_id));
       const whLabel = wh ? wh.name : rctx.request.warehouse_id;
+      const whBinTracked = !wh || bool(wh.bin_tracked);
       const problems = [];
       const checked = [];
       for (const l of rctx.lines) {
         const c = await commitments(rctx, l.item_id);
-        checked.push({ sku: label(l), found_at_warehouse: c.found, bin_enabled: c.bin_enabled });
+        checked.push({ sku: label(l), found_at_warehouse: c.found, bin_enabled: c.bin_enabled, warehouse_bin_tracked: whBinTracked });
         if (boolSetting(rctx.s, 'ia8_item_warehouse_check') && !c.found) {
           problems.push(`${label(l)} is not enabled at ${whLabel} in Zoho — switch the item on for that warehouse first.`);
         }
-        // Only an explicit "off" blocks. An org that does not report the flag at
-        // all must not have every adjustment blocked over a field Zoho never sent.
-        if (boolSetting(rctx.s, 'ia8_item_bin_tracking') && c.bin_enabled === false) {
+        // Only enforce item bin tracking when the warehouse itself is bin-tracked (binless
+        // warehouses like HC WH2 SPEAKER legitimately have bin_enabled === false in Zoho), and
+        // only when Zoho explicitly reports it off.
+        if (whBinTracked && boolSetting(rctx.s, 'ia8_item_bin_tracking') && c.bin_enabled === false) {
           problems.push(`${label(l)}: bin (storage location) tracking is switched off in Zoho — switch it on before adjusting this item.`);
         }
       }
       if (problems.length) return block(problems.join(' '), { checked });
-      return pass('Every item is enabled at this warehouse and bin tracked', { checked });
+      return pass(whBinTracked ? 'Every item is enabled at this warehouse and bin tracked' : 'Every item is enabled at this binless warehouse', { checked });
     },
   },
   {

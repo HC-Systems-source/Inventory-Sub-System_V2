@@ -203,16 +203,32 @@ async function createIaFromCount(ctx, body = {}) {
 
   // Idempotency guard: if this exact count batch already created an IA, return
   // the original request cleanly instead of creating a duplicate adjustment.
+  // If an earlier call saved the DRAFT and failed mid-submit (e.g. transient Zoho error),
+  // retrying with submit=true completes the submission instead of leaving it stranded in DRAFT.
   const existing = (await ctx.db.query(`SELECT ROWID, request_no, status FROM ia_requests WHERE idempotency_key = ${q(idempotencyKey)}`))[0];
   if (existing) {
+    const existingLines = await ctx.db.queryAll('ia_lines', `request_id = ${q(existing.ROWID)}`);
+    let finalReq = existing;
+    let check = null;
+    let submittedNow = false;
+    if (existing.status === 'DRAFT' && body.submit === true && existingLines.length > 0 && existingLines.length <= MAX_AUTO_SUBMIT_LINES) {
+      const sysCtx = makeSystemContext(ctx, body.created_by);
+      const submitted = await ia.submit(sysCtx, String(existing.ROWID));
+      finalReq = submitted.request;
+      check = submitted.check || null;
+      submittedNow = true;
+    }
     return {
       ok: true,
       deduplicated: true,
-      request_id: String(existing.ROWID),
-      request_no: existing.request_no,
-      status: existing.status,
-      line_count: null,
+      request_id: String(finalReq.ROWID),
+      request_no: finalReq.request_no,
+      status: finalReq.status,
+      submitted: submittedNow,
+      deferred_submit: body.submit === true && !submittedNow && finalReq.status === 'DRAFT',
+      line_count: existingLines.length,
       unresolved_lines: [],
+      check_summary: check ? check.summary : null,
     };
   }
 
@@ -323,7 +339,30 @@ async function createIaFromCount(ctx, body = {}) {
   });
 
   const requestId = String(saved.request.ROWID);
-  await ctx.db.update('ia_requests', requestId, { idempotency_key: idempotencyKey });
+  try {
+    await ctx.db.update('ia_requests', requestId, { idempotency_key: idempotencyKey });
+  } catch (e) {
+    // Concurrent duplicate request race: another caller claimed the same idempotency_key between
+    // our initial SELECT and this UPDATE. Clean up our orphan DRAFT and return the winner.
+    if (e && (e.code === '23505' || /idempotency_key|duplicate key/i.test(e.message || ''))) {
+      await ctx.db.deleteMany('ia_lines', (saved.lines || []).map((l) => l.ROWID)).catch(() => {});
+      await ctx.db.deleteMany('ia_requests', [requestId]).catch(() => {});
+      const winner = (await ctx.db.query(`SELECT ROWID, request_no, status FROM ia_requests WHERE idempotency_key = ${q(idempotencyKey)}`))[0];
+      if (winner) {
+        const wLines = await ctx.db.queryAll('ia_lines', `request_id = ${q(winner.ROWID)}`);
+        return {
+          ok: true,
+          deduplicated: true,
+          request_id: String(winner.ROWID),
+          request_no: winner.request_no,
+          status: winner.status,
+          line_count: wLines.length,
+          unresolved_lines: [],
+        };
+      }
+    }
+    throw e;
+  }
 
   let finalDetail = saved;
   let check = null;

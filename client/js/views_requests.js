@@ -1011,9 +1011,11 @@
     const hideToApprove = mod === 'to' && (openDispatchF.length > 0 || (metaSet.to_auto_approve && metaSet.to_require_dispatch_check));
     const hideToConfirmReceipt = mod === 'to' && (openRecvF.length > 0 || !!metaSet.to_require_receiving_check);
     const canDelete = has('ADMIN') || !!(S.me && S.me.can_delete_requests);
-    const canEdit = mine || has('ADMIN') || !!(S.me && S.me.can_edit_requests);
+    const sysOwned = String(r.submitter_id) === 'SYSTEM_INV_COUNT' && (has('REQUESTER') || has('RESOLVER'));
+    const canManage = mine || sysOwned || has('ADMIN');
+    const canEdit = canManage || !!(S.me && S.me.can_edit_requests);
     const btn = [];
-    if ((mine || has('ADMIN')) && ['DRAFT', 'BLOCKED', 'PENDING_APPROVAL', 'APPROVED', 'PUSH_FAILED'].includes(r.status)) btn.push('<button class="btn btn-plain" data-a="cancel">Cancel request</button>');
+    if (canManage && ['DRAFT', 'BLOCKED', 'PENDING_APPROVAL', 'APPROVED', 'PUSH_FAILED'].includes(r.status)) btn.push('<button class="btn btn-plain" data-a="cancel">Cancel request</button>');
     // Hard delete, not a status change -- only while nothing has been decided yet.
     if (canDelete && r.status === 'PENDING_APPROVAL') btn.push('<button class="btn btn-danger" data-a="delete">Delete</button>');
     if (has('APPROVER') && (!mine || allowSelf) && r.status === 'PENDING_APPROVAL') {
@@ -1023,7 +1025,7 @@
     // Editing while PENDING_APPROVAL pulls it out of the approval queue (back to DRAFT) until resubmitted.
     if (canEdit && ['DRAFT', 'BLOCKED', 'PENDING_APPROVAL'].includes(r.status)) btn.push(`<a class="btn" href="#/${mod}/edit/${r.ROWID}">Edit &amp; resubmit</a>`);
     // APPROVED normally lasts a moment; if a push was interrupted it stays, and this sends it again safely.
-    if ((mine || has('ADMIN')) && ['PUSH_FAILED', 'VERIFY_FAILED', 'APPROVED'].includes(r.status)) btn.push(`<button class="btn" data-a="retry">${r.status === 'VERIFY_FAILED' ? 'Re-verify' : r.status === 'APPROVED' ? 'Write to Zoho now' : 'Retry push'}</button>`);
+    if (canManage && ['PUSH_FAILED', 'VERIFY_FAILED', 'APPROVED'].includes(r.status)) btn.push(`<button class="btn" data-a="retry">${r.status === 'VERIFY_FAILED' ? 'Re-verify' : r.status === 'APPROVED' ? 'Write to Zoho now' : 'Retry push'}</button>`);
     if (mod === 'to' && r.status === 'PUSHED' && !hideToConfirmReceipt) btn.push('<button class="btn btn-ok" data-a="confirm-receipt">Confirm receipt at destination</button>');
     // A receipt claim needs a different Approver to confirm or reject it — not the person who claimed it (unless allow_self_approval is on).
     if (mod === 'to' && r.status === 'RECEIPT_REVIEW' && has('APPROVER') && (r.receipt_claimed_by !== S.me.name || allowSelf)) {
