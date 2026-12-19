@@ -12,6 +12,7 @@ const llm = require('../lib/llm');
 const jev = require('../lib/jev');
 const samples = require('../services/samples_service');
 const digestSummary = require('../services/digest_summary');
+const { syncWarehouses } = require('../services/warehouse_sync');
 
 const r = express.Router();
 r.use((req, res, next) => (req.ctx.has('ADMIN') ? next() : next(forbidden('Admin only.'))));
@@ -56,33 +57,7 @@ r.get('/warehouses', wrap(async (req, res) => res.json({ rows: await req.ctx.db.
 // marked bin-tracked (Zoho refuses writes without a bin there); where Zoho has
 // none, the Admin's own choice is kept.
 r.post('/warehouses/sync', wrap(async (req, res) => {
-  const zohoList = await req.ctx.zoho.listWarehouses();
-  const rows = await req.ctx.db.queryAll('warehouses');
-  const byId = new Map(rows.map((w) => [String(w.zoho_warehouse_id), w]));
-  let created = 0;
-  let updated = 0;
-  for (const w of zohoList) {
-    let hasBins = false;
-    try { hasBins = (await req.ctx.zoho.listBins(w.zoho_warehouse_id)).length > 0; } catch (e) { /* key cannot read bins: leave as is */ }
-    const isPrimary = Boolean(w.raw && (w.raw.is_primary === true || w.raw.is_org_level_primary === true));
-    const cur = byId.get(w.zoho_warehouse_id);
-    if (cur) {
-      await req.ctx.db.update('warehouses', cur.ROWID, { name: w.name, active: w.active, is_primary: isPrimary, ...(hasBins ? { bin_tracked: true } : {}) });
-      updated++;
-    } else {
-      await req.ctx.db.insert('warehouses', { zoho_warehouse_id: w.zoho_warehouse_id, name: w.name, active: w.active, is_primary: isPrimary, bin_tracked: hasBins });
-      created++;
-    }
-  }
-  const zohoIds = new Set(zohoList.map((w) => w.zoho_warehouse_id));
-  let deactivated = 0;
-  for (const w of rows) {
-    if (!zohoIds.has(String(w.zoho_warehouse_id)) && bool(w.active)) {
-      await req.ctx.db.update('warehouses', w.ROWID, { active: false });
-      deactivated++;
-    }
-  }
-  res.json({ created, updated, deactivated, zoho_count: zohoList.length });
+  res.json(await syncWarehouses(req.ctx));
 }));
 
 r.put('/warehouses/:id', wrap(async (req, res) => {

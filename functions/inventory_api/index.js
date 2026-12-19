@@ -61,13 +61,19 @@ app.use((err, req, res, next) => {
 if (require.main === module) {
   const port = process.env.PORT || 3000;
   const { getPool } = require('./src/lib/pool');
+  const { Db } = require('./src/lib/db');
+  const { Zoho } = require('./src/lib/zoho');
   const { buildDDL } = require('./src/schema');
+  const { syncWarehousesIfOrgChanged } = require('./src/services/warehouse_sync');
   // Apply idempotent CREATE TABLE IF NOT EXISTS / ADD COLUMN IF NOT EXISTS on
   // boot so newly added tables (e.g. to_photos, to_photo_checks) exist right
   // away after a deploy without requiring a manual System Health click.
   Promise.resolve()
     .then(() => getPool().query(buildDDL()))
     .then(() => console.log('Schema verified / applied on startup.'))
+    .then(() => syncWarehousesIfOrgChanged({ db: new Db(getPool()), zoho: new Zoho() })
+      .then((r) => console.log('Startup warehouse sync:', JSON.stringify(r)))
+      .catch((e) => console.error('Startup warehouse sync skipped/failed:', e.message)))
     .catch((e) => console.error('Startup schema apply failed:', e.message))
     .finally(() => app.listen(port, () => console.log(`inventory_api listening on :${port}`)));
 }

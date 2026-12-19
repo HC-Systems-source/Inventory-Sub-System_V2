@@ -10,6 +10,7 @@ const findings = require('../services/findings_service');
 const reset = require('../services/reset_service');
 const jobs = require('../services/jobs_service');
 const invCount = require('../services/inventory_count_bridge');
+const { syncWarehouses } = require('../services/warehouse_sync');
 const { DEFAULTS, loadSettings } = require('../lib/settings');
 const { checkSchema, buildDDL } = require('../schema');
 const auth = require('../lib/auth');
@@ -93,5 +94,6 @@ r.all('/jobs/daily-digest', wrap(async (req, res) => res.json(await jobs.dailyDi
 r.get('/inventory-count/meta', wrap(async (req, res) => res.json(await invCount.getMeta(req.ctx))));
 r.post('/inventory-count/stock-snapshot', wrap(async (req, res) => res.json(await invCount.stockSnapshot(req.ctx, req.body || {}))));
 r.post('/inventory-count/create-ia', wrap(async (req, res) => res.json(await invCount.createIaFromCount(req.ctx, req.body || {}))));
+r.post('/warehouses/sync', wrap(async (req, res) => res.json(await syncWarehouses(req.ctx))));
 
 module.exports = r;

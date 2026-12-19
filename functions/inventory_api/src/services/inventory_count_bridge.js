@@ -7,6 +7,7 @@ const { q, bool } = require('../lib/db');
 const { badRequest, notFound } = require('../lib/errors');
 const time = require('../lib/time');
 const ia = require('./ia_service');
+const { syncWarehousesWithCooldown } = require('./warehouse_sync');
 
 const list = (v) => String(v || '').split(',').map((x) => x.trim()).filter(Boolean);
 const str = (v, max = 255) => String(v === undefined || v === null ? '' : v).trim().slice(0, max);
@@ -36,12 +37,36 @@ function makeSystemContext(ctx, createdBy) {
   };
 }
 
+function pickWarehouseByName(warehouses, wantLower) {
+  // Prefer active rows first so a deactivated old-org warehouse with the same name
+  // (e.g. HC WH3 BAESA after switching Zoho orgs) never shadows the new org's active row.
+  const activeHit = warehouses.find((w) => bool(w.active) && String(w.name || '').trim().toLowerCase() === wantLower);
+  if (activeHit) return activeHit;
+  return warehouses.find((w) => String(w.name || '').trim().toLowerCase() === wantLower) || null;
+}
+
 async function resolveWarehouse(ctx, warehouseName) {
   const want = str(warehouseName);
   if (!want) throw badRequest('warehouse_name is required.');
-  const warehouses = await ctx.db.queryAll('warehouses');
-  const wh = warehouses.find((w) => String(w.name || '').trim().toLowerCase() === want.toLowerCase());
-  if (!wh) throw notFound(`Warehouse "${want}" not found in Inventory Subsystem (run Admin > Warehouses > Sync).`);
+  const wantLower = want.toLowerCase();
+
+  let warehouses = await ctx.db.queryAll('warehouses');
+  let wh = pickWarehouseByName(warehouses, wantLower);
+
+  // On-demand self-healing: if the warehouse isn't found or only an inactive old-org row
+  // exists (e.g. HC WH2 SPEAKER right after moving to the new Zoho org), auto-sync from Zoho
+  // once (cooldown-guarded) and retry before failing.
+  if (!wh || !bool(wh.active)) {
+    try {
+      const syncRes = await syncWarehousesWithCooldown(ctx);
+      if (!syncRes.skipped) {
+        warehouses = await ctx.db.queryAll('warehouses');
+        wh = pickWarehouseByName(warehouses, wantLower);
+      }
+    } catch (e) { /* keep original resolution result if Zoho sync fails */ }
+  }
+
+  if (!wh) throw notFound(`Warehouse "${want}" not found in Zoho / Inventory Subsystem.`);
   if (!bool(wh.active)) throw badRequest(`Warehouse "${wh.name}" is inactive in Inventory Subsystem.`);
   return {
     id: String(wh.zoho_warehouse_id),
@@ -60,8 +85,15 @@ async function getMeta(ctx) {
     ctx.db.queryAll('reason_codes'),
     ctx.settings(),
   ]);
+  const activeNames = new Set(
+    warehouses.filter((w) => bool(w.active)).map((w) => String(w.name || '').trim().toLowerCase()),
+  );
+  // Hide deactivated old-org rows whose name is already represented by an active new-org row.
+  const dedupedWarehouses = warehouses.filter(
+    (w) => bool(w.active) || !activeNames.has(String(w.name || '').trim().toLowerCase()),
+  );
   return {
-    warehouses: warehouses.map((w) => ({
+    warehouses: dedupedWarehouses.map((w) => ({
       id: String(w.zoho_warehouse_id),
       name: w.name,
       active: bool(w.active),
