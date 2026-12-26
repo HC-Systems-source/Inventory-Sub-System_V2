@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Log in — Inventory Subsystem</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script>try { document.documentElement.dataset.theme = localStorage.getItem("is.theme") || "light"; } catch (e) { document.documentElement.dataset.theme = "light"; }</script>
+  <link rel="stylesheet" href="css/app.css?v=20261015b">
+  <style>
+    .login-wrap { min-height: 100vh; display: flex; align-items: center; justify-content: center; background: var(--bg); }
+    .login-card { width: 100%; max-width: 360px; }
+    .login-card h1 { font-size: 20px; margin: 0 0 4px; }
+    .login-card p.lead { color: var(--ink-2); margin: 0 0 20px; font-size: 13.5px; }
+    .login-card label { display: block; font-size: 13px; font-weight: 600; margin: 14px 0 6px; }
+    .login-card button { width: 100%; margin-top: 18px; }
+  </style>
+</head>
+<body>
+  <div class="login-wrap">
+    <form class="card login-card" id="loginForm" autocomplete="on">
+      <h1>Inventory Subsystem</h1>
+      <p class="lead">Home Cartel</p>
+      <label for="email">Email</label>
+      <input id="email" name="email" type="email" autocomplete="username" required>
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <div id="loginError" class="alert bad hidden" style="margin-top: 14px;"></div>
+      <button class="btn" type="submit">Log in</button>
+    </form>
+  </div>
+  <script src="js/login.js"></script>
+</body>
+</html>
